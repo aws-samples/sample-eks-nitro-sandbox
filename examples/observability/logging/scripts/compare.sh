@@ -19,7 +19,8 @@ NAMESPACE=${NAMESPACE:-sandbox-logging}
 DEBUG_IMAGE=public.ecr.aws/amazonlinux/amazonlinux:2023
 made=()
 cleanup() {
-  for d in "${made[@]}"; do
+  # ${made[@]+...}: bash 3.2 (macOS) treats an empty array as unset under set -u.
+  for d in ${made[@]+"${made[@]}"}; do
     kubectl -n "$NAMESPACE" delete pod "$d" --ignore-not-found --wait=false >/dev/null
   done
 }

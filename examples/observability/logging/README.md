@@ -55,12 +55,14 @@ node; the sandboxed pod's stay in its VM, and the log sidecar there ships them.*
 
 ## Versions
 
-| Component | Pin | Latest (2026-11-16) |
+| Component | Pin | Latest (checked 2026-11-30) |
 |---|---|---|
-| Fluent Bit image ([`aws-for-fluent-bit`](https://gallery.ecr.aws/aws-observability/aws-for-fluent-bit)) | `public.ecr.aws/aws-observability/aws-for-fluent-bit:3.5.8` (Fluent Bit v5.1.5) | 3.5.8 |
-| App image ([`python`](https://gallery.ecr.aws/docker/library/python)) | `public.ecr.aws/docker/library/python:3.12-slim` | 3.12-slim |
-| Node agent ([Amazon CloudWatch Observability EKS add-on](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/install-CloudWatch-Observability-EKS-addon.html)) | `v7.0.1-eksbuild.1` | v7.0.1-eksbuild.1 |
-| Node debug image ([`amazonlinux`](https://gallery.ecr.aws/amazonlinux/amazonlinux)) | `public.ecr.aws/amazonlinux/amazonlinux:2023` | 2023 |
+| Fluent Bit image ([`aws-for-fluent-bit`](https://gallery.ecr.aws/aws-observability/aws-for-fluent-bit)) | `public.ecr.aws/aws-observability/aws-for-fluent-bit:3.5.8` (Fluent Bit v5.1.5, from the [3.5.8 release notes](https://github.com/aws/aws-for-fluent-bit/releases/tag/v3.5.8)) | 3.5.10 |
+| App image ([`python`](https://gallery.ecr.aws/docker/library/python)) | `public.ecr.aws/docker/library/python:3.12-slim` | 3.12-slim, a moving tag |
+| Node agent ([Amazon CloudWatch Observability EKS add-on](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/install-CloudWatch-Observability-EKS-addon.html)) | `v7.0.1-eksbuild.1` | v8.0.1-eksbuild.1 |
+| Node debug image ([`amazonlinux`](https://gallery.ecr.aws/amazonlinux/amazonlinux)) | `public.ecr.aws/amazonlinux/amazonlinux:2023` | 2023, a moving tag |
+
+The page was run with the pins. It was not run with 3.5.10 or v8.0.1-eksbuild.1.
 
 ## Files
 
@@ -90,20 +92,30 @@ blueprint's own:
 export CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2
 export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 export LOG_GROUP=/eks-nitro-sandbox/logging
+export SIDECAR_ROLE=logging-sidecar CWAGENT_ROLE=logging-cwagent
 ```
 
-In a shared account, change `LOG_GROUP` and the role names `logging-sidecar` and
-`logging-cwagent`. Two readers who keep the defaults share one log group and the same roles,
-and the first one to clean up removes them for both.
+In a shared account, change `LOG_GROUP`, `SIDECAR_ROLE` and `CWAGENT_ROLE`. Two readers who
+keep the defaults share one log group and the same roles, and the first one to clean up
+removes them for both. The namespace `sandbox-logging` is set in the files in `deploy/`.
+
+The `kubectl` commands use your current context, and the `aws eks` commands use
+`CLUSTER_NAME`. Print the context, and confirm it is the cluster in `CLUSTER_NAME`:
+
+```bash
+kubectl config current-context
+```
+
+If it is not, point `kubectl` at that cluster with
+`aws eks update-kubeconfig --name $CLUSTER_NAME`.
 
 The runs shown on this page used a shared cluster, so they named what they created with a
-suffix. Steps 2 to 6 and the rate limit section are from the November 16 run: the namespace
-`sandbox-logging-i244`, the log group `/eks-nitro-sandbox/logging-i244` and the roles
-`cwagent-i244` and `logging-sidecar-i244`. Step 7 and the section on a sandbox with no network
-are from a November 30 run on the same cluster, with the suffix `-i251r`. The section on a
-sandbox with no network is from a later November 30 run, with the suffix `-i251s`, which
-reused the November 16 role and log group. Your output prints
-the names above instead. Node names, pod UIDs and addresses differ too.
+suffix, and a note under each block that prints a name gives the run. Steps 2 to 6 and the
+rate limit section are from the November 16 run, with the suffix `-i244`. Step 7 is from a
+November 30 run, with the suffix `-i251r`. The section on a sandbox with no network is from
+a later November 30 run, with the suffix `-i251s`. The file listing in step 5 is from a
+third November 30 run, with the suffix `-i251t`. Your output prints the names above
+instead. Node names, pod UIDs and addresses differ too.
 
 **Step 1: Install the node agent, once per cluster.** The Amazon CloudWatch Observability
 EKS add-on runs Fluent Bit on every node and ships each container's stdout and stderr to the
@@ -115,29 +127,44 @@ aws eks describe-addon --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwat
   --query 'addon.[addonVersion,status]' --output text
 ```
 
-If that prints a version and `ACTIVE`, use the add-on as it is and go to step 2. If it says
-the add-on is not found, install it with a Pod Identity role for its `cloudwatch-agent`
-ServiceAccount, with the managed policy the add-on recommends. First create the role
-`logging-cwagent` only when it is absent, then print its `ManagedBy` tag:
+What to do depends on the status it prints:
+
+| Status | Next |
+|---|---|
+| `ACTIVE` | Use the add-on as it is, and go to step 2 |
+| `CREATING` or `UPDATING` | Wait with `aws eks wait addon-active`, then check again |
+| `DEGRADED` or another status | Fix the add-on first; its health issues are in `describe-addon` |
+| Not found | Install it with the next two blocks |
+
+To install it, give its `cloudwatch-agent` ServiceAccount a Pod Identity role, with the
+managed policy the add-on recommends. First create the role `$CWAGENT_ROLE` only when it is
+absent, then print its `ManagedBy` tag:
 
 ```bash
-aws iam get-role --role-name logging-cwagent >/dev/null 2>&1 ||
-  aws iam create-role --role-name logging-cwagent --tags Key=ManagedBy,Value=logging \
+aws iam get-role --role-name $CWAGENT_ROLE >/dev/null 2>&1 ||
+  aws iam create-role --role-name $CWAGENT_ROLE --tags Key=ManagedBy,Value=logging \
     --assume-role-policy-document file://iam/pod-identity-trust.json >/dev/null
-aws iam list-role-tags --role-name logging-cwagent --query "Tags[?Key=='ManagedBy'].Value" --output text
+aws iam list-role-tags --role-name $CWAGENT_ROLE --query "Tags[?Key=='ManagedBy'].Value" --output text
 ```
 
-It must print `logging`. If it prints anything else, the role is not this blueprint's: stop,
-and do not run the next block. Then give the role its policy and install the add-on:
+It must print `logging`. If it prints anything else, the role is not this blueprint's: change
+`CWAGENT_ROLE`. The first line runs `create-role` whenever `get-role` fails, for any reason,
+such as throttling or `AccessDenied`. If the role exists, `create-role` then fails and changes
+nothing.
+
+The next block gives the role its policy and installs the add-on. It runs only if the role's
+tag reads `logging`:
 
 ```bash
-aws iam attach-role-policy --role-name logging-cwagent \
-  --policy-arn arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
-aws eks create-addon --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability \
-  --addon-version v7.0.1-eksbuild.1 --tags ManagedBy=logging \
-  --pod-identity-associations serviceAccount=cloudwatch-agent,roleArn=arn:aws:iam::${ACCOUNT_ID}:role/logging-cwagent
-aws eks wait addon-active --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability
-kubectl get daemonset -n amazon-cloudwatch fluent-bit cloudwatch-agent
+[ "$(aws iam list-role-tags --role-name $CWAGENT_ROLE \
+     --query "Tags[?Key=='ManagedBy'].Value" --output text)" = logging ] &&
+  aws iam attach-role-policy --role-name $CWAGENT_ROLE \
+    --policy-arn arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy &&
+  aws eks create-addon --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability \
+    --addon-version v7.0.1-eksbuild.1 --tags ManagedBy=logging \
+    --pod-identity-associations serviceAccount=cloudwatch-agent,roleArn=arn:aws:iam::${ACCOUNT_ID}:role/${CWAGENT_ROLE} &&
+  aws eks wait addon-active --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability &&
+  kubectl get daemonset -n amazon-cloudwatch fluent-bit cloudwatch-agent
 ```
 
 These two blocks are from a separate run, after the same install on the same cluster: the
@@ -178,7 +205,8 @@ pod/app-standard condition met
 pod/app-sandboxed condition met
 ```
 
-The run also labeled its namespace for the shared cluster it ran on; that line is left out.
+(Run name `-i244`: the namespace `sandbox-logging-i244`.) The run also labeled its namespace
+for the shared cluster it ran on; that line is left out.
 
 The two pods are the same but for one line:
 
@@ -225,8 +253,7 @@ dm-0 nvme0n1 nvme1n1 zram0
 dm-0 vda vdb vdc
 ```
 
-The run printed a space at the end of each disk list; the block trims it. A reviewer's later
-run, on a newer node image, also listed `loop0` to `loop7`.
+The run printed a space at the end of each disk list; the block trims it.
 
 The kernel version string is the same, `6.18.62`, but the build is not (`#1` and its date
 against the node's `#2`). The sandboxed pod's uptime, 13 seconds, is its own boot; the
@@ -290,22 +317,44 @@ app-sandboxed  isolated-sandbox  yes (19) yes (16) no       no       no
 
 The run printed spaces at the end of the header line; the block trims them.
 
+The sandboxed pod's stderr count, 16, is 3 lower than its stdout count, 19. In 3 ticks its
+stderr line ran into the stdout line before it, so the line does not start with `stderr` and
+the script does not count it. [Good to know](#good-to-know) shows those lines.
+
 stdout and stderr reach the node from both pods. The other three reach it from the ordinary
 pod only, one line per tick each:
 
 - **Files.** The node has a folder for the sandboxed pod's `emptyDir`, and it stays empty: the
-  volume the app writes to is mounted from the sandbox's own scratch disk. Listed from a node
-  debug pod on each pod's node (the path is shortened):
+  volume the app writes to is mounted from the sandbox's own scratch disk. List it, and the
+  last line of the log file, from a node debug pod on each pod's node:
+
+  ```bash
+  for p in app-standard app-sandboxed; do
+    echo "# $p"
+    node=$(kubectl -n sandbox-logging get pod $p -o jsonpath='{.spec.nodeName}')
+    dir=/host/var/lib/kubelet/pods/$(kubectl -n sandbox-logging get pod $p -o jsonpath='{.metadata.uid}')/volumes/kubernetes.io~empty-dir/app-logs
+    dbg=$(kubectl -n sandbox-logging debug node/$node --profile=sysadmin \
+            --image=public.ecr.aws/amazonlinux/amazonlinux:2023 -- sleep 120 2>&1 |
+          sed -n 's/^Creating debugging pod \([^ ]*\) .*/\1/p')
+    kubectl -n sandbox-logging wait pod/$dbg --for=condition=Ready --timeout=120s >/dev/null
+    kubectl -n sandbox-logging exec $dbg -- sh -c "ls -l $dir; tail -1 $dir/app.log"
+    kubectl -n sandbox-logging delete pod $dbg --wait=false >/dev/null
+  done
+  ```
 
   ```text
   # app-standard
   total 4
-  -rw-r--r--. 1 10001 10001 1766 Nov 16 19:19 app.log
-  file app-standard seq=71
+  -rw-r--r--. 1 10001 10001 192 Nov 30 22:31 app.log
+  file app-standard seq=8
   # app-sandboxed
   total 0
   tail: cannot open '.../volumes/kubernetes.io~empty-dir/app-logs/app.log' for reading: No such file or directory
+  command terminated with exit code 1
   ```
+
+  (Run name `-i251t`, in the namespace `sandbox-logging-i251t`.) The block shortens the path
+  in the `tail` line.
 
   This may change in future releases.
 
@@ -517,38 +566,46 @@ logging
 
 On the run shown the group did not exist yet, so `create-log-group` ran. It prints nothing.
 
-Then create the role `logging-sidecar` the same way. The commands create it only when it is
+Then create the role `$SIDECAR_ROLE` the same way. The commands create it only when it is
 absent, then print its `ManagedBy` tag:
 
 ```bash
-aws iam get-role --role-name logging-sidecar >/dev/null 2>&1 ||
-  aws iam create-role --role-name logging-sidecar --tags Key=ManagedBy,Value=logging \
+aws iam get-role --role-name $SIDECAR_ROLE >/dev/null 2>&1 ||
+  aws iam create-role --role-name $SIDECAR_ROLE --tags Key=ManagedBy,Value=logging \
     --assume-role-policy-document file://iam/pod-identity-trust.json >/dev/null
-aws iam list-role-tags --role-name logging-sidecar --query "Tags[?Key=='ManagedBy'].Value" --output text
+aws iam list-role-tags --role-name $SIDECAR_ROLE --query "Tags[?Key=='ManagedBy'].Value" --output text
 ```
 
-It must print `logging`. If it prints anything else, the role is not this blueprint's: stop,
-and change the role name in the commands. Then give the role its policy, and create the
-association and the pod. The commands write the filled-in policy to a temporary file, and the
-file in `iam/` stays a template. The clean up removes the copy. The pod starts after a short
-wait, because a pod created in the seconds after its association can start without
-credentials:
+It must print `logging`. If it prints anything else, the role is not this blueprint's: change
+`SIDECAR_ROLE`. As in step 1, `create-role` runs whenever `get-role` fails, and fails with no
+change if the role exists.
+
+Then give the role its policy, and create the association and the pod. The commands write
+the filled-in policy to a temporary file, and the file in `iam/` stays a template. The clean
+up removes the copy. The rest runs only if the log group's tag and the role's tag both read
+`logging`. The pod starts after a short wait, because a pod created in the seconds after its
+association can start without credentials:
 
 ```bash
 export POLICY=$(mktemp)
 sed -e "s/<AWS_REGION>/$AWS_REGION/g; s/<ACCOUNT_ID>/$ACCOUNT_ID/g; s#<LOG_GROUP>#$LOG_GROUP#g" \
   iam/cloudwatch-logs-policy.json > "$POLICY"
-aws iam put-role-policy --role-name logging-sidecar --policy-name cloudwatch-logs-one-group \
-  --policy-document "file://$POLICY"
-kubectl apply -f deploy/service-account.yaml
-aws eks create-pod-identity-association --cluster-name $CLUSTER_NAME \
-  --namespace sandbox-logging --service-account logging-sidecar --tags ManagedBy=logging \
-  --role-arn arn:aws:iam::${ACCOUNT_ID}:role/logging-sidecar \
-  --query 'association.[namespace,serviceAccount]' --output text
-sleep 20
-sed -e "s/<AWS_REGION>/$AWS_REGION/; s#<LOG_GROUP>#$LOG_GROUP#" deploy/app-sidecar-cloudwatch.yaml \
-  | kubectl apply -f -
-kubectl -n sandbox-logging wait pod/app-sidecar-cloudwatch --for=condition=Ready --timeout=300s
+[ "$(aws logs list-tags-for-resource \
+     --resource-arn arn:aws:logs:${AWS_REGION}:${ACCOUNT_ID}:log-group:${LOG_GROUP} \
+     --query 'tags.ManagedBy' --output text)" = logging ] &&
+[ "$(aws iam list-role-tags --role-name $SIDECAR_ROLE \
+     --query "Tags[?Key=='ManagedBy'].Value" --output text)" = logging ] &&
+  aws iam put-role-policy --role-name $SIDECAR_ROLE --policy-name cloudwatch-logs-one-group \
+    --policy-document "file://$POLICY" &&
+  kubectl apply -f deploy/service-account.yaml &&
+  aws eks create-pod-identity-association --cluster-name $CLUSTER_NAME \
+    --namespace sandbox-logging --service-account logging-sidecar --tags ManagedBy=logging \
+    --role-arn arn:aws:iam::${ACCOUNT_ID}:role/${SIDECAR_ROLE} \
+    --query 'association.[namespace,serviceAccount]' --output text &&
+  sleep 20 &&
+  sed -e "s/<AWS_REGION>/$AWS_REGION/; s#<LOG_GROUP>#$LOG_GROUP#" deploy/app-sidecar-cloudwatch.yaml |
+    kubectl apply -f - &&
+  kubectl -n sandbox-logging wait pod/app-sidecar-cloudwatch --for=condition=Ready --timeout=300s
 ```
 
 ```text
@@ -558,12 +615,15 @@ pod/app-sidecar-cloudwatch created
 pod/app-sidecar-cloudwatch condition met
 ```
 
-On the run shown the role was new. That run's commands printed the role's JSON, which the
-block leaves out; the commands above send it to `/dev/null`.
+(Run name `-i251r`: the namespace `sandbox-logging-i251r`.) That run ran the same commands
+one by one, without the two tag tests in front; this block's chained form was not run
+end to end. On the run shown the role was new. That run's commands printed the role's
+JSON, which the block leaves out; the commands above send it to `/dev/null`.
 
-A minute later the log group has one stream per source. Read the latest record of each:
+Wait a minute, then the log group has one stream per source. Read the latest record of each:
 
 ```bash
+sleep 60
 aws logs describe-log-streams --log-group-name $LOG_GROUP --log-stream-name-prefix app-sidecar-cloudwatch \
   --query 'logStreams[].logStreamName' --output text
 for s in file syslog kernel; do
@@ -584,15 +644,15 @@ app-sidecar-cloudwatch.file	app-sidecar-cloudwatch.kernel	app-sidecar-cloudwatch
 
 The file, syslog and kernel records of the sandboxed pod are in the blueprint's own log
 group, sent from inside the sandbox. The last line is the number of `[error]` lines in the
-sidecar's log: `0` on the run shown, which started with no log group. A reviewer's run used the
-earlier settings, where Fluent Bit created the log group itself. It counted 6: on the first flush, Fluent Bit's workers each called
-`CreateLogGroup`, and some got `OperationAbortedException`. Fluent Bit retried, and all three
-streams arrived. With the log group created first, Fluent Bit makes no `CreateLogGroup` call.
+sidecar's log: `0` on the run shown. With the log group created first and
+`auto_create_group false`, Fluent Bit makes no `CreateLogGroup` call.
 
 This output costs a role and a connection from the pod; output 1 costs neither.
 
 ## Optional: a sandbox with no network
 
+After step 7: this section needs the `logging-sidecar` ServiceAccount, the role, the
+association and the log group from it.
 [`deploy/app-sidecar-isolated.yaml`](deploy/app-sidecar-isolated.yaml) is
 `app-sidecar-cloudwatch` booted with no network, and with both outputs on (`both.conf`). It
 runs as the same `logging-sidecar` ServiceAccount, so it has the same Pod Identity role, and
@@ -645,12 +705,12 @@ latest record of each source, and the number of streams from this pod in the log
 
 ```bash
 LOGS=$(kubectl -n sandbox-logging logs app-sidecar-isolated -c fluent-bit)
-echo "$LOGS" | grep -E '\[(error|warn)\]' | head -4
-echo "$LOGS" | grep -c '\[error\]'
-echo "$LOGS" | grep -c '\[warn\]'
-echo "$LOGS" | grep -E '\[(error|warn)\]' | sed -E 's/^\[[^]]*\] //; s/[0-9]+/N/g' | sort | uniq -c | sort -rn
+printf '%s\n' "$LOGS" | grep -E '\[(error|warn)\]' | head -4
+printf '%s\n' "$LOGS" | grep -c '\[error\]'
+printf '%s\n' "$LOGS" | grep -c '\[warn\]'
+printf '%s\n' "$LOGS" | grep -E '\[(error|warn)\]' | sed -E 's/^\[[^]]*\] //; s/[0-9]+/N/g' | sort | uniq -c | sort -rn
 for s in file syslog kernel; do
-  echo "$LOGS" | grep "\"source\":\"$s\"" | grep -E 'seq=|segfault' | tail -1
+  printf '%s\n' "$LOGS" | grep "\"source\":\"$s\"" | grep -E 'seq=|segfault' | tail -1
 done
 aws logs describe-log-streams --log-group-name $LOG_GROUP --log-stream-name-prefix app-sidecar-isolated \
   --query 'length(logStreams)' --output text
@@ -695,7 +755,7 @@ The sandbox caps how fast container logs stream out of it. The Amazon EKS User G
 `sandbox.amazonaws.com/log-bandwidth`, "Container log streaming throughput", with a default
 of `2M`: 2 Mbit/s, equivalent to 250 KBps. The annotation is read once, when the pod is
 created. Output 1 shares this limit with the app's own stdout, because both are container
-logs of the same pod.
+logs of the same pod. This may change in future releases.
 
 [`scripts/run-log-burst.sh`](scripts/run-log-burst.sh) writes the same 4 MB burst to a pod's
 stdout and times how long `kubectl logs` takes to show every line. It runs on the ordinary
@@ -735,12 +795,10 @@ sandboxed pod's burst took 17 seconds to show in full, about 1.9 Mbit/s over the
 time the script measures from (which includes starting `kubectl exec`), near the documented
 2 Mbit/s. The ordinary pod's took 2 seconds, and with the annotation at 20M the sandboxed pod's
 took 3. The time a write takes is not the symptom to watch for this size: the app's writes
-returned in under a second, and the lines queued inside the sandbox. On an earlier run of a
-10 MB burst, the app's writes themselves took about 24 seconds, so a larger burst can slow
-the app down too.
+returned in under a second, and the lines queued inside the sandbox.
 
-If a sandboxed pod's logs arrive minutes behind, or a chatty app slows down only in a
-sandbox, raise `sandbox.amazonaws.com/log-bandwidth` on the pod, or log less to stdout.
+If a sandboxed pod's logs arrive minutes behind, raise `sandbox.amazonaws.com/log-bandwidth`
+on the pod, or log less to stdout. This may change in future releases.
 
 ## Confidential mode
 
@@ -798,47 +856,61 @@ log sidecar:
   forever fills the sandbox's disk without the kubelet seeing it, so rotate it, or let the
   sidecar ship it and keep it short. This may change in future releases.
 - **One sidecar per sandboxed pod.** A node DaemonSet cannot read a sandbox's files, syslog or
-  kernel, so the collector has to be in each pod that needs it.
+  kernel, so the collector has to be in each pod that needs it. This may change in future
+  releases.
 
 ## Clean up
 
-Set the variables again, for a new shell:
+Set the variables again, for a new shell, and confirm the `kubectl` context is the cluster
+in `CLUSTER_NAME`:
 
 ```bash
 export CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2
 export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 export LOG_GROUP=/eks-nitro-sandbox/logging
+export SIDECAR_ROLE=logging-sidecar CWAGENT_ROLE=logging-cwagent
+kubectl config current-context
 ```
 
-First confirm the namespace, the role and the log group are this blueprint's: each command
-must print `logging`. If one prints anything else, it is not this blueprint's, so do not
-delete it, and leave out its delete command below.
+Then print the marks on what the blueprint made: the namespace, the sidecar role, the log
+group, the add-on and the add-on's role. Each line that prints `logging` is this
+blueprint's. A line that prints anything else, or an error, is not, and the commands below
+leave it:
 
 ```bash
 kubectl get namespace sandbox-logging -o jsonpath='{.metadata.labels.sample}{"\n"}'
-aws iam list-role-tags --role-name logging-sidecar --query "Tags[?Key=='ManagedBy'].Value" --output text
+aws iam list-role-tags --role-name $SIDECAR_ROLE --query "Tags[?Key=='ManagedBy'].Value" --output text
 aws logs list-tags-for-resource \
   --resource-arn arn:aws:logs:${AWS_REGION}:${ACCOUNT_ID}:log-group:${LOG_GROUP} \
   --query 'tags.ManagedBy' --output text
+aws eks describe-addon --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability \
+  --query 'addon.tags.ManagedBy' --output text
+aws iam list-role-tags --role-name $CWAGENT_ROLE --query "Tags[?Key=='ManagedBy'].Value" --output text
 ```
 
-Then delete what the blueprint made. Deleting the namespace takes every pod, the ConfigMaps
-and the ServiceAccount with it. The commands then delete the Pod Identity association, the
-role and the policy copy in `$POLICY`. Each of the namespace, the role and the log group is
-deleted only if its mark still reads `logging`:
+Then delete what the blueprint made. Each delete runs only if its mark reads `logging`:
+
+- The Pod Identity association, only if the namespace's mark and the association's own tag
+  read `logging`. Then the namespace, which takes every pod, the ConfigMaps and the
+  ServiceAccount with it.
+- The sidecar role, and the log group.
+- The policy copy in `$POLICY`.
 
 ```bash
-[ "$(kubectl get namespace sandbox-logging -o jsonpath='{.metadata.labels.sample}')" = logging ] &&
+if [ "$(kubectl get namespace sandbox-logging -o jsonpath='{.metadata.labels.sample}')" = logging ]; then
+  for id in $(aws eks list-pod-identity-associations --cluster-name $CLUSTER_NAME \
+                --namespace sandbox-logging --service-account logging-sidecar \
+                --query 'associations[].associationId' --output text); do
+    [ "$(aws eks describe-pod-identity-association --cluster-name $CLUSTER_NAME --association-id $id \
+         --query 'association.tags.ManagedBy' --output text)" = logging ] &&
+      aws eks delete-pod-identity-association --cluster-name $CLUSTER_NAME --association-id $id >/dev/null
+  done
   kubectl delete namespace sandbox-logging
-for id in $(aws eks list-pod-identity-associations --cluster-name $CLUSTER_NAME \
-              --namespace sandbox-logging --service-account logging-sidecar \
-              --query 'associations[].associationId' --output text); do
-  aws eks delete-pod-identity-association --cluster-name $CLUSTER_NAME --association-id $id
-done
-[ "$(aws iam list-role-tags --role-name logging-sidecar \
+fi
+[ "$(aws iam list-role-tags --role-name $SIDECAR_ROLE \
      --query "Tags[?Key=='ManagedBy'].Value" --output text)" = logging ] &&
-  aws iam delete-role-policy --role-name logging-sidecar --policy-name cloudwatch-logs-one-group &&
-  aws iam delete-role --role-name logging-sidecar
+  aws iam delete-role-policy --role-name $SIDECAR_ROLE --policy-name cloudwatch-logs-one-group &&
+  aws iam delete-role --role-name $SIDECAR_ROLE
 [ "$(aws logs list-tags-for-resource \
      --resource-arn arn:aws:logs:${AWS_REGION}:${ACCOUNT_ID}:log-group:${LOG_GROUP} \
      --query 'tags.ManagedBy' --output text)" = logging ] &&
@@ -849,27 +921,24 @@ done
 In a new shell `POLICY` is unset, so the last line does nothing. The copy holds only the
 role's policy, no secret, in your system's temporary folder.
 
-The CloudWatch Observability add-on is a per-cluster install. If you installed it in step 1
-and nothing else on the cluster uses it, remove it and its role. First check the role's
-`ManagedBy` tag. It must print `logging`:
+The CloudWatch Observability add-on is a per-cluster install. Remove it only if you installed
+it in step 1 and nothing else on the cluster uses it. The commands delete it only if its tag
+reads `logging`, wait until it is gone, and then delete its role only if the role's tag reads
+`logging` too. An add-on that was on the cluster before step 1 has no such tag, so it stays:
 
 ```bash
-aws iam list-role-tags --role-name logging-cwagent --query "Tags[?Key=='ManagedBy'].Value" --output text
-```
-
-Then delete the add-on, and the role only if its tag still reads `logging`:
-
-```bash
-aws eks delete-addon --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability
-[ "$(aws iam list-role-tags --role-name logging-cwagent \
-     --query "Tags[?Key=='ManagedBy'].Value" --output text)" = logging ] &&
-  aws iam detach-role-policy --role-name logging-cwagent \
+[ "$(aws eks describe-addon --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability \
+     --query 'addon.tags.ManagedBy' --output text)" = logging ] &&
+  aws eks delete-addon --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability >/dev/null &&
+  aws eks wait addon-deleted --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability &&
+  [ "$(aws iam list-role-tags --role-name $CWAGENT_ROLE \
+       --query "Tags[?Key=='ManagedBy'].Value" --output text)" = logging ] &&
+  aws iam detach-role-policy --role-name $CWAGENT_ROLE \
     --policy-arn arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy &&
-  aws iam delete-role --role-name logging-cwagent
+  aws iam delete-role --role-name $CWAGENT_ROLE
 ```
 
-The add-on wrote the log groups under `/aws/containerinsights/$CLUSTER_NAME/`. Delete those
-too if they did not exist before you installed it. To remove the cluster, see the
+To remove the cluster, see the
 [hello sandbox](../../getting-started/hello-sandbox/README.md) clean up.
 
 ### Left behind
@@ -877,10 +946,16 @@ too if they did not exist before you installed it. To remove the cluster, see th
 The commands above do not remove these:
 
 - The cluster stays, with the container images its nodes pulled for these pods.
-- The CloudWatch Observability add-on and its `logging-cwagent` role stay, unless you ran the add-on
-  block above.
-- The add-on's log groups under `/aws/containerinsights/$CLUSTER_NAME/` stay. The add-on's
-  agents create them, not a command on this page, so nothing here tags them
-  `ManagedBy=logging`. Delete them by hand only if they did not exist before step 1.
-- A log group, role or namespace whose check did not print `logging` stays. It belongs to
-  someone else.
+- The CloudWatch Observability add-on and its `$CWAGENT_ROLE` role stay, unless you ran the
+  add-on block above and both tags read `logging`.
+- The add-on's log groups stay. Its agents create them, not a command on this page, so
+  nothing here tags them, and other workloads on the cluster may write to them too. Leave
+  them:
+
+  - `/aws/containerinsights/$CLUSTER_NAME/application`
+  - `/aws/containerinsights/$CLUSTER_NAME/dataplane`
+  - `/aws/containerinsights/$CLUSTER_NAME/host`
+  - `/aws/containerinsights/$CLUSTER_NAME/performance`
+
+- A namespace, association, role, log group or add-on whose mark did not read `logging`
+  stays. It belongs to someone else.
