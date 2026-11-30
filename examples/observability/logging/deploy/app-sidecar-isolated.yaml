@@ -2,6 +2,8 @@
 # both outputs turned on. The sandbox boots with only loopback, so the CloudWatch
 # Logs output cannot connect, while the stdout output still delivers: container
 # stdout leaves the sandbox over its internal channel to the node, not the network.
+# It runs as the logging-sidecar ServiceAccount, as app-sidecar-cloudwatch does, so
+# the network is the only difference between the two.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -14,7 +16,8 @@ metadata:
     sandbox.amazonaws.com/network-isolated: "true"   # <-- the sandbox boots with loopback only
 spec:
   runtimeClassName: isolated-sandbox
-  automountServiceAccountToken: false
+  serviceAccountName: logging-sidecar   # the same Pod Identity role as app-sidecar-cloudwatch
+  automountServiceAccountToken: false   # Pod Identity needs no Kubernetes API token
   securityContext:
     runAsNonRoot: true
     runAsUser: 10001

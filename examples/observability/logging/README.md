@@ -92,11 +92,17 @@ export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 export LOG_GROUP=/eks-nitro-sandbox/logging
 ```
 
+In a shared account, change `LOG_GROUP` and the role names `logging-sidecar` and
+`logging-cwagent`. Two readers who keep the defaults share one log group and the same roles,
+and the first one to clean up removes them for both.
+
 The runs shown on this page used a shared cluster, so they named what they created with a
 suffix. Steps 2 to 6 and the rate limit section are from the November 16 run: the namespace
 `sandbox-logging-i244`, the log group `/eks-nitro-sandbox/logging-i244` and the roles
 `cwagent-i244` and `logging-sidecar-i244`. Step 7 and the section on a sandbox with no network
-are from a November 30 run on the same cluster, with the suffix `-i251r`. Your output prints
+are from a November 30 run on the same cluster, with the suffix `-i251r`. The section on a
+sandbox with no network is from a later November 30 run, with the suffix `-i251s`, which
+reused the November 16 role and log group. Your output prints
 the names above instead. Node names, pod UIDs and addresses differ too.
 
 **Step 1: Install the node agent, once per cluster.** The Amazon CloudWatch Observability
@@ -111,16 +117,25 @@ aws eks describe-addon --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwat
 
 If that prints a version and `ACTIVE`, use the add-on as it is and go to step 2. If it says
 the add-on is not found, install it with a Pod Identity role for its `cloudwatch-agent`
-ServiceAccount, with the managed policy the add-on recommends:
+ServiceAccount, with the managed policy the add-on recommends. First create the role
+`logging-cwagent` only when it is absent, then print its `ManagedBy` tag:
 
 ```bash
-aws iam create-role --role-name cwagent --tags Key=ManagedBy,Value=logging \
-  --assume-role-policy-document file://iam/pod-identity-trust.json
-aws iam attach-role-policy --role-name cwagent \
+aws iam get-role --role-name logging-cwagent >/dev/null 2>&1 ||
+  aws iam create-role --role-name logging-cwagent --tags Key=ManagedBy,Value=logging \
+    --assume-role-policy-document file://iam/pod-identity-trust.json >/dev/null
+aws iam list-role-tags --role-name logging-cwagent --query "Tags[?Key=='ManagedBy'].Value" --output text
+```
+
+It must print `logging`. If it prints anything else, the role is not this blueprint's: stop,
+and do not run the next block. Then give the role its policy and install the add-on:
+
+```bash
+aws iam attach-role-policy --role-name logging-cwagent \
   --policy-arn arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
 aws eks create-addon --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability \
   --addon-version v7.0.1-eksbuild.1 --tags ManagedBy=logging \
-  --pod-identity-associations serviceAccount=cloudwatch-agent,roleArn=arn:aws:iam::${ACCOUNT_ID}:role/cwagent
+  --pod-identity-associations serviceAccount=cloudwatch-agent,roleArn=arn:aws:iam::${ACCOUNT_ID}:role/logging-cwagent
 aws eks wait addon-active --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability
 kubectl get daemonset -n amazon-cloudwatch fluent-bit cloudwatch-agent
 ```
@@ -292,6 +307,8 @@ pod only, one line per tick each:
   tail: cannot open '.../volumes/kubernetes.io~empty-dir/app-logs/app.log' for reading: No such file or directory
   ```
 
+  This may change in future releases.
+
 - **syslog.** The sandbox admits the pod with the `hostPath` of `/dev/log`, and the app's
   writes succeed, but they never reach the node's journal. Inside the sandbox `/dev/log` is a
   socket on a `tmpfs` of the guest's own, and the app logged no send failure:
@@ -307,13 +324,14 @@ pod only, one line per tick each:
   0
   ```
 
-  The `0` is the number of failed sends. So the writes are accepted and lost, which is
-  harder to notice than a mount that fails.
+  The `0` is the number of failed sends. The writes are accepted, and none reach the node.
+  The app sees no error. This may change in future releases.
 - **The kernel log.** The ordinary pod's segfault is printed by the node's kernel into the
   node's journal. The sandboxed pod's is printed by the guest's kernel, which the node never
   sees. The Cedar policy schema has one exception, `WatchOomEvents`, which streams container
   OOM kill events from the guest to the node (Amazon EKS User Guide, *Cedar policy schema
-  reference*); the rest of the kernel log stays in the guest.
+  reference*); the rest of the kernel log stays in the guest. This may change in future
+  releases.
 
 **Step 6: Add the log sidecar, output 1: stdout.** The sidecar has to run in the same pod as
 the app, because each pod gets a sandbox of its own: a container in another pod reads another
@@ -499,18 +517,29 @@ logging
 
 On the run shown the group did not exist yet, so `create-log-group` ran. It prints nothing.
 
-Then create the role, the association and the pod. The commands write the filled-in policy
-to `/tmp`, and the file in `iam/` stays a template. The clean up removes the copy. The pod starts after a
-short wait, because a pod created in the seconds after its association can start without
+Then create the role `logging-sidecar` the same way. The commands create it only when it is
+absent, then print its `ManagedBy` tag:
+
+```bash
+aws iam get-role --role-name logging-sidecar >/dev/null 2>&1 ||
+  aws iam create-role --role-name logging-sidecar --tags Key=ManagedBy,Value=logging \
+    --assume-role-policy-document file://iam/pod-identity-trust.json >/dev/null
+aws iam list-role-tags --role-name logging-sidecar --query "Tags[?Key=='ManagedBy'].Value" --output text
+```
+
+It must print `logging`. If it prints anything else, the role is not this blueprint's: stop,
+and change the role name in the commands. Then give the role its policy, and create the
+association and the pod. The commands write the filled-in policy to a temporary file, and the
+file in `iam/` stays a template. The clean up removes the copy. The pod starts after a short
+wait, because a pod created in the seconds after its association can start without
 credentials:
 
 ```bash
+export POLICY=$(mktemp)
 sed -e "s/<AWS_REGION>/$AWS_REGION/g; s/<ACCOUNT_ID>/$ACCOUNT_ID/g; s#<LOG_GROUP>#$LOG_GROUP#g" \
-  iam/cloudwatch-logs-policy.json > /tmp/cloudwatch-logs-policy.json
-aws iam create-role --role-name logging-sidecar --tags Key=ManagedBy,Value=logging \
-  --assume-role-policy-document file://iam/pod-identity-trust.json
+  iam/cloudwatch-logs-policy.json > "$POLICY"
 aws iam put-role-policy --role-name logging-sidecar --policy-name cloudwatch-logs-one-group \
-  --policy-document file:///tmp/cloudwatch-logs-policy.json
+  --policy-document "file://$POLICY"
 kubectl apply -f deploy/service-account.yaml
 aws eks create-pod-identity-association --cluster-name $CLUSTER_NAME \
   --namespace sandbox-logging --service-account logging-sidecar --tags ManagedBy=logging \
@@ -529,7 +558,8 @@ pod/app-sidecar-cloudwatch created
 pod/app-sidecar-cloudwatch condition met
 ```
 
-The block leaves out the role's JSON, which `create-role` prints first.
+On the run shown the role was new. That run's commands printed the role's JSON, which the
+block leaves out; the commands above send it to `/dev/null`.
 
 A minute later the log group has one stream per source. Read the latest record of each:
 
@@ -554,8 +584,7 @@ app-sidecar-cloudwatch.file	app-sidecar-cloudwatch.kernel	app-sidecar-cloudwatch
 
 The file, syslog and kernel records of the sandboxed pod are in the blueprint's own log
 group, sent from inside the sandbox. The last line is the number of `[error]` lines in the
-sidecar's log: `0` on the run shown, which started with no log group. The sidecar logged no
-`[warn]` line either, only that it created the three log streams. A reviewer's run used the
+sidecar's log: `0` on the run shown, which started with no log group. A reviewer's run used the
 earlier settings, where Fluent Bit created the log group itself. It counted 6: on the first flush, Fluent Bit's workers each called
 `CreateLogGroup`, and some got `OperationAbortedException`. Fluent Bit retried, and all three
 streams arrived. With the log group created first, Fluent Bit makes no `CreateLogGroup` call.
@@ -565,13 +594,17 @@ This output costs a role and a connection from the pod; output 1 costs neither.
 ## Optional: a sandbox with no network
 
 [`deploy/app-sidecar-isolated.yaml`](deploy/app-sidecar-isolated.yaml) is
-`app-sidecar-stdout` booted with no network, and with both outputs on (`both.conf`):
+`app-sidecar-cloudwatch` booted with no network, and with both outputs on (`both.conf`). It
+runs as the same `logging-sidecar` ServiceAccount, so it has the same Pod Identity role, and
+the network is the only difference:
 
 ```yaml
 metadata:
   name: app-sidecar-isolated
   annotations:
     sandbox.amazonaws.com/network-isolated: "true"
+spec:
+  serviceAccountName: logging-sidecar
 ```
 
 ```bash
@@ -594,10 +627,10 @@ routes: 0
 resolve logs.us-west-2.amazonaws.com: gaierror [Errno -3] Temporary failure in name resolution
 # app-sidecar-stdout
 interface dummy0: 169.254.169.254
-interface eth0: 192.168.190.208
+interface eth0: 192.168.102.32
 interface lo: 127.0.0.1
 routes: 3
-resolve logs.us-west-2.amazonaws.com: 35.92.124.239
+resolve logs.us-west-2.amazonaws.com: 44.234.123.115
 ```
 
 The block leaves out the `pod/... created` and `condition met` lines.
@@ -605,34 +638,47 @@ The block leaves out the `pod/... created` and `condition met` lines.
 The isolated pod has only loopback with an address, no route, and no DNS. The pod with a
 network has `eth0` and three routes, and resolves the endpoint. So output 2 cannot connect,
 and output 1 still delivers, because container stdout leaves the sandbox over its internal
-channel to the node, not over the network:
+channel to the node. That channel does not use the network. The commands below save the sidecar's log once.
+They print its first four error or warning lines, the number of `[error]` and `[warn]`
+lines, and each kind of error with its count (numbers shown as `N`). Then they print the
+latest record of each source, and the number of streams from this pod in the log group:
 
 ```bash
-kubectl -n sandbox-logging logs app-sidecar-isolated -c fluent-bit | grep -E '\[(error|warn)\]' | grep -v imds | head -4
+LOGS=$(kubectl -n sandbox-logging logs app-sidecar-isolated -c fluent-bit)
+echo "$LOGS" | grep -E '\[(error|warn)\]' | head -4
+echo "$LOGS" | grep -c '\[error\]'
+echo "$LOGS" | grep -c '\[warn\]'
+echo "$LOGS" | grep -E '\[(error|warn)\]' | sed -E 's/^\[[^]]*\] //; s/[0-9]+/N/g' | sort | uniq -c | sort -rn
 for s in file syslog kernel; do
-  kubectl -n sandbox-logging logs app-sidecar-isolated -c fluent-bit | grep "\"source\":\"$s\"" | grep -E 'seq=|segfault' | tail -1
+  echo "$LOGS" | grep "\"source\":\"$s\"" | grep -E 'seq=|segfault' | tail -1
 done
 aws logs describe-log-streams --log-group-name $LOG_GROUP --log-stream-name-prefix app-sidecar-isolated \
   --query 'length(logStreams)' --output text
 ```
 
 ```text
-[2026/11/30 19:29:35.348] [error] [aws_client] connection initialization error
-[2026/11/30 19:29:35.445] [error] [aws_client] connection initialization error
-[2026/11/30 19:29:35.445] [error] [output:cloudwatch_logs:cloudwatch_logs.1] Failed to create log stream
-[2026/11/30 19:29:35.446] [error] [output:cloudwatch_logs:cloudwatch_logs.1] Failed to send events
-{"date":1796067058.024652,"log":"file app-sidecar-isolated seq=10","pod":"app-sidecar-isolated","source":"file"}
-{"date":1796067058.0,"pri":"14","time":"Nov 30 19:30:58","ident":"logging-app","pid":"1","message":"syslog app-sidecar-isolated seq=10","pod":"app-sidecar-isolated","source":"syslog"}
-{"date":1796067058.052792,"log":"<6>[   93.774079] app-sidecar-iso[1787]: segfault at 0 ip 00007fbaf9f46a98 sp 00007fff854b6cf8 error 4 in libc.so.6[175a98,7fbaf9df9000+163000] likely on CPU 0 (core 0, socket 0)","pod":"app-sidecar-isolated","source":"kernel"}
+[2026/11/30 20:03:42.360] [error] [aws_client] connection initialization error
+[2026/11/30 20:03:42.446] [error] [aws_client] connection initialization error
+[2026/11/30 20:03:42.447] [error] [output:cloudwatch_logs:cloudwatch_logs.1] Failed to create log stream
+[2026/11/30 20:03:42.452] [error] [output:cloudwatch_logs:cloudwatch_logs.1] Failed to send events
+192
+0
+     86 [error] [aws_client] connection initialization error
+     43 [error] [output:cloudwatch_logs:cloudwatch_logs.N] Failed to send events
+     43 [error] [output:cloudwatch_logs:cloudwatch_logs.N] Failed to create log stream
+     14 [error] [engine] chunk 'N-N.N.flb' cannot be retried: task_id=N, input=tail.N > output=cloudwatch_logs.N
+      6 [error] [engine] chunk 'N-N.N.flb' cannot be retried: task_id=N, input=syslog.N > output=cloudwatch_logs.N
+{"date":1796069091.791631,"log":"file app-sidecar-isolated seq=9","pod":"app-sidecar-isolated","source":"file"}
+{"date":1796069091.0,"pri":"14","time":"Nov 30 20:04:51","ident":"logging-app","pid":"1","message":"syslog app-sidecar-isolated seq=9","pod":"app-sidecar-isolated","source":"syslog"}
+{"date":1796069091.85832,"log":"<6>[   90.602731] app-sidecar-iso[1804]: segfault at 0 ip 00007f87951e6a98 sp 00007fff08825988 error 4 in libc.so.6[175a98,7f8795099000+163000] likely on CPU 0 (core 0, socket 0)","pod":"app-sidecar-isolated","source":"kernel"}
 0
 ```
 
-The CloudWatch Logs output fails to connect, and the log group has no stream from this pod
-(`0`). The block shows the first four error lines. By the time of the count, the sidecar had
-logged 246 `[error]` lines, all for that output. They were 110 connection errors, 55 failed
-log streams, 55 failed sends and 26 chunks it stopped retrying. The stdout output has all
-three sources, and the node agent ships them as in step 6. This line is from the November 16
-run. The November 30 run had no node agent on the cluster, so it did not repeat this check:
+The CloudWatch Logs output does not connect, and the log group has no stream from this pod
+(`0`). All 192 `[error]` lines are for that output, and there is no `[warn]` line. The stdout
+output has all three sources, and the node agent ships them as in step 6. This line is from
+the November 16 run. The November 30 runs had no node agent on the cluster, so they did not
+repeat this check:
 
 ```text
 fluent-bit {"date":1794856738.0,"pri":"14","time":"Nov 16 19:18:58","ident":"logging-app","pid":"1","message":"syslog app-sidecar-isolated seq=19","pod":"app-sidecar-isolated","source":"syslog"}
@@ -733,15 +779,16 @@ log sidecar:
   ```
 
   If you need the two apart, write a level into each line, or send structured logs through
-  the sidecar.
-- **The kernel log needs `CAP_SYSLOG`, and `/dev/kmsg` does not work.** In a separate probe on
+  the sidecar. This may change in future releases.
+- **The kernel log is read with `syslog(2)`, which needs `CAP_SYSLOG`.** In a separate probe on
   the same cluster, a container in the sandbox had no `/dev/kmsg`, even with
   `privileged: true`. With a `hostPath` of `/dev/kmsg` the device appeared, and opening it
   failed with `Operation not permitted`, even privileged. Reading the kernel buffer with
   `syslog(2)` (what `dmesg` does) worked from a container running as UID 0 with only
   `CAP_SYSLOG`, and failed for a non-root container with no capabilities. So this blueprint
   copies the log with `syslog(2)` rather than using Fluent Bit's `kmsg` input. The first read
-  returns the guest's boot messages too, about a thousand lines.
+  returns the guest's boot messages too, about a thousand lines. This may change in future
+  releases.
 - **The Pod Identity credentials reach every container in the pod**, not only the sidecar:
   the association is per ServiceAccount, and the pod has one. Give the role only what the
   sidecar needs, as this one does.
@@ -749,7 +796,7 @@ log sidecar:
   (*Considerations*) says ephemeral storage usage for `emptyDir` volumes and the writable
   layer reports as zero, because the data lives inside the sandbox. A log file that grows
   forever fills the sandbox's disk without the kubelet seeing it, so rotate it, or let the
-  sidecar ship it and keep it short.
+  sidecar ship it and keep it short. This may change in future releases.
 - **One sidecar per sandboxed pod.** A node DaemonSet cannot read a sandbox's files, syslog or
   kernel, so the collector has to be in each pod that needs it.
 
@@ -777,34 +824,48 @@ aws logs list-tags-for-resource \
 
 Then delete what the blueprint made. Deleting the namespace takes every pod, the ConfigMaps
 and the ServiceAccount with it. The commands then delete the Pod Identity association, the
-role and the policy copy in `/tmp`. They delete the log group only if its tag still reads
-`logging`:
+role and the policy copy in `$POLICY`. Each of the namespace, the role and the log group is
+deleted only if its mark still reads `logging`:
 
 ```bash
-kubectl delete namespace sandbox-logging
+[ "$(kubectl get namespace sandbox-logging -o jsonpath='{.metadata.labels.sample}')" = logging ] &&
+  kubectl delete namespace sandbox-logging
 for id in $(aws eks list-pod-identity-associations --cluster-name $CLUSTER_NAME \
               --namespace sandbox-logging --service-account logging-sidecar \
               --query 'associations[].associationId' --output text); do
   aws eks delete-pod-identity-association --cluster-name $CLUSTER_NAME --association-id $id
 done
-aws iam delete-role-policy --role-name logging-sidecar --policy-name cloudwatch-logs-one-group
-aws iam delete-role --role-name logging-sidecar
+[ "$(aws iam list-role-tags --role-name logging-sidecar \
+     --query "Tags[?Key=='ManagedBy'].Value" --output text)" = logging ] &&
+  aws iam delete-role-policy --role-name logging-sidecar --policy-name cloudwatch-logs-one-group &&
+  aws iam delete-role --role-name logging-sidecar
 [ "$(aws logs list-tags-for-resource \
      --resource-arn arn:aws:logs:${AWS_REGION}:${ACCOUNT_ID}:log-group:${LOG_GROUP} \
      --query 'tags.ManagedBy' --output text)" = logging ] &&
   aws logs delete-log-group --log-group-name $LOG_GROUP
-rm -f /tmp/cloudwatch-logs-policy.json
+[ -n "${POLICY:-}" ] && rm -f "$POLICY"
 ```
 
+In a new shell `POLICY` is unset, so the last line does nothing. The copy holds only the
+role's policy, no secret, in your system's temporary folder.
+
 The CloudWatch Observability add-on is a per-cluster install. If you installed it in step 1
-and nothing else on the cluster uses it, remove it and its role (check the role's
-`ManagedBy` tag the same way first):
+and nothing else on the cluster uses it, remove it and its role. First check the role's
+`ManagedBy` tag. It must print `logging`:
+
+```bash
+aws iam list-role-tags --role-name logging-cwagent --query "Tags[?Key=='ManagedBy'].Value" --output text
+```
+
+Then delete the add-on, and the role only if its tag still reads `logging`:
 
 ```bash
 aws eks delete-addon --cluster-name $CLUSTER_NAME --addon-name amazon-cloudwatch-observability
-aws iam detach-role-policy --role-name cwagent \
-  --policy-arn arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
-aws iam delete-role --role-name cwagent
+[ "$(aws iam list-role-tags --role-name logging-cwagent \
+     --query "Tags[?Key=='ManagedBy'].Value" --output text)" = logging ] &&
+  aws iam detach-role-policy --role-name logging-cwagent \
+    --policy-arn arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy &&
+  aws iam delete-role --role-name logging-cwagent
 ```
 
 The add-on wrote the log groups under `/aws/containerinsights/$CLUSTER_NAME/`. Delete those
@@ -816,7 +877,7 @@ too if they did not exist before you installed it. To remove the cluster, see th
 The commands above do not remove these:
 
 - The cluster stays, with the container images its nodes pulled for these pods.
-- The CloudWatch Observability add-on and its `cwagent` role stay, unless you ran the add-on
+- The CloudWatch Observability add-on and its `logging-cwagent` role stay, unless you ran the add-on
   block above.
 - The add-on's log groups under `/aws/containerinsights/$CLUSTER_NAME/` stay. The add-on's
   agents create them, not a command on this page, so nothing here tags them
