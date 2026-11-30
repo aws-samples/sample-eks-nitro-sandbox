@@ -127,7 +127,8 @@ The image runs one small Rust HTTP server, from `src/`. It has two endpoints:
   name the pod sees. Step 4 uses them to show where the pod ran.
 
 Any other request gets 404. The service listens on `LISTEN_ADDR`, which defaults to
-`127.0.0.1:8080`; `deploy/pod.yaml` sets it to `0.0.0.0:8080` so the Service can reach it.
+`127.0.0.1:8080`; `deploy/pod.yaml` sets it to `0.0.0.0:8080` so the Service and the
+kubelet's HTTP probes can reach it.
 It takes credentials from EKS Pod Identity and its Region from `AWS_REGION`. The source
 files map one to one onto these steps: `http.rs` (requests), `attest.rs` (NSM), `kms.rs`
 (`Decrypt`), `cms.rs` (the envelope), `readings.rs` and `main.rs` (the routes and
@@ -185,13 +186,13 @@ association IDs, instance ID and local repository path are replaced with placeho
   created ECR repository reproducible-build (<ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build)
 == 3/8 build the application image and push it to ECR ==
 [... Nix build and image copy output omitted ...]
-digest=sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281
-pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build:v1-b0399b41350e
-  published <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build@sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281 (tag v1-b0399b41350e)
+digest=sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0
+pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build:v1-0120ed8e17c1
+  published <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build@sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0 (tag v1-0120ed8e17c1)
 == 4/8 generate the Cedar policy ==
 [... generated Cedar policy omitted ...]
-  predicted PCR17: ebe14f04aab0324784012e9e8da7b7bb62c28888f794bf47fc8aa80b733520578864e425d9fb7681ddd189ceccc9fe91
-  image digest pinned under CreateContainer permit: <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build@sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281
+  predicted PCR17: b7511b891876092d98243a478448d7b3cf6adc465b8dc8d40e4f16455b75aefa97fe49022dd4cb77a127ead01c32a85f
+  image digest pinned under CreateContainer permit: <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build@sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0
 == 5/8 create the pod's IAM role ==
   created IAM role arn:aws:iam::<ACCOUNT_ID>:role/reproducible-build-pod
   the role has no identity policies (0 inline, 0 attached)
@@ -214,12 +215,12 @@ pod/reproducible-build-demo condition met
 pod/reproducible-build-plain condition met
   the plain pod is Running
 reading kernel=6.18.62	reading kernel=6.18.62
-reading uptime_s=17.25	reading uptime_s=18.99
+reading uptime_s=29.26	reading uptime_s=25.18
 reading disks=dm-0,dm-1,dm-2,loop0,loop1,loop2,loop3,loop4,loop5,loop6,loop7,vda,vdb,vdc	reading disks=dm-0,loop0,loop1,loop2,loop3,loop4,loop5,loop6,loop7,nvme0n1,nvme1n1,zram0
 reading dmi_product=c8a.enclave	reading dmi_product=c8a.large
 == the operator cannot read logs or run commands in the approved pod ==
   kubectl logs refused: Container logs are disabled by policy.
-  kubectl exec refused: error: Internal error occurred: Internal error occurred: error executing command in container: failed to exec in container: failed to create exec "996c26b22a93b611c38dc554ccdb1ee422fede5c20678a1c704748a28a6c3b07": policy denied Agent::Action::"Exec" on container "main" reasons=[] errors=[]
+  kubectl exec refused: error: Internal error occurred: Internal error occurred: error executing command in container: failed to exec in container: failed to create exec "da11424d7bb30621dbf28261de24964206167a8558a56e5d3a1bc6586b425adb": policy denied Agent::Action::"Exec" on container "main" reasons=[] errors=[]
 
 Both pods are running. Next:
   ./scripts/decrypt.sh   # PUT /decrypt through a port-forward to the Service
@@ -380,7 +381,7 @@ other, the sandbox pod on the left and the plain pod on the right:
 
 ```text
 reading kernel=6.18.62	reading kernel=6.18.62
-reading uptime_s=17.25	reading uptime_s=18.99
+reading uptime_s=29.26	reading uptime_s=25.18
 reading disks=dm-0,dm-1,dm-2,loop0,loop1,loop2,loop3,loop4,loop5,loop6,loop7,vda,vdb,vdc	reading disks=dm-0,loop0,loop1,loop2,loop3,loop4,loop5,loop6,loop7,nvme0n1,nvme1n1,zram0
 reading dmi_product=c8a.enclave	reading dmi_product=c8a.large
 ```
@@ -415,18 +416,18 @@ Abridged where marked `[...]`, with the same placeholders as in Step 1.
 ```text
 == step 1/4 rebuild the image ==
 [... Nix build output omitted ...]
-  rebuilt: sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281
+  rebuilt: sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0
 == step 2/4 compare with ECR ==
-  ECR tag v1-b0399b41350e digest matches rebuilt: sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281
+  ECR tag v1-0120ed8e17c1 digest matches rebuilt: sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0
 == step 3/4 predict PCR17 ==
 [... generated Cedar policy omitted ...]
-  predicted PCR17: ebe14f04aab0324784012e9e8da7b7bb62c28888f794bf47fc8aa80b733520578864e425d9fb7681ddd189ceccc9fe91
+  predicted PCR17: b7511b891876092d98243a478448d7b3cf6adc465b8dc8d40e4f16455b75aefa97fe49022dd4cb77a127ead01c32a85f
 == step 4/4 compare PCR17 with the live KMS key policy ==
 
-rebuilt digest:    sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281
-found in ECR:      sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281
-predicted PCR17:   ebe14f04aab0324784012e9e8da7b7bb62c28888f794bf47fc8aa80b733520578864e425d9fb7681ddd189ceccc9fe91
-key-policy PCR17:  ebe14f04aab0324784012e9e8da7b7bb62c28888f794bf47fc8aa80b733520578864e425d9fb7681ddd189ceccc9fe91
+rebuilt digest:    sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0
+found in ECR:      sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0
+predicted PCR17:   b7511b891876092d98243a478448d7b3cf6adc465b8dc8d40e4f16455b75aefa97fe49022dd4cb77a127ead01c32a85f
+key-policy PCR17:  b7511b891876092d98243a478448d7b3cf6adc465b8dc8d40e4f16455b75aefa97fe49022dd4cb77a127ead01c32a85f
 verified
 ```
 
@@ -457,10 +458,10 @@ Abridged where marked `[...]`, with the same placeholders as in Step 1.
 
 ```text
 ciphertext: <REPO>/tmp/reproducible-build/run/ciphertext.bin
-{"ok":true,"sha256":"1ab70658faaf6e62b18c1df35046619c06ed767dfe9669d8ba8ae9ac40f3c03c"}
-sha256 check passed: 1ab70658faaf6e62b18c1df35046619c06ed767dfe9669d8ba8ae9ac40f3c03c
+{"ok":true,"sha256":"1180fb3e34bf18364900a0bce24a3e205a2eb6a539ac7a05d876c9a17696fe5d"}
+sha256 check passed: 1180fb3e34bf18364900a0bce24a3e205a2eb6a539ac7a05d876c9a17696fe5d
   kubectl logs refused: Container logs are disabled by policy.
-  kubectl exec refused: error: Internal error occurred: Internal error occurred: error executing command in container: failed to exec in container: failed to create exec "19bcf920c5fb97b569d3571e01d2011745495391ab4540c249b8a26a15b4f932": policy denied Agent::Action::"Exec" on container "main" reasons=[] errors=[]
+  kubectl exec refused: error: Internal error occurred: Internal error occurred: error executing command in container: failed to exec in container: failed to create exec "3038fb8fb1d5af15084112a5794ddc7d8cdbfb32568ccd9df9da4950f0e20da1": policy denied Agent::Action::"Exec" on container "main" reasons=[] errors=[]
 decrypt verified
 ```
 
@@ -518,15 +519,15 @@ Abridged where marked `[...]`, with the same placeholders as in Step 1.
   changed BANNER v1 -> v2 in <REPO>/tmp/reproducible-build/changed/src/src/main.rs (diff lines: 2)
 == 2/5 build and push the changed image ==
 [... Nix build and image copy output omitted ...]
-digest=sha256:d50f87d41a9ec25a409b1191ea6387bf61ba924941dbaad395e323101c46410e
-pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build:v2-d50f87d41a9e
-  approved digest: sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281
-  changed  digest: sha256:d50f87d41a9ec25a409b1191ea6387bf61ba924941dbaad395e323101c46410e
+digest=sha256:a7cdc41608cbc9df20ffaf9b0c7b0d2b014c4a661157b9eea06301b8ad8e9bb7
+pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build:v2-a7cdc41608cb
+  approved digest: sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0
+  changed  digest: sha256:a7cdc41608cbc9df20ffaf9b0c7b0d2b014c4a661157b9eea06301b8ad8e9bb7
 == 3/5 generate policy for the changed image and confirm PCR17 differs ==
 [... generated Cedar policy omitted ...]
-  approved PCR17:                         ebe14f04aab0324784012e9e8da7b7bb62c28888f794bf47fc8aa80b733520578864e425d9fb7681ddd189ceccc9fe91
-  changed image, approved pod name PCR17: 2a35e558691b0d51b4a7135ce63ab3a5d68aece7df989bf657bae7aa11fc3487f0c2262b6f71e846e3441056e0efa17b
-  changed pod (reproducible-build-changed) PCR17: 9294918758e5e80d4f14585a4f37e9d6e20e17e0a772c9c024534736083e1b643b867a04d4479bb4341a1bf8ce6ac28e
+  approved PCR17:                         b7511b891876092d98243a478448d7b3cf6adc465b8dc8d40e4f16455b75aefa97fe49022dd4cb77a127ead01c32a85f
+  changed image, approved pod name PCR17: 1e2642b7f6016902d9e02de57d36c4b8fece5857d0bbb83c32940430699b9bc756d74c1c1f07d4ede30cf277f24d3990
+  changed pod (reproducible-build-changed) PCR17: e18335cad15fc91b92a761c11b5b815c407110e082457c31eff421ce91da68ff714c0d2b5b168f22d38e2980eccaca6f
 == 3b verify the gate still expects the approved measurement ==
   the gate is bound to the approved measurement, unchanged
 == 4/5 run the changed pod and wait for the kms:Decrypt denial ==
@@ -538,10 +539,10 @@ pod/reproducible-build-changed condition met
   the changed pod was refused by KMS (kms:Decrypt denied)
 
 == 5/5 summary ==
-  approved digest: sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281
-  changed  digest: sha256:d50f87d41a9ec25a409b1191ea6387bf61ba924941dbaad395e323101c46410e
-  approved PCR17:  ebe14f04aab0324784012e9e8da7b7bb62c28888f794bf47fc8aa80b733520578864e425d9fb7681ddd189ceccc9fe91
-  changed  PCR17:  9294918758e5e80d4f14585a4f37e9d6e20e17e0a772c9c024534736083e1b643b867a04d4479bb4341a1bf8ce6ac28e
+  approved digest: sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0
+  changed  digest: sha256:a7cdc41608cbc9df20ffaf9b0c7b0d2b014c4a661157b9eea06301b8ad8e9bb7
+  approved PCR17:  b7511b891876092d98243a478448d7b3cf6adc465b8dc8d40e4f16455b75aefa97fe49022dd4cb77a127ead01c32a85f
+  changed  PCR17:  e18335cad15fc91b92a761c11b5b815c407110e082457c31eff421ce91da68ff714c0d2b5b168f22d38e2980eccaca6f
 
 The changed pod was refused the key by KMS: its measurement differs from the gate.
 Delete it before you finish:  ./scripts/changed-source.sh --delete
@@ -625,24 +626,24 @@ lines shown.
 ```text
 == 1/6 build and push the debug image (the production image plus busybox) ==
 [... Nix build and image copy output omitted ...]
-digest=sha256:a1c7a3e07e232a8e563f0a55d741baea636a845e8a6f52607ca6eebc7ca6fe05
-pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build:v1-debug-a1c7a3e07e23
-  production digest: sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281
-  debug      digest: sha256:a1c7a3e07e232a8e563f0a55d741baea636a845e8a6f52607ca6eebc7ca6fe05
+digest=sha256:253f550cc25d83c92b7cf554669484b0e24bfc58ecdcedec1970ffb0a8fbb4ef
+pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/reproducible-build:v1-debug-253f550cc25d
+  production digest: sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0
+  debug      digest: sha256:253f550cc25d83c92b7cf554669484b0e24bfc58ecdcedec1970ffb0a8fbb4ef
 == 2/6 generate the debug policy and confirm its PCR17 differs ==
 [... generated Cedar policy omitted ...]
-  production PCR17: ebe14f04aab0324784012e9e8da7b7bb62c28888f794bf47fc8aa80b733520578864e425d9fb7681ddd189ceccc9fe91
-  debug      PCR17: 321e55502cc2cf7d03380f00f55250b82e2965db104a631b1e00d97ba1e645c89fe54138933c59bbb4d5a61ff6e177c0
+  production PCR17: b7511b891876092d98243a478448d7b3cf6adc465b8dc8d40e4f16455b75aefa97fe49022dd4cb77a127ead01c32a85f
+  debug      PCR17: 036e33c35218cb439ea6ad2049e959547edaa31d1099322264df4720779bae0976346dc5c432d01ced3790cc20b811ea
 == 3/6 gate a separate debug key on the debug PCR17 ==
   created KMS key arn:aws:kms:us-west-2:<ACCOUNT_ID>:key/<DEBUG_KEY_ID>
   the production key is still gated on the production PCR17:
-  ok: alias/reproducible-build-sample still gated on ebe14f04aab0324784012e9e8da7b7bb62c28888f794bf47fc8aa80b733520578864e425d9fb7681ddd189ceccc9fe91
+  ok: alias/reproducible-build-sample still gated on b7511b891876092d98243a478448d7b3cf6adc465b8dc8d40e4f16455b75aefa97fe49022dd4cb77a127ead01c32a85f
 == 4/6 run the debug pod ==
 pod/reproducible-build-debug created
 pod/reproducible-build-debug condition met
 == 5/6 debug works: logs, a shell, and a decrypt with the debug key ==
   log: reading kernel=6.18.62
-  log: reading uptime_s=3.45
+  log: reading uptime_s=3.17
   log: reading disks=dm-0,dm-1,dm-2,loop0,loop1,loop2,loop3,loop4,loop5,loop6,loop7,vda,vdb,vdc
   log: reading dmi_product=c8a.enclave
   sh: uid=65534 gid=65534 groups=65534
@@ -659,13 +660,13 @@ pod/reproducible-build-debug condition met
   sh: var
   169.254.169.254/latest/meta-data/ -> wget: download timed out
   169.254.170.23/ -> HTTP/1.1 404 Not Found
-  debug ciphertext -> HTTP 200, sha256=818da05b20659fb60742651dcba3a9ae4bbb85d7ea7c0fd723336115c5f68e73
+  debug ciphertext -> HTTP 200, sha256=58efbacd4f213d2fb5a891b9a89a25eb6d99a705a9641df57389632d1e7578d2
 == 6/6 the production ciphertext is refused to the debug pod ==
   production ciphertext -> HTTP 403, kms-denied
 
 == summary ==
-  production: sha256:b0399b41350e036038e38b60d6d9f8c699b30525a35eb15ff6fb27a8a3e1e281  PCR17 ebe14f04aab0324784012e9e8da7b7bb62c28888f794bf47fc8aa80b733520578864e425d9fb7681ddd189ceccc9fe91  key alias/reproducible-build-sample
-  debug:      sha256:a1c7a3e07e232a8e563f0a55d741baea636a845e8a6f52607ca6eebc7ca6fe05  PCR17 321e55502cc2cf7d03380f00f55250b82e2965db104a631b1e00d97ba1e645c89fe54138933c59bbb4d5a61ff6e177c0  key alias/reproducible-build-debug
+  production: sha256:0120ed8e17c119d27f29a52622ebc7442310151fb944fdcc00b92f3d9987f5a0  PCR17 b7511b891876092d98243a478448d7b3cf6adc465b8dc8d40e4f16455b75aefa97fe49022dd4cb77a127ead01c32a85f  key alias/reproducible-build-sample
+  debug:      sha256:253f550cc25d83c92b7cf554669484b0e24bfc58ecdcedec1970ffb0a8fbb4ef  PCR17 036e33c35218cb439ea6ad2049e959547edaa31d1099322264df4720779bae0976346dc5c432d01ced3790cc20b811ea  key alias/reproducible-build-debug
 Delete the debug pod before you finish:  ./scripts/debug.sh --delete
 ```
 

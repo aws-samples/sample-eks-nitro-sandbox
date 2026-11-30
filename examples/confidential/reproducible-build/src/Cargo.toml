@@ -9,9 +9,12 @@ aes = "0.9.4"
 # aws-config 1.13 and aws-sdk-kms 1.133 need rustc 1.94.1 or later. The image is built with the
 # rustc of the nixpkgs in ../flake.lock (1.95.0), so these are the latest; a nixpkgs below
 # 1.94.1 would need them held back at aws-config 1.8.18 and aws-sdk-kms 1.111.0.
-aws-config = "1.13.3"
+# Default features are off: aws-sdk-kms's default "rustls" feature adds the legacy hyper 0.14
+# client on rustls 0.21, which has open advisories, and the service needs neither SSO nor
+# credential_process (it takes credentials from EKS Pod Identity).
+aws-config = { version = "1.13.3", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-nitro-enclaves-nsm-api = "0.5.2"
-aws-sdk-kms = "1.133.0"
+aws-sdk-kms = { version = "1.133.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 cbc = { version = "0.2.1", features = ["alloc"] }
 ciborium = "0.2"
 # Tag cms/v0.3.0-rc.2, a prerelease: it is the only cms on der 0.8 and rsa 0.10, and the BER

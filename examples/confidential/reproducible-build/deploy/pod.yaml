@@ -70,3 +70,14 @@ spec:
         requests:
           cpu: "1"
           memory: 1Gi
+      # The kubelet runs these from the node against the pod IP, not inside the guest, so
+      # the production policy's exec denial does not apply. GET /readings is the one
+      # read-only route; with restartPolicy Never a failed liveness probe ends the pod.
+      readinessProbe:
+        httpGet:
+          path: /readings
+          port: 8080
+      livenessProbe:
+        httpGet:
+          path: /readings
+          port: 8080
