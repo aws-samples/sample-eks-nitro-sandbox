@@ -2498,6 +2498,25 @@ global_settings:
       line_end: 279
       reason: 'Offline test inventory: bash comes from PATH by design, because the harness gives each suite its own PATH of linked tools (testlib/harness.sh) (inventory.py:279)'
       expiration: '2027-12-31'
+    # ---- confidential/reproducible-build: no network policy by design; hashes and IDs in run output ----
+    - rule_id: CKV2_K8S_6
+      path: 'examples/confidential/reproducible-build/deploy/pod.yaml'
+      reason: 'Confidential workload must reach KMS through Pod Identity to decrypt (pod.yaml:17 and 51-52); the blueprint ships no network policy (AGENTS.md, Security rules)'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/confidential/reproducible-build/deploy/plain-pod.yaml'
+      reason: 'Ordinary contrast pod running the same image as the sandboxed pod; the blueprint ships no network policy (AGENTS.md, Security rules)'
+      expiration: '2027-12-31'
+    - rule_id: SECRET-HEX-HIGH-ENTROPY-STRING
+      path: 'examples/confidential/reproducible-build/README.md'
+      reason: 'Image digests, PCR17 measurements, the SHA-256 of the demo plaintext and containerd exec IDs from the run output: hashes and random IDs, not secrets'
+      expiration: '2027-12-31'
+    - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
+      path: 'examples/confidential/reproducible-build/flake.nix'
+      line_start: 34
+      line_end: 34
+      reason: 'SRI hash (sha256-...) of the cms git dependency for cargoLock.outputHashes: a public content hash'
+      expiration: '2027-12-31'
 scanners:
   cdk-nag:
     enabled: false  # no CloudFormation or CDK here; it fails to parse the multi-document Kubernetes manifests
