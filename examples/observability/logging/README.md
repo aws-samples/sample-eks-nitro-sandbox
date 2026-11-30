@@ -92,10 +92,12 @@ export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 export LOG_GROUP=/eks-nitro-sandbox/logging
 ```
 
-The run shown on this page used a shared cluster, so it named what it created with a
-suffix: the namespace `sandbox-logging-i244`, the log group
-`/eks-nitro-sandbox/logging-i244` and the roles `cwagent-i244` and `logging-sidecar-i244`.
-Your output prints the names above instead. Node names, pod UIDs and addresses differ too.
+The runs shown on this page used a shared cluster, so they named what they created with a
+suffix. Steps 2 to 6 and the rate limit section are from the November 16 run: the namespace
+`sandbox-logging-i244`, the log group `/eks-nitro-sandbox/logging-i244` and the roles
+`cwagent-i244` and `logging-sidecar-i244`. Step 7 and the section on a sandbox with no network
+are from a November 30 run on the same cluster, with the suffix `-i251r`. Your output prints
+the names above instead. Node names, pod UIDs and addresses differ too.
 
 **Step 1: Install the node agent, once per cluster.** The Amazon CloudWatch Observability
 EKS add-on runs Fluent Bit on every node and ships each container's stdout and stderr to the
@@ -487,9 +489,15 @@ if [ -z "$(aws logs describe-log-groups --log-group-name-prefix $LOG_GROUP \
   aws logs create-log-group --log-group-name $LOG_GROUP --tags ManagedBy=logging
 fi
 aws logs list-tags-for-resource \
-  --resource-arn arn:aws:logs:$AWS_REGION:$ACCOUNT_ID:log-group:$LOG_GROUP \
+  --resource-arn arn:aws:logs:${AWS_REGION}:${ACCOUNT_ID}:log-group:${LOG_GROUP} \
   --query 'tags.ManagedBy' --output text
 ```
+
+```text
+logging
+```
+
+On the run shown the group did not exist yet, so `create-log-group` ran. It prints nothing.
 
 Then create the role, the association and the pod. The commands write the filled-in policy
 to `/tmp`, and the file in `iam/` stays a template. The clean up removes the copy. The pod starts after a
@@ -516,17 +524,12 @@ kubectl -n sandbox-logging wait pod/app-sidecar-cloudwatch --for=condition=Ready
 
 ```text
 serviceaccount/logging-sidecar created
-sandbox-logging-i244	logging-sidecar
+sandbox-logging-i251r	logging-sidecar
 pod/app-sidecar-cloudwatch created
 pod/app-sidecar-cloudwatch condition met
 ```
 
-The block starts at the ServiceAccount: on the run shown, the role already existed.
-
-This block and the next are from the November 16 run, before the log group step above was
-added. On that run Fluent Bit created the log group itself (`auto_create_group true`). Its
-role had `logs:CreateLogGroup`. Neither block comes from a run of this page's current
-commands.
+The block leaves out the role's JSON, which `create-role` prints first.
 
 A minute later the log group has one stream per source. Read the latest record of each:
 
@@ -544,15 +547,16 @@ kubectl -n sandbox-logging logs app-sidecar-cloudwatch -c fluent-bit | grep -cE 
 ```text
 app-sidecar-cloudwatch.file	app-sidecar-cloudwatch.kernel	app-sidecar-cloudwatch.syslog
 {"log":"file app-sidecar-cloudwatch seq=9","pod":"app-sidecar-cloudwatch","source":"file"}
-{"pri":"14","time":"Nov 16 19:15:34","ident":"logging-app","pid":"1","message":"syslog app-sidecar-cloudwatch seq=9","pod":"app-sidecar-cloudwatch","source":"syslog"}
-{"log":"<6>[   83.235362] app-sidecar-clo[1749]: segfault at 0 ip 00007f93e017a858 sp 00007ffcb71c7208 error 4 in libc.so.6[175858,7f93e002d000+163000] likely on CPU 0 (core 0, socket 0)","pod":"app-sidecar-cloudwatch","source":"kernel"}
+{"pri":"14","time":"Nov 30 19:28:59","ident":"logging-app","pid":"1","message":"syslog app-sidecar-cloudwatch seq=9","pod":"app-sidecar-cloudwatch","source":"syslog"}
+{"log":"<6>[   83.195799] app-sidecar-clo[1800]: segfault at 0 ip 00007fdbdd4c6a98 sp 00007ffdf0278ee8 error 4 in libc.so.6[175a98,7fdbdd379000+163000] likely on CPU 0 (core 0, socket 0)","pod":"app-sidecar-cloudwatch","source":"kernel"}
 0
 ```
 
 The file, syslog and kernel records of the sandboxed pod are in the blueprint's own log
 group, sent from inside the sandbox. The last line is the number of `[error]` lines in the
-sidecar's log on that run: `0`. A reviewer's run with the earlier settings, on a log group that
-did not exist yet, counted 6: on the first flush, Fluent Bit's workers each called
+sidecar's log: `0` on the run shown, which started with no log group. The sidecar logged no
+`[warn]` line either, only that it created the three log streams. A reviewer's run used the
+earlier settings, where Fluent Bit created the log group itself. It counted 6: on the first flush, Fluent Bit's workers each called
 `CreateLogGroup`, and some got `OperationAbortedException`. Fluent Bit retried, and all three
 streams arrived. With the log group created first, Fluent Bit makes no `CreateLogGroup` call.
 
@@ -590,10 +594,10 @@ routes: 0
 resolve logs.us-west-2.amazonaws.com: gaierror [Errno -3] Temporary failure in name resolution
 # app-sidecar-stdout
 interface dummy0: 169.254.169.254
-interface eth0: 192.168.110.146
+interface eth0: 192.168.190.208
 interface lo: 127.0.0.1
 routes: 3
-resolve logs.us-west-2.amazonaws.com: 44.234.123.69
+resolve logs.us-west-2.amazonaws.com: 35.92.124.239
 ```
 
 The block leaves out the `pod/... created` and `condition met` lines.
@@ -613,21 +617,22 @@ aws logs describe-log-streams --log-group-name $LOG_GROUP --log-stream-name-pref
 ```
 
 ```text
-[2026/11/16 19:16:04.399] [error] [aws_client] connection initialization error
-[2026/11/16 19:16:04.505] [error] [aws_client] connection initialization error
-[2026/11/16 19:16:04.506] [error] [output:cloudwatch_logs:cloudwatch_logs.1] Failed to create log stream
-[2026/11/16 19:16:04.506] [error] [output:cloudwatch_logs:cloudwatch_logs.1] Failed to send events
-{"date":1794856637.424312,"log":"file app-sidecar-isolated seq=9","pod":"app-sidecar-isolated","source":"file"}
-{"date":1794856637.0,"pri":"14","time":"Nov 16 19:17:17","ident":"logging-app","pid":"1","message":"syslog app-sidecar-isolated seq=9","pod":"app-sidecar-isolated","source":"syslog"}
-{"date":1794856637.459778,"log":"<6>[   83.172616] app-sidecar-iso[1767]: segfault at 0 ip 00007f9b2c582858 sp 00007ffe3e2ea3b8 error 4 in libc.so.6[175858,7f9b2c435000+163000] likely on CPU 0 (core 0, socket 0)","pod":"app-sidecar-isolated","source":"kernel"}
+[2026/11/30 19:29:35.348] [error] [aws_client] connection initialization error
+[2026/11/30 19:29:35.445] [error] [aws_client] connection initialization error
+[2026/11/30 19:29:35.445] [error] [output:cloudwatch_logs:cloudwatch_logs.1] Failed to create log stream
+[2026/11/30 19:29:35.446] [error] [output:cloudwatch_logs:cloudwatch_logs.1] Failed to send events
+{"date":1796067058.024652,"log":"file app-sidecar-isolated seq=10","pod":"app-sidecar-isolated","source":"file"}
+{"date":1796067058.0,"pri":"14","time":"Nov 30 19:30:58","ident":"logging-app","pid":"1","message":"syslog app-sidecar-isolated seq=10","pod":"app-sidecar-isolated","source":"syslog"}
+{"date":1796067058.052792,"log":"<6>[   93.774079] app-sidecar-iso[1787]: segfault at 0 ip 00007fbaf9f46a98 sp 00007fff854b6cf8 error 4 in libc.so.6[175a98,7fbaf9df9000+163000] likely on CPU 0 (core 0, socket 0)","pod":"app-sidecar-isolated","source":"kernel"}
 0
 ```
 
-This block is from the November 16 run, when the output had `auto_create_group true`. It
-does not come from a run with `auto_create_group false`.
-
 The CloudWatch Logs output fails to connect, and the log group has no stream from this pod
-(`0`). The stdout output has all three sources, and the node agent ships them as in step 6:
+(`0`). The block shows the first four error lines. By the time of the count, the sidecar had
+logged 246 `[error]` lines, all for that output. They were 110 connection errors, 55 failed
+log streams, 55 failed sends and 26 chunks it stopped retrying. The stdout output has all
+three sources, and the node agent ships them as in step 6. This line is from the November 16
+run. The November 30 run had no node agent on the cluster, so it did not repeat this check:
 
 ```text
 fluent-bit {"date":1794856738.0,"pri":"14","time":"Nov 16 19:18:58","ident":"logging-app","pid":"1","message":"syslog app-sidecar-isolated seq=19","pod":"app-sidecar-isolated","source":"syslog"}
@@ -766,7 +771,7 @@ delete it, and leave out its delete command below.
 kubectl get namespace sandbox-logging -o jsonpath='{.metadata.labels.sample}{"\n"}'
 aws iam list-role-tags --role-name logging-sidecar --query "Tags[?Key=='ManagedBy'].Value" --output text
 aws logs list-tags-for-resource \
-  --resource-arn arn:aws:logs:$AWS_REGION:$ACCOUNT_ID:log-group:$LOG_GROUP \
+  --resource-arn arn:aws:logs:${AWS_REGION}:${ACCOUNT_ID}:log-group:${LOG_GROUP} \
   --query 'tags.ManagedBy' --output text
 ```
 
@@ -785,7 +790,7 @@ done
 aws iam delete-role-policy --role-name logging-sidecar --policy-name cloudwatch-logs-one-group
 aws iam delete-role --role-name logging-sidecar
 [ "$(aws logs list-tags-for-resource \
-     --resource-arn arn:aws:logs:$AWS_REGION:$ACCOUNT_ID:log-group:$LOG_GROUP \
+     --resource-arn arn:aws:logs:${AWS_REGION}:${ACCOUNT_ID}:log-group:${LOG_GROUP} \
      --query 'tags.ManagedBy' --output text)" = logging ] &&
   aws logs delete-log-group --log-group-name $LOG_GROUP
 rm -f /tmp/cloudwatch-logs-policy.json
