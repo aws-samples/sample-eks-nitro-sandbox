@@ -1,7 +1,8 @@
 # app-sidecar-cloudwatch: app-sidecar-stdout with one change of output. Fluent Bit
 # sends the records straight to CloudWatch Logs, to the log group in LOG_GROUP,
 # with the credentials EKS Pod Identity gives the logging-sidecar ServiceAccount.
-# That role may create the one log group and write to it, and nothing else.
+# That role may create log streams in the one log group and write to them, and
+# nothing else. The page creates the log group before this pod.
 apiVersion: v1
 kind: Pod
 metadata:

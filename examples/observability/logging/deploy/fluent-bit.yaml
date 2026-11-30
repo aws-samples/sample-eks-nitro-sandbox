@@ -9,6 +9,10 @@
 #                       way the app's stdout does, so the node agent ships it
 #   cloudwatch.conf  -> CloudWatch Logs directly, with the pod's Pod Identity role
 #   both.conf        -> both, for the network-isolated pod
+#
+# The CloudWatch Logs outputs set auto_create_group false: the page creates the log
+# group first, tagged ManagedBy=logging, so the clean up can check the tag, and the
+# sidecar's role has no logs:CreateLogGroup.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -80,7 +84,7 @@ data:
         region            ${AWS_REGION}
         log_group_name    ${LOG_GROUP}
         log_stream_prefix ${POD_NAME}.
-        auto_create_group true
+        auto_create_group false
 
   both.conf: |
     @INCLUDE inputs.conf
@@ -96,4 +100,4 @@ data:
         region            ${AWS_REGION}
         log_group_name    ${LOG_GROUP}
         log_stream_prefix ${POD_NAME}.
-        auto_create_group true
+        auto_create_group false

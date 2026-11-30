@@ -46,7 +46,7 @@ straight to CloudWatch Logs.
 - **Output 1, stdout, needs nothing new.** No role and no network: it works in a sandbox
   booted with `sandbox.amazonaws.com/network-isolated: "true"` too.
 - **Output 2, CloudWatch Logs directly, needs a role and a network.** The pod's Pod Identity
-  role may create and write to one log group, and nothing else.
+  role may write to one log group, which the page creates first, and nothing else.
 
 *Figure 1: Where each log goes. The ordinary pod's files, syslog and kernel log land on the
 node; the sandboxed pod's stay in its VM, and the log sidecar there ships them.*
@@ -208,7 +208,8 @@ dm-0 nvme0n1 nvme1n1 zram0
 dm-0 vda vdb vdc
 ```
 
-The run printed a space at the end of each disk list; the block trims it.
+The run printed a space at the end of each disk list; the block trims it. A reviewer's later
+run, on a newer node image, also listed `loop0` to `loop7`.
 
 The kernel version string is the same, `6.18.62`, but the build is not (`#1` and its date
 against the node's `#2`). The sandboxed pod's uptime, 13 seconds, is its own boot; the
@@ -441,12 +442,13 @@ group:
     region            ${AWS_REGION}
     log_group_name    ${LOG_GROUP}
     log_stream_prefix ${POD_NAME}.
-    auto_create_group true
+    auto_create_group false
 ```
 
 The ServiceAccount's EKS Pod Identity role trusts EKS Pod Identity
 ([`iam/pod-identity-trust.json`](iam/pod-identity-trust.json), the same trust policy as the
-coding agent's) and may do three things to one log group. Here is
+coding agent's) and may do two things in one log group: create log streams and write to
+them. Here is
 [`iam/cloudwatch-logs-policy.json`](iam/cloudwatch-logs-policy.json) in full:
 
 ```json
@@ -457,7 +459,6 @@ coding agent's) and may do three things to one log group. Here is
       "Sid": "OneLogGroupOnly",
       "Effect": "Allow",
       "Action": [
-        "logs:CreateLogGroup",
         "logs:CreateLogStream",
         "logs:PutLogEvents"
       ],
@@ -470,12 +471,30 @@ coding agent's) and may do three things to one log group. Here is
 }
 ```
 
-It cannot read logs, or touch any other log group. That role is the limit this blueprint
-enforces on the pod. Nothing in the blueprint limits where the pod can connect: to restrict
-that, see the [network policy](../../isolation/network-policy/README.md) blueprint.
+It cannot read logs, create or delete a log group, or touch any other log group. That role
+is the limit this blueprint enforces on the pod. Nothing in the blueprint limits where the
+pod can connect: to restrict that, see the [network policy](../../isolation/network-policy/README.md) blueprint.
 
-Create the role, the association and the pod. The pod starts after a short wait, because a
-pod created in the seconds after its association can start without credentials:
+Create the log group first, tagged `ManagedBy=logging`, so the clean up can tell it is this
+blueprint's. Fluent Bit does not create it (`auto_create_group false`), and the role has no
+`logs:CreateLogGroup`. The commands create the group only when it is absent, then print its
+`ManagedBy` tag. The last line must print `logging`. If it prints anything else, the group is
+not this blueprint's: stop, and set `LOG_GROUP` to another name.
+
+```bash
+if [ -z "$(aws logs describe-log-groups --log-group-name-prefix $LOG_GROUP \
+            --query "logGroups[?logGroupName=='$LOG_GROUP'].logGroupName" --output text)" ]; then
+  aws logs create-log-group --log-group-name $LOG_GROUP --tags ManagedBy=logging
+fi
+aws logs list-tags-for-resource \
+  --resource-arn arn:aws:logs:$AWS_REGION:$ACCOUNT_ID:log-group:$LOG_GROUP \
+  --query 'tags.ManagedBy' --output text
+```
+
+Then create the role, the association and the pod. The commands write the filled-in policy
+to `/tmp`, and the file in `iam/` stays a template. The clean up removes the copy. The pod starts after a
+short wait, because a pod created in the seconds after its association can start without
+credentials:
 
 ```bash
 sed -e "s/<AWS_REGION>/$AWS_REGION/g; s/<ACCOUNT_ID>/$ACCOUNT_ID/g; s#<LOG_GROUP>#$LOG_GROUP#g" \
@@ -504,6 +523,11 @@ pod/app-sidecar-cloudwatch condition met
 
 The block starts at the ServiceAccount: on the run shown, the role already existed.
 
+This block and the next are from the November 16 run, before the log group step above was
+added. On that run Fluent Bit created the log group itself (`auto_create_group true`). Its
+role had `logs:CreateLogGroup`. Neither block comes from a run of this page's current
+commands.
+
 A minute later the log group has one stream per source. Read the latest record of each:
 
 ```bash
@@ -526,8 +550,13 @@ app-sidecar-cloudwatch.file	app-sidecar-cloudwatch.kernel	app-sidecar-cloudwatch
 ```
 
 The file, syslog and kernel records of the sandboxed pod are in the blueprint's own log
-group, sent from inside the sandbox, and Fluent Bit logged no error. This output costs a role
-and a connection from the pod; output 1 costs neither.
+group, sent from inside the sandbox. The last line is the number of `[error]` lines in the
+sidecar's log on that run: `0`. A reviewer's run with the earlier settings, on a log group that
+did not exist yet, counted 6: on the first flush, Fluent Bit's workers each called
+`CreateLogGroup`, and some got `OperationAbortedException`. Fluent Bit retried, and all three
+streams arrived. With the log group created first, Fluent Bit makes no `CreateLogGroup` call.
+
+This output costs a role and a connection from the pod; output 1 costs neither.
 
 ## Optional: a sandbox with no network
 
@@ -593,6 +622,9 @@ aws logs describe-log-streams --log-group-name $LOG_GROUP --log-stream-name-pref
 {"date":1794856637.459778,"log":"<6>[   83.172616] app-sidecar-iso[1767]: segfault at 0 ip 00007f9b2c582858 sp 00007ffe3e2ea3b8 error 4 in libc.so.6[175858,7f9b2c435000+163000] likely on CPU 0 (core 0, socket 0)","pod":"app-sidecar-isolated","source":"kernel"}
 0
 ```
+
+This block is from the November 16 run, when the output had `auto_create_group true`. It
+does not come from a run with `auto_create_group false`.
 
 The CloudWatch Logs output fails to connect, and the log group has no stream from this pod
 (`0`). The stdout output has all three sources, and the node agent ships them as in step 6:
@@ -722,19 +754,26 @@ Set the variables again, for a new shell:
 
 ```bash
 export CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2
+export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 export LOG_GROUP=/eks-nitro-sandbox/logging
 ```
 
-First confirm the namespace and the role are this blueprint's: each command must print
-`logging`. If one prints anything else, it is not this blueprint's, so do not delete it.
+First confirm the namespace, the role and the log group are this blueprint's: each command
+must print `logging`. If one prints anything else, it is not this blueprint's, so do not
+delete it, and leave out its delete command below.
 
 ```bash
 kubectl get namespace sandbox-logging -o jsonpath='{.metadata.labels.sample}{"\n"}'
 aws iam list-role-tags --role-name logging-sidecar --query "Tags[?Key=='ManagedBy'].Value" --output text
+aws logs list-tags-for-resource \
+  --resource-arn arn:aws:logs:$AWS_REGION:$ACCOUNT_ID:log-group:$LOG_GROUP \
+  --query 'tags.ManagedBy' --output text
 ```
 
-Then delete the namespace, which takes every pod, the ConfigMaps and the ServiceAccount with
-it; the Pod Identity association; the role; and the log group:
+Then delete what the blueprint made. Deleting the namespace takes every pod, the ConfigMaps
+and the ServiceAccount with it. The commands then delete the Pod Identity association, the
+role and the policy copy in `/tmp`. They delete the log group only if its tag still reads
+`logging`:
 
 ```bash
 kubectl delete namespace sandbox-logging
@@ -745,7 +784,11 @@ for id in $(aws eks list-pod-identity-associations --cluster-name $CLUSTER_NAME 
 done
 aws iam delete-role-policy --role-name logging-sidecar --policy-name cloudwatch-logs-one-group
 aws iam delete-role --role-name logging-sidecar
-aws logs delete-log-group --log-group-name $LOG_GROUP
+[ "$(aws logs list-tags-for-resource \
+     --resource-arn arn:aws:logs:$AWS_REGION:$ACCOUNT_ID:log-group:$LOG_GROUP \
+     --query 'tags.ManagedBy' --output text)" = logging ] &&
+  aws logs delete-log-group --log-group-name $LOG_GROUP
+rm -f /tmp/cloudwatch-logs-policy.json
 ```
 
 The CloudWatch Observability add-on is a per-cluster install. If you installed it in step 1
@@ -762,3 +805,16 @@ aws iam delete-role --role-name cwagent
 The add-on wrote the log groups under `/aws/containerinsights/$CLUSTER_NAME/`. Delete those
 too if they did not exist before you installed it. To remove the cluster, see the
 [hello sandbox](../../getting-started/hello-sandbox/README.md) clean up.
+
+### Left behind
+
+The commands above do not remove these:
+
+- The cluster stays, with the container images its nodes pulled for these pods.
+- The CloudWatch Observability add-on and its `cwagent` role stay, unless you ran the add-on
+  block above.
+- The add-on's log groups under `/aws/containerinsights/$CLUSTER_NAME/` stay. The add-on's
+  agents create them, not a command on this page, so nothing here tags them
+  `ManagedBy=logging`. Delete them by hand only if they did not exist before step 1.
+- A log group, role or namespace whose check did not print `logging` stays. It belongs to
+  someone else.
