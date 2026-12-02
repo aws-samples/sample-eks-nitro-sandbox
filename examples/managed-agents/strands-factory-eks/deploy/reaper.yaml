@@ -19,7 +19,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
       containers:
       - name: reaper
-        image: <REAPER_IMAGE>
+        image: public.ecr.aws/docker/library/python:3.12-slim
         command: ["python", "-u", "/app/reaper.py"]
         env:
         - {name: NAMESPACE, value: <NAMESPACE>}

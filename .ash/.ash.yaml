@@ -2498,6 +2498,39 @@ global_settings:
       line_end: 279
       reason: 'Offline test inventory: bash comes from PATH by design, because the harness gives each suite its own PATH of linked tools (testlib/harness.sh) (inventory.py:279)'
       expiration: '2027-12-31'
+    # strands-factory-eks: the sandbox pod (written out; K8sSandbox.build_pod creates it) and the controller.
+    - rule_id: CKV2_K8S_6
+      path: 'examples/managed-agents/strands-factory-eks/deploy/*.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page claims no network limit'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_21
+      path: 'examples/managed-agents/strands-factory-eks/deploy/sandbox-pod.yaml'
+      reason: 'Reference copy of what K8sSandbox creates; the class sets the namespace (k8s.py create_namespaced_pod), and tests/test_k8s.py keeps the two equal'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_8
+      path: 'examples/managed-agents/strands-factory-eks/deploy/*.yaml'
+      reason: 'The sandbox runs sleep and the controller is a timed loop; neither serves anything a probe could check. K8sSandbox waits for Ready itself'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_9
+      path: 'examples/managed-agents/strands-factory-eks/deploy/*.yaml'
+      reason: 'The sandbox runs sleep and the controller is a timed loop; neither serves anything a probe could check. K8sSandbox waits for Ready itself'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_38
+      path: 'examples/managed-agents/strands-factory-eks/deploy/reaper.yaml'
+      reason: 'The controller calls the Kubernetes API with its token; its Role allows only get, list and delete on pods and claims in the namespace (deploy/rbac.yaml)'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_40
+      path: 'examples/managed-agents/strands-factory-eks/deploy/*.yaml'
+      reason: 'UID 1000 is non-root and was the UID of every live run on the page; the sandbox pod runs in its own Nitro Sandbox VM'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_31
+      path: 'examples/managed-agents/strands-factory-eks/deploy/sandbox-pod.yaml'
+      reason: 'The agent runs arbitrary build and test commands inside its own Nitro Sandbox VM; the VM is the boundary, and a seccomp profile was not part of the live runs'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_22
+      path: 'examples/managed-agents/strands-factory-eks/deploy/sandbox-pod.yaml'
+      reason: 'The agent tools write to /tmp and install packages; a read-only root would break them. The workspace is the volume at /mnt/workspace'
+      expiration: '2027-12-31'
 scanners:
   cdk-nag:
     enabled: false  # no CloudFormation or CDK here; it fails to parse the multi-document Kubernetes manifests

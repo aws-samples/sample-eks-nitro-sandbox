@@ -28,8 +28,6 @@ STORAGE_CLASS="${STORAGE_CLASS:-strands-factory-gp3}"
 IDLE_SECONDS="${IDLE_SECONDS:-3600}"
 TTL_SECONDS="${TTL_SECONDS:-432000}"
 INTERVAL_SECONDS="${INTERVAL_SECONDS:-60}"
-IMAGE="${IMAGE:-public.ecr.aws/docker/library/python:3.12-bookworm}"
-REAPER_IMAGE="${REAPER_IMAGE:-public.ecr.aws/docker/library/python:3.12-slim}"
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -39,9 +37,6 @@ for _pair in "NAMESPACE=$NAMESPACE" "STORAGE_CLASS=$STORAGE_CLASS"; do
 done
 for _pair in "IDLE_SECONDS=$IDLE_SECONDS" "TTL_SECONDS=$TTL_SECONDS" "INTERVAL_SECONDS=$INTERVAL_SECONDS"; do
   [[ "${_pair#*=}" =~ ^[0-9]+$ ]] || die "${_pair%%=*} must be a whole number of seconds, got '${_pair#*=}'"
-done
-for _pair in "IMAGE=$IMAGE" "REAPER_IMAGE=$REAPER_IMAGE"; do
-  [[ "${_pair#*=}" =~ ^[A-Za-z0-9./:_@-]+$ ]] || die "${_pair%%=*} has a character that is not allowed in an image name"
 done
 
 for _c in kubectl sed grep; do command -v "$_c" >/dev/null 2>&1 || die "missing required command: $_c"; done
@@ -57,8 +52,8 @@ kc_cluster() { kubectl --context "$KUBE_CONTEXT" "$@"; }
 
 # Fill the placeholders of a manifest.
 render() {
-  sed -e "s|<NAMESPACE>|$NAMESPACE|g" -e "s|<STORAGE_CLASS>|$STORAGE_CLASS|g" -e "s|<IMAGE>|$IMAGE|g" \
-      -e "s|<REAPER_IMAGE>|$REAPER_IMAGE|g" -e "s|<IDLE_SECONDS>|$IDLE_SECONDS|g" \
+  sed -e "s|<NAMESPACE>|$NAMESPACE|g" -e "s|<STORAGE_CLASS>|$STORAGE_CLASS|g" \
+      -e "s|<IDLE_SECONDS>|$IDLE_SECONDS|g" \
       -e "s|<TTL_SECONDS>|$TTL_SECONDS|g" -e "s|<INTERVAL_SECONDS>|$INTERVAL_SECONDS|g" "$1"
 }
 

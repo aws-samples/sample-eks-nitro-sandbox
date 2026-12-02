@@ -140,9 +140,9 @@ def _fill(path, **v):
 
 
 def test_code_and_deploy_sandbox_pod_yaml_say_the_same():
-    claim_y, pod_y = _fill(DEPLOY / "sandbox-pod.yaml", SESSION="sbx-x", STORAGE_CLASS="sc", IMAGE="img:1")
+    claim_y, pod_y = _fill(DEPLOY / "sandbox-pod.yaml", SESSION="sbx-x", STORAGE_CLASS="sc")
     claim_c = k8s.build_claim("sbx-x", size="40Gi", storage_class="sc", session_key="k")
-    pod_c = k8s.build_pod("sbx-x", image="img:1", cpu="1", memory="2Gi")
+    pod_c = k8s.build_pod("sbx-x", image="public.ecr.aws/docker/library/python:3.12-bookworm", cpu="1", memory="2Gi")
     claim_c["metadata"].pop("annotations")  # set at run time
     assert claim_c == claim_y
     assert pod_c == pod_y
