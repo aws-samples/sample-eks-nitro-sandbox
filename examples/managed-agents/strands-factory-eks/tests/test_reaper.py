@@ -29,7 +29,7 @@ def claim(session, last=None, created="2026-12-10T11:59:00Z"):
     return {"metadata": {"name": f"{session}-ws", "labels": {LABEL: session}, "annotations": ann, "creationTimestamp": created}}
 
 
-def pod(session, created="2026-12-10T11:59:00Z"):
+def pod(session, created="2026-11-01T00:00:00Z"):  # an old pod unless a test says otherwise
     return {"metadata": {"name": session, "labels": {LABEL: session}, "creationTimestamp": created}}
 
 
@@ -39,7 +39,7 @@ def run(claims, pods, dry=False):
 
 
 def test_busy_sandbox_is_left_alone():
-    done, deleted = run([claim("a", "2026-12-10T11:30:00Z")], [pod("a")])
+    done, deleted = run([claim("a", "2026-12-10T11:30:00Z")], [pod("a")])  # busy claim, old pod
     assert deleted == [] and done == {"stopped": [], "deleted": []}
 
 
@@ -83,3 +83,19 @@ def test_sessions_are_judged_one_by_one():
         [claim("old", "2026-12-01T00:00:00Z"), claim("new", "2026-12-10T11:55:00Z")], [pod("old"), pod("new")]
     )
     assert ("pods", "new") not in deleted and ("persistentvolumeclaims", "old-ws") in deleted
+
+
+def test_one_bad_annotation_does_not_stop_the_pass():
+    done, deleted = run([claim("bad", "2026-12-10T11:00:00.123Z"), claim("old", "2026-12-01T00:00:00Z")], [])
+    assert ("persistentvolumeclaims", "old-ws") in deleted and ("persistentvolumeclaims", "bad-ws") not in deleted
+
+
+def test_a_pod_newer_than_the_annotation_counts_as_use():
+    # The claim looks old, but a wake just made the pod: leave both alone.
+    done, deleted = run([claim("a", "2026-12-01T00:00:00Z")], [pod("a", created="2026-12-10T11:59:55Z")])
+    assert deleted == []
+
+
+def test_an_annotation_in_the_future_does_not_exempt_a_session():
+    done, deleted = run([claim("a", "2099-01-01T00:00:00Z", created="2026-12-01T00:00:00Z")], [])
+    assert deleted == []  # clamped to now: idle 0 s, so nothing to do yet

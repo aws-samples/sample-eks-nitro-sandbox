@@ -36,7 +36,8 @@ def new_client():
 
 
 def sandbox(key, **kw):
-    return k8s.K8sSandbox(key, namespace=NS, storage_class=SC, storage_size="40Gi", api_client_factory=new_client, **kw)
+    kw.setdefault("storage_size", "40Gi")
+    return k8s.K8sSandbox(key, namespace=NS, storage_class=SC, api_client_factory=new_client, **kw)
 
 
 def pod_exists(core, name):
@@ -156,7 +157,30 @@ async def reaper_checks():
     check("reaper deletes the claim past the limit", not claim_exists(core, sb.name), f"after {time.monotonic() - start:.0f}s")
 
 
+KERNEL_CMD = (
+    "uname -r; echo uptime-s $(cut -d. -f1 /proc/uptime); "
+    "echo virtio-devices $(ls /sys/bus/virtio/devices 2>/dev/null | wc -l); "
+    "echo vd-disks $(ls /sys/block | grep -c '^vd')"
+)
+
+
+async def kernel_checks():
+    """The same command in a new sandbox pod and in the controller's ordinary pod."""
+    sb = sandbox(f"kernel-{int(time.time())}", storage_size="1Gi")
+    print("# in a new sandbox pod")
+    print((await sb.execute(KERNEL_CMD)).stdout.strip())
+    await sb.delete()
+    import subprocess
+
+    print("\n# in an ordinary pod in the same namespace (the controller)")
+    out = subprocess.run(
+        ["kubectl", *(["--context", CTX] if CTX else []), "-n", NS, "exec", "deploy/sandbox-reaper", "--", "sh", "-c", KERNEL_CMD],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    print(out.strip())
+
+
 if __name__ == "__main__":
-    asyncio.run({"sandbox": sandbox_checks, "reaper": reaper_checks}[sys.argv[1]]())
+    asyncio.run({"sandbox": sandbox_checks, "reaper": reaper_checks, "kernel": kernel_checks}[sys.argv[1]]())
     print("FAILED: " + ", ".join(FAILED) if FAILED else "ALL CHECKS PASSED")
     sys.exit(1 if FAILED else 0)

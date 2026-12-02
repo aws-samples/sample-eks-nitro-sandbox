@@ -70,7 +70,7 @@ namespace_state() {
     [[ "$out" == "$SAMPLE" ]] && { echo ours; return 0; }
     echo foreign; return 0
   }
-  [[ "$out" == *NotFound* ]] && { echo absent; return 0; }
+  [[ "$out" == *"(NotFound): namespaces \"$NAMESPACE\" not found"* ]] && { echo absent; return 0; }
   echo "could not read namespace $NAMESPACE: $out" >&2
   return 2
 }

@@ -13,9 +13,10 @@ keeps the claim, so the workspace survives; ``delete`` removes both. The reaper 
 ``reaper.py`` calls the same two operations on a timer, from the last-used
 annotation that this class keeps on the claim.
 
-shortcut: a command line is capped at 64 KiB, so ``execute_code`` and a large
-``write_file`` go through chunked appends; upgrade to a stdin stream once the
-Kubernetes Python client closes exec stdin cleanly (it needs the v5 protocol).
+shortcut: a command line is capped at 64 KiB. ``write_file`` sends a large file in
+chunked appends, but ``execute_code`` sends its code in one command, so code over about
+48 KiB is refused. Upgrade to a stdin stream once the Kubernetes Python client closes
+exec stdin cleanly (it needs the v5 protocol).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ import base64
 import hashlib
 import logging
 import shlex
+import tempfile
 import threading
 import time
 import uuid
@@ -254,24 +256,28 @@ class K8sSandbox(PosixShellSandbox):
 
     async def stop(self) -> None:
         """Delete the pod and keep the volume claim. The next ``wake`` mounts the same volume."""
-        with self._lock:
-            await asyncio.to_thread(self._delete_pod_and_wait)
-            self._ready = False
+
+        def _go() -> None:
+            with self._lock:  # taken in the worker thread, so the event loop never waits on it
+                self._delete_pod_and_wait()
+                self._ready = False
+
+        await asyncio.to_thread(_go)
 
     async def delete(self) -> None:
         """Delete the pod and the volume claim. The volume goes with the claim."""
 
         def _go() -> None:
-            self._delete_pod_and_wait()
-            try:
-                self._core.delete_namespaced_persistent_volume_claim(claim_name(self.name), self.namespace)
-            except ApiException as e:
-                if e.status != 404:
-                    raise
+            with self._lock:
+                self._delete_pod_and_wait()
+                try:
+                    self._core.delete_namespaced_persistent_volume_claim(claim_name(self.name), self.namespace)
+                except ApiException as e:
+                    if e.status != 404:
+                        raise
+                self._ready = False
 
-        with self._lock:
-            await asyncio.to_thread(_go)
-            self._ready = False
+        await asyncio.to_thread(_go)
 
     async def prune(self, threshold_percent: int = 85) -> ExecutionResult:
         """Free cache space when the workspace is more than ``threshold_percent`` full.
@@ -445,7 +451,7 @@ class K8sSandbox(PosixShellSandbox):
         """Write bytes in chunks: each chunk is one exec, so no command passes the size cap."""
         quoted = shlex.quote(path)
         tmp = shlex.quote(f"{path}.part-{uuid.uuid4().hex[:8]}")
-        first = await self.execute(f'mkdir -p "$(dirname {quoted})" && : > {tmp}')
+        first = await self.execute(f'mkdir -p "$(dirname -- {quoted})" && : > {tmp}')
         if first.exit_code != 0:
             raise OSError(first.stderr or f"Failed to write file: {path}")
         for i in range(0, max(len(content), 1), WRITE_CHUNK_BYTES):
@@ -454,12 +460,12 @@ class K8sSandbox(PosixShellSandbox):
             if r.exit_code != 0:
                 await self.execute(f"rm -f {tmp}")
                 raise OSError(r.stderr or f"Failed to write file: {path}")
-        r = await self.execute(f"mv -f {tmp} {quoted}")
+        r = await self.execute(f"mv -f -- {tmp} {quoted}")
         if r.exit_code != 0:
             raise OSError(r.stderr or f"Failed to write file: {path}")
 
     async def read_file(self, path: str, **kwargs: Any) -> bytes:
-        size = await self.execute(f"stat -c %s {shlex.quote(path)} 2>/dev/null || true")
+        size = await self.execute(f"stat -L -c %s -- {shlex.quote(path)} 2>/dev/null || true")
         if size.stdout.strip().isdigit() and int(size.stdout) > MAX_READ_BYTES:
             raise OSError(f"{path} is {size.stdout.strip()} bytes; the limit is {MAX_READ_BYTES}")
         return await super().read_file(path, **kwargs)
@@ -470,20 +476,22 @@ def eks_api_client_factory(cluster_name: str, region: str, role_arn: str | None 
 
     Use it where the agent runs outside the cluster. With ``role_arn`` it first assumes
     that role (the narrow controller role the cluster's access entry names); without,
-    it signs with the credentials it already has. A token lives 15 minutes, so each
-    client built gets a fresh one.
+    it signs with the credentials it already has. A token lives 15 minutes, so every
+    client the factory builds shares one configuration whose ``refresh_api_key_hook``
+    signs a new token once the current one is 10 minutes old.
     """
     import boto3
     from botocore.signers import RequestSigner
 
+    if not cluster_name:
+        raise ValueError("cluster_name is required")
     session = boto3.session.Session(region_name=region)
     info = session.client("eks").describe_cluster(name=cluster_name)["cluster"]
-    ca = base64.b64decode(info["certificateAuthority"]["data"])
-    ca_path = f"/tmp/eks-ca-{hashlib.sha256(ca).hexdigest()[:12]}.crt"
-    with open(ca_path, "wb") as f:
-        f.write(ca)
+    ca_file = tempfile.NamedTemporaryFile(prefix="eks-ca-", suffix=".crt", delete=False)
+    ca_file.write(base64.b64decode(info["certificateAuthority"]["data"]))
+    ca_file.close()
 
-    def make() -> k8s.ApiClient:
+    def token() -> str:
         sess = session
         if role_arn:
             c = session.client("sts").assume_role(RoleArn=role_arn, RoleSessionName="strands-factory-sandbox")["Credentials"]
@@ -497,14 +505,21 @@ def eks_api_client_factory(cluster_name: str, region: str, role_arn: str | None 
              "body": {}, "headers": {"x-k8s-aws-id": cluster_name}, "context": {}},
             region_name=region, expires_in=60, operation_name="",
         )
-        token = "k8s-aws-v1." + base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
-        cfg = k8s.Configuration()
-        cfg.host = info["endpoint"]
-        cfg.ssl_ca_cert = ca_path
-        cfg.api_key = {"authorization": f"Bearer {token}"}
-        return k8s.ApiClient(cfg)
+        return "k8s-aws-v1." + base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
 
-    return make
+    signed_at = [0.0]
+
+    def refresh(cfg: k8s.Configuration) -> None:
+        if time.monotonic() - signed_at[0] > 600:
+            cfg.api_key = {"authorization": f"Bearer {token()}"}
+            signed_at[0] = time.monotonic()
+
+    cfg = k8s.Configuration()
+    cfg.host = info["endpoint"]
+    cfg.ssl_ca_cert = ca_file.name
+    cfg.refresh_api_key_hook = refresh
+    refresh(cfg)
+    return lambda: k8s.ApiClient(cfg)
 
 
 __all__ = ["K8sSandbox", "SandboxWakeError", "build_claim", "build_pod", "claim_name", "eks_api_client_factory", "session_name"]

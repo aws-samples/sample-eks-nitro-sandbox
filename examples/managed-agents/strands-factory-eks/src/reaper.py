@@ -9,8 +9,9 @@ made and compares their ``last-used`` annotation with the clock:
 * idle for ``IDLE_SECONDS`` (default 1 hour): delete the pod, keep the claim.
 * idle for ``TTL_SECONDS`` (default 5 days): delete the pod and the claim.
 
-A claim with no annotation counts from its creation time. A pod with no claim counts
-from its own creation time, and is deleted at the idle limit.
+A claim with no annotation counts from its creation time. A pod newer than the annotation
+counts from its own creation time, so a pod that is still starting is left alone. A pod with
+no claim counts from its own creation time, and is deleted at the idle limit.
 """
 
 from __future__ import annotations
@@ -74,7 +75,16 @@ def reap(kube: Any, now: float, idle: float, ttl: float, dry_run: bool = False) 
     for session in set(claims) | set(pods):
         claim, pod = claims.get(session), pods.get(session)
         meta = (claim or pod)["metadata"]
-        last = parse_time(meta.get("annotations", {}).get(ANNOTATION_LAST_USED) or meta["creationTimestamp"])
+        try:
+            last = parse_time(meta.get("annotations", {}).get(ANNOTATION_LAST_USED) or meta["creationTimestamp"])
+        except ValueError:
+            # One bad annotation must not stop the pass for every other session.
+            log.warning("skip %s: last-used is not a UTC time like 2026-12-10T11:00:00Z", session)
+            continue
+        if pod is not None:
+            # A pod that is newer than the annotation (a wake in progress) counts as use.
+            last = max(last, parse_time(pod["metadata"]["creationTimestamp"]))
+        last = min(last, now)  # a time in the future does not exempt a session
         age = now - last
         if claim is not None and age >= ttl:
             log.info("delete %s: idle %.0fs, past the %.0fs limit", session, age, ttl)

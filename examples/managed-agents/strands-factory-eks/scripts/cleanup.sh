@@ -7,7 +7,7 @@
 #   1. the controller   -- so it does not race the deletes below.
 #   2. sandbox pods     -- each holds a volume claim.
 #   3. volume claims    -- deleting a claim deletes its EBS volume (reclaim policy Delete).
-#   4. the namespace    -- with its RBAC and network policy.
+#   4. the namespace    -- with its RBAC.
 #   5. the StorageClass -- only when it carries the sample's label.
 #
 # Nothing inside the namespace is touched unless the namespace carries the sample's label.
@@ -32,16 +32,19 @@ case "$state" in
 esac
 
 # The class: delete only when it is ours.
-mark="$(kc_cluster get storageclass "$STORAGE_CLASS" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>&1)" && {
+if mark="$(kc_cluster get storageclass "$STORAGE_CLASS" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>&1)"; then
   if [[ "$mark" == "$SAMPLE" ]]; then
-    kc_cluster delete storageclass "$STORAGE_CLASS"
+    kc_cluster delete storageclass "$STORAGE_CLASS" || incomplete=1
   else
     echo "StorageClass $STORAGE_CLASS does not carry the sample's label; left in place" >&2
     incomplete=1
   fi
-} || {
-  [[ "$mark" == *NotFound* ]] && echo "StorageClass $STORAGE_CLASS is absent" || { echo "could not read StorageClass $STORAGE_CLASS: $mark" >&2; incomplete=1; }
-}
+elif [[ "$mark" == *"(NotFound): storageclasses.storage.k8s.io \"$STORAGE_CLASS\" not found"* ]]; then
+  echo "StorageClass $STORAGE_CLASS is absent"
+else
+  echo "could not read StorageClass $STORAGE_CLASS: $mark" >&2
+  incomplete=1
+fi
 
 if [[ "$incomplete" -ne 0 ]]; then
   echo "clean up is incomplete; see the messages above" >&2

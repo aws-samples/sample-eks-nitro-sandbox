@@ -198,6 +198,17 @@ def test_stop_keeps_the_claim_and_wake_reuses_it():
     assert [c[0] for c in core.calls] == ["create-pod"]  # no second claim
 
 
+def test_two_stops_at_once_do_not_block_the_event_loop():
+    sb, core, _ = make()
+    run(sb.wake())
+
+    async def go():
+        await asyncio.wait_for(asyncio.gather(sb.stop(), sb.stop()), timeout=5)
+
+    run(go())
+    assert core.pods == {}
+
+
 def test_delete_removes_pod_and_claim():
     sb, core, _ = make()
     run(sb.wake())
@@ -424,6 +435,16 @@ def test_remove_and_list(tmp_path):
         run(sb.remove_file("/mnt/workspace/d/a"))
 
 
+def test_paths_with_a_leading_dash_and_a_symlinked_big_file(tmp_path):
+    sb = local(tmp_path)
+    run(sb.write_file("/mnt/workspace/-odd name", b"x"))
+    assert (tmp_path / "-odd name").read_bytes() == b"x"
+    (tmp_path / "big").write_bytes(b"0" * (k8s.MAX_READ_BYTES + 1))
+    (tmp_path / "link").symlink_to(tmp_path / "big")
+    with pytest.raises(OSError, match="limit"):
+        run(sb.read_file("/mnt/workspace/link"))
+
+
 def test_read_over_the_size_limit_is_refused():
     sb, _, _ = make(lambda argv: FakeWS(out=str(k8s.MAX_READ_BYTES + 1).encode()))
     with pytest.raises(OSError, match="limit"):
@@ -441,7 +462,7 @@ def test_commands_with_binary_safe_base64_chunks_stay_under_the_cap():
     assert len(piece) + 200 < k8s.MAX_COMMAND_BYTES
 
 
-def test_the_factory_patch_carries_the_current_class_and_applies_to_the_pinned_commit():
+def test_the_factory_patch_carries_the_current_class():
     root = pathlib.Path(__file__).resolve().parents[1]
     patch = (root / "patch" / "factory.patch").read_text().splitlines()
     start = patch.index("+++ b/strands-factory/harness/src/strandly/sandbox/k8s.py")

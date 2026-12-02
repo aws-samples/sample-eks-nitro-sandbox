@@ -41,7 +41,9 @@ sandbox:
   AWS. This blueprint ships no network policy, so the pod's network is open. To restrict it,
   see the [network policy](../../isolation/network-policy/README.md) blueprint.
 - **The agent's cluster role is narrow.** It can create and delete pods and claims and run
-  commands in pods in one namespace. It cannot read Secrets or touch another namespace.
+  commands in pods in one namespace. It has no read on Secrets and no access to another
+  namespace. The namespace enforces the `baseline` Pod Security level, so the API refuses a
+  privileged pod, a host path or host networking from that role.
 
 ![The agent's cluster role creates one pod and one volume claim for each session. The controller deletes the pod when the session is idle and the claim when it is old.](images/figure-1-strands-factory-eks.png)
 
@@ -76,7 +78,8 @@ session key. The controller in the cluster deletes them by age.*
 **Step 1: Create the namespace, storage class, RBAC and controller.** The
 script creates the namespace only when it is absent, reuses a namespace that carries the
 `app.kubernetes.io/managed-by=strands-factory-eks` label, and stops on one that does not. It
-creates a StorageClass named `strands-factory-gp3` only when none exists, and it never changes
+creates a StorageClass named `strands-factory-gp3` only when none exists, labels the namespace
+with the `baseline` Pod Security level, and it never changes
 a cluster-wide setting. To see the controller work in minutes instead of hours, this run set
 `IDLE_SECONDS=120 TTL_SECONDS=300 INTERVAL_SECONDS=20`. Leave them out for the defaults of one
 hour and five days.
@@ -138,25 +141,29 @@ needs the AgentCore runtime in VPC mode, which this blueprint does not set up.
 
 **Step 3: Boot a sandbox and look at it.** The first command of a session creates the claim
 and the pod, and waits for the pod to be ready. The sandbox pod and an ordinary pod in the same
-namespace show different hardware. The kernel release is the same on both, because the guest
-kernel and the node kernel are the same build.
+namespace show different hardware: the sandbox has just booted and has its own virtio devices
+and disks. The kernel release string is the same on both in this run.
+
+```bash
+python3 scripts/live_check.py kernel
+```
 
 ```text
 # in a new sandbox pod
 6.18.62
-uptime-s 3
+uptime-s 4
 virtio-devices 7
 vd-disks 4
 
-# in an ordinary pod in the same namespace
+# in an ordinary pod in the same namespace (the controller)
 6.18.62
-uptime-s 10942
+uptime-s 14412
 virtio-devices 1
 vd-disks 0
+ALL CHECKS PASSED
 ```
 
-*The first block is a command run in a new sandbox, the second the same command in the
-controller's ordinary pod. Each block comes from its own run on December 2, 2026.*
+*Both parts are from one run of the command above.*
 
 **Step 4: Check the sandbox's reach and its role's reach.** The checks run through the same
 class the agent uses. The first group asks the API what the agent's role may do. The second
@@ -176,7 +183,7 @@ no   create rolebindings -n strands-factory
 no   create pods -n default
 no   create pods/exec -n kube-system
 --- live sandbox checks
-PASS  pod boots and becomes Ready  [12s, first wake incl. volume]
+PASS  pod boots and becomes Ready  [18s, first wake incl. volume]
 PASS  pod uses the isolated-sandbox RuntimeClass
 PASS  PVC mounted at /mnt/workspace (40 GiB gp3)  [ 6.18.62 | /dev/vdd 40 GiB ext4 at /mnt/workspace]
 PASS  claim is ReadWriteOncePod, 40Gi, tagged
@@ -187,7 +194,7 @@ PASS  exec: a 70 KB command line is refused
 PASS  write_file/read_file round-trip, 300 KB binary
 PASS  edit (read then write) and run  ['x = 2\nran\n']
 PASS  stop deletes the pod and keeps the claim
-PASS  PVC survives the restart  [rewake 8s]
+PASS  PVC survives the restart  [rewake 11s]
 PASS  same session key reaches the same pod and volume
 PASS  no service account token, no AWS_ variables, no ~/.aws  [0 | 0 | ls: cannot access '/mnt/workspace/.aws': No such file or directory]
 PASS  AWS SDK finds no credentials (get_caller_identity fails)  [NoCredentialsError]
@@ -199,6 +206,22 @@ ALL CHECKS PASSED
 
 *Output is abridged to the checks. The volume line is shortened. The context line is shortened.*
 
+The namespace's `baseline` Pod Security level is the limit on what pods the agent's role can
+create. A server-side dry run of a privileged pod is refused, and the same pod without
+`--privileged` is admitted:
+
+```bash
+kubectl -n strands-factory run psa-probe --image=public.ecr.aws/docker/library/python:3.12-slim \
+  --restart=Never --privileged --dry-run=server -o name
+kubectl -n strands-factory run psa-probe --image=public.ecr.aws/docker/library/python:3.12-slim \
+  --restart=Never --dry-run=server -o name
+```
+
+```text
+Error from server (Forbidden): pods "psa-probe" is forbidden: violates PodSecurity "baseline:latest": privileged (container "psa-probe" must not set securityContext.privileged=true)
+pod/psa-probe
+```
+
 **Step 5: Watch the controller stop an idle pod and delete an old claim.** The run below used
 the 120 second and 300 second limits from step 1. It created a sandbox, left it alone, and
 polled the cluster.
@@ -208,20 +231,20 @@ IDLE_SECONDS=120 TTL_SECONDS=300 python3 scripts/live_check.py reaper
 ```
 
 ```text
-sandbox sbx-189ba87bc30f6c6225e0 created; idle limit 120s, delete limit 300s
+sandbox sbx-72561606ffb6fdbbc2c8 created; idle limit 120s, delete limit 300s
 PASS  reaper stops the idle pod  [after 130s idle]
 PASS  reaper keeps the claim at that point
 PASS  the next command wakes the same volume
-PASS  reaper deletes the claim past the limit  [after 300s]
+PASS  reaper deletes the claim past the limit  [after 310s]
 ALL CHECKS PASSED
 ```
 
 The controller's own log for the same run:
 
 ```text
-2026-12-02 22:37:16,435 reaper up: stop after 120s idle, delete after 300s idle, every 20s
-2026-12-02 22:39:36,646 stop sbx-189ba87bc30f6c6225e0: idle 127s, past the 120s limit
-2026-12-02 22:44:57,123 delete sbx-189ba87bc30f6c6225e0: idle 306s, past the 300s limit
+2026-12-02 23:31:03,821 reaper up: stop after 120s idle, delete after 300s idle, every 20s
+2026-12-02 23:33:44,109 stop sbx-72561606ffb6fdbbc2c8: idle 129s, past the 120s limit
+2026-12-02 23:39:04,510 delete sbx-72561606ffb6fdbbc2c8: idle 308s, past the 300s limit
 ```
 
 ## Good to know
@@ -263,7 +286,7 @@ the namespace unless the namespace carries that label.
 ```text
 using kubectl context: <KUBE_CONTEXT>, namespace: strands-factory
 deployment.apps "sandbox-reaper" deleted from strands-factory namespace
-pod "sandbox-reaper-67499c869d-8jzgm" deleted from strands-factory namespace
+pod "sandbox-reaper-64c8469d89-c7ltp" deleted from strands-factory namespace
 No resources found
 namespace "strands-factory" deleted
 storageclass.storage.k8s.io "strands-factory-gp3" deleted
