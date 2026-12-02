@@ -12,8 +12,8 @@ cd sample-eks-nitro-sandbox/examples/managed-agents/strands-factory-eks
 ```
 
 For this blueprint you also need `kubectl`, Python 3.10 to 3.13, and a cluster on Kubernetes
-1.36 or later with Amazon EKS Auto Mode, which provides the `isolated-sandbox` runtime class,
-the EBS CSI driver (`ebs.csi.eks.amazonaws.com`) and network policy enforcement. Each session
+1.36 or later with Amazon EKS Auto Mode, which provides the `isolated-sandbox` runtime class
+and the EBS CSI driver (`ebs.csi.eks.amazonaws.com`). Each session
 holds a 40 GiB gp3 volume until the controller deletes it, so a session left for five days
 costs the volume's storage for those days. The pods run on the cluster's nodes.
 
@@ -37,8 +37,9 @@ sandbox:
   controller deletes the pod and keeps the claim. After five days, it deletes the claim, and
   the volume goes with it.
 - **The pod holds no credentials.** It has no service account token, no Pod Identity
-  association and no mounted Secret. A network policy blocks the Kubernetes API, the instance
-  metadata address and the Pod Identity agent address. Internet access stays open.
+  association and no mounted Secret, so nothing in it can sign in to the Kubernetes API or to
+  AWS. This blueprint ships no network policy, so the pod's network is open. To restrict it,
+  see the [network policy](../../isolation/network-policy/README.md) blueprint.
 - **The agent's cluster role is narrow.** It can create and delete pods and claims and run
   commands in pods in one namespace. It cannot read Secrets or touch another namespace.
 
@@ -64,7 +65,7 @@ session key. The controller in the cluster deletes them by age.*
 | `src/strandly_k8s/k8s.py` | The sandbox class: wake, run commands, read, write, edit, stop, delete, prune |
 | `src/reaper.py` | The controller. Standard library only |
 | `patch/factory.patch` | Adds the class and one branch in `build_sandbox()` to the pinned factory commit |
-| `deploy/` | Namespace, StorageClass, RBAC, network policy, controller, and the pod the class creates, written out |
+| `deploy/` | Namespace, StorageClass, RBAC, controller, and the pod the class creates, written out |
 | `scripts/setup.sh`, `scripts/cleanup.sh` | Create and remove everything the blueprint makes |
 | `scripts/verify.sh` | Runs the checks on this page |
 
@@ -72,12 +73,11 @@ session key. The controller in the cluster deletes them by age.*
 
 ## Steps
 
-**Step 1: Create the namespace, storage class, RBAC, network policy and controller.** The
+**Step 1: Create the namespace, storage class, RBAC and controller.** The
 script creates the namespace only when it is absent, reuses a namespace that carries the
 `app.kubernetes.io/managed-by=strands-factory-eks` label, and stops on one that does not. It
 creates a StorageClass named `strands-factory-gp3` only when none exists, and it never changes
-a cluster-wide setting. It reads the Kubernetes API's addresses from the cluster and puts them
-in the network policy. To see the controller work in minutes instead of hours, this run set
+a cluster-wide setting. To see the controller work in minutes instead of hours, this run set
 `IDLE_SECONDS=120 TTL_SECONDS=300 INTERVAL_SECONDS=20`. Leave them out for the defaults of one
 hour and five days.
 
@@ -94,7 +94,6 @@ rolebinding.rbac.authorization.k8s.io/sandbox-client created
 serviceaccount/sandbox-reaper created
 role.rbac.authorization.k8s.io/sandbox-reaper created
 rolebinding.rbac.authorization.k8s.io/sandbox-reaper created
-networkpolicy.networking.k8s.io/sandbox-egress created
 configmap/reaper-src created
 deployment.apps/sandbox-reaper created
 Waiting for deployment "sandbox-reaper" rollout to finish: 1 old replicas are pending termination...
@@ -107,42 +106,7 @@ on its EKS access entry (see the page). Namespace: strands-factory, StorageClass
 
 *Output is from one run. The kubectl context line is shortened.*
 
-**Step 2: Read the network policy.** Pods labelled `app: sandbox` may reach any address except
-the Kubernetes API and the two link-local addresses AWS uses for instance metadata and Pod
-Identity. Nothing may connect in. The policy lists the API's addresses as `/32` entries that
-step 1 filled in. This blueprint ships the policy because the agent's tools run code the model
-chose; for how network policy works, see the [network policy](../../isolation/network-policy/README.md)
-blueprint.
-
-```yaml
-# Sandbox pods may reach the internet and cluster DNS. They may not reach the Kubernetes API,
-# the instance metadata address or the Pod Identity agent address. Nothing may connect in.
-# The last address entry is a placeholder that setup.sh replaces with the API service address and each API endpoint
-# address, as /32 entries, read from the cluster at setup time.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: sandbox-egress
-  namespace: <NAMESPACE>
-  labels:
-    app.kubernetes.io/managed-by: strands-factory-eks
-spec:
-  podSelector:
-    matchLabels:
-      app: sandbox
-  policyTypes: [Ingress, Egress]
-  ingress: []
-  egress:
-  - to:
-    - ipBlock:
-        cidr: 0.0.0.0/0
-        except:
-        - 169.254.169.254/32   # instance metadata
-        - 169.254.170.23/32    # Pod Identity agent
-        - <API_CIDR>
-```
-
-**Step 3: Apply the patch to the factory.** The patch adds the class as
+**Step 2: Apply the patch to the factory.** The patch adds the class as
 `strands-factory/harness/src/strandly/sandbox/k8s.py`, a `kubernetes` dependency, and a branch
 in `build_sandbox()` that builds the class when `STRANDLY_K8S_SANDBOX_NAMESPACE` is set. Check
 that it applies, then apply it from the root of a clone of the pinned commit:
@@ -172,7 +136,7 @@ role needs no other cluster permission. The factory runs on AgentCore in public 
 by default, so the cluster endpoint must be reachable from there. Private endpoint access
 needs the AgentCore runtime in VPC mode, which this blueprint does not set up.
 
-**Step 4: Boot a sandbox and look at it.** The first command of a session creates the claim
+**Step 3: Boot a sandbox and look at it.** The first command of a session creates the claim
 and the pod, and waits for the pod to be ready. The sandbox pod and an ordinary pod in the same
 namespace show different hardware. The kernel release is the same on both, because the guest
 kernel and the node kernel are the same build.
@@ -194,9 +158,9 @@ vd-disks 0
 *The first block is a command run in a new sandbox, the second the same command in the
 controller's ordinary pod. Each block comes from its own run on December 2, 2026.*
 
-**Step 5: Check the sandbox's reach and its role's reach.** The checks run through the same
+**Step 4: Check the sandbox's reach and its role's reach.** The checks run through the same
 class the agent uses. The first group asks the API what the agent's role may do. The second
-group boots a sandbox, runs commands, restarts it, and probes the network and credentials.
+group boots a sandbox, runs commands, restarts it, and probes the credentials and the API.
 
 ```bash
 ./scripts/verify.sh
@@ -223,13 +187,11 @@ PASS  exec: a 70 KB command line is refused
 PASS  write_file/read_file round-trip, 300 KB binary
 PASS  edit (read then write) and run  ['x = 2\nran\n']
 PASS  stop deletes the pod and keeps the claim
-PASS  PVC survives the restart  [rewake 9s]
+PASS  PVC survives the restart  [rewake 8s]
 PASS  same session key reaches the same pod and volume
 PASS  no service account token, no AWS_ variables, no ~/.aws  [0 | 0 | ls: cannot access '/mnt/workspace/.aws': No such file or directory]
 PASS  AWS SDK finds no credentials (get_caller_identity fails)  [NoCredentialsError]
-PASS  Kubernetes API at 10.100.x.x is unreachable  [000 rc=28]
-PASS  Kubernetes API at 192.168.x.x is unreachable  [000 rc=28]
-PASS  Kubernetes API at 192.168.x.x is unreachable  [000 rc=28]
+PASS  Kubernetes API refuses a request with no token  [401]
 PASS  internet is reachable  [200]
 PASS  delete removes pod and claim
 ALL CHECKS PASSED
@@ -237,20 +199,7 @@ ALL CHECKS PASSED
 
 *Output is abridged to the checks. The volume line is shortened. The context line is shortened.*
 
-To see that the network policy is what blocks the API, here is the same request from a pod in
-the same namespace whose label does not match the policy. It reaches the API, and the API
-answers `401` because the request carries no credentials:
-
-```text
-# a pod in the same namespace, label app: control (not matched by the policy)
-<API_SERVICE_IP>: 401 rc=0
-<API_ENDPOINT_IP_1>: 401 rc=0
-<API_ENDPOINT_IP_2>: 401 rc=0
-```
-
-*The second pod is `netpol-control`, created for this check and deleted after it.*
-
-**Step 6: Watch the controller stop an idle pod and delete an old claim.** The run below used
+**Step 5: Watch the controller stop an idle pod and delete an old claim.** The run below used
 the 120 second and 300 second limits from step 1. It created a sandbox, left it alone, and
 polled the cluster.
 
@@ -284,8 +233,10 @@ The controller's own log for the same run:
 - **A cancelled command is stopped with `pkill`.** If the image has no `pkill`, the pod keeps
   the process until it stops. The sandbox image here is the Debian-based Python image, which
   has it.
-- **The network policy covers IPv4 clusters.** The setup script stops when the API address is
-  not an IPv4 address.
+- **The pod's network is open.** The pod can reach the Kubernetes API address and the
+  internet. It holds no token and no credentials, so the API refuses
+  its requests. A network policy that restricts the pod is a separate step that this blueprint
+  leaves out; the [network policy](../../isolation/network-policy/README.md) blueprint shows one.
 - **The first command of a new session takes about 12 seconds**, and a restart on the same
   volume about 10. Both numbers are from one cluster with a node already running; a session
   that needs a new node waits for the node as well.

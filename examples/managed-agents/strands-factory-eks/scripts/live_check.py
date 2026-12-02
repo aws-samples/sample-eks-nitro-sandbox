@@ -9,7 +9,6 @@
 import asyncio
 import os
 import pathlib
-import subprocess
 import sys
 import time
 
@@ -117,13 +116,10 @@ async def sandbox_checks():
     )
     check("AWS SDK finds no credentials (get_caller_identity fails)", r.stdout.strip() == "NoCredentialsError", r.stdout.strip() or r.stderr.strip()[-120:])
 
-    ips = subprocess.run(
-        ["kubectl", *(["--context", CTX] if CTX else []), "get", "endpointslices", "-n", "default", "-l", "kubernetes.io/service-name=kubernetes",
-         "-o", "jsonpath={range .items[*].endpoints[*]}{.addresses[*]} {end}"], capture_output=True, text=True, check=True).stdout.split()
-    svc = subprocess.run(["kubectl", *(["--context", CTX] if CTX else []), "get", "svc", "kubernetes", "-n", "default", "-o", "jsonpath={.spec.clusterIP}"], capture_output=True, text=True, check=True).stdout
-    for ip in [svc, *ips]:
-        r = await sb.execute(f"curl -sk -o /dev/null -m 6 -w '%{{http_code}}' https://{ip}/version; echo \" rc=$?\"")
-        check(f"Kubernetes API at {ip.rsplit('.', 2)[0]}.x.x is unreachable", "000" in r.stdout, r.stdout.strip())
+    # With no token the pod cannot sign in to the Kubernetes API. The address is reachable (this
+    # blueprint ships no network policy); an anonymous request is refused.
+    r = await sb.execute("curl -sk -o /dev/null -m 8 -w '%{http_code}' https://kubernetes.default.svc/api/v1/namespaces")
+    check("Kubernetes API refuses a request with no token", r.stdout.strip() in ("401", "403"), r.stdout.strip())
     r = await sb.execute("curl -s -o /dev/null -m 10 -w '%{http_code}' https://checkip.amazonaws.com")
     check("internet is reachable", r.stdout.strip() == "200", r.stdout.strip())
     if os.environ.get("VERIFY_IMDS") == "1":

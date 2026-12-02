@@ -33,18 +33,6 @@ prov="$(kc_cluster get storageclass "$STORAGE_CLASS" -o jsonpath='{.provisioner}
 # ---- RBAC ----
 render "$SAMPLE_DIR/deploy/rbac.yaml" | kc apply -f -
 
-# ---- network policy: the API's addresses are read from the cluster ----
-api_ips="$(kc_cluster get service kubernetes -n default -o jsonpath='{.spec.clusterIP}') $(kc_cluster get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{range .items[*].endpoints[*]}{.addresses[*]} {end}')"
-cidrs=""
-for ip in $api_ips; do
-  [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the API address '$ip' is not an IPv4 address; this policy covers IPv4 clusters only"
-  cidrs="${cidrs:+$cidrs$'\n'}        - $ip/32"
-done
-[[ -n "$cidrs" ]] || die "could not read the Kubernetes API addresses"
-# The list goes to awk through the environment, as the repository asks.
-BLOCK="$cidrs" awk '/<API_CIDR>/ { print ENVIRON["BLOCK"]; next } { print }' "$SAMPLE_DIR/deploy/networkpolicy.yaml" \
-  | render /dev/stdin | kc apply -f -
-
 # ---- controller ----
 kc create configmap reaper-src --from-file=reaper.py="$SAMPLE_DIR/src/reaper.py" --dry-run=client -o yaml \
   | kc label --local -f - app.kubernetes.io/managed-by="$SAMPLE" -o yaml | kc apply -f -
