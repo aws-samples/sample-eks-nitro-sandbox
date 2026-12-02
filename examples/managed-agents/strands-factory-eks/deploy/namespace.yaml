@@ -1,0 +1,8 @@
+# The sample's namespace. The label is the mark: scripts delete inside it only when it is there.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: strands-factory-eks
+    project: strands-factory-demo

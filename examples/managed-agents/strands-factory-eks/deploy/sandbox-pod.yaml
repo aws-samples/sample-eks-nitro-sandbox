@@ -1,0 +1,58 @@
+# What K8sSandbox creates for one session, written out. The class builds the same objects
+# in code; tests/test_k8s.py fails if the two differ. Nothing applies this file: the class
+# creates the pod and claim on the first command of a session. <SESSION> is the pod name,
+# "sbx-" and 20 hex characters taken from a hash of the session key.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: <SESSION>-ws
+  labels:
+    app.kubernetes.io/managed-by: strands-factory-eks
+    strands-factory-eks/session: <SESSION>
+    project: strands-factory-demo
+spec:
+  accessModes: [ReadWriteOncePod]
+  storageClassName: <STORAGE_CLASS>
+  resources:
+    requests:
+      storage: 40Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: <SESSION>
+  labels:
+    app: sandbox
+    app.kubernetes.io/managed-by: strands-factory-eks
+    strands-factory-eks/session: <SESSION>
+    project: strands-factory-demo
+spec:
+  runtimeClassName: isolated-sandbox
+  automountServiceAccountToken: false   # no Kubernetes API token in the pod
+  enableServiceLinks: false             # no cluster service addresses in its environment
+  terminationGracePeriodSeconds: 2
+  restartPolicy: Always
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  containers:
+  - name: sandbox
+    image: <IMAGE>
+    command: ["sleep", "infinity"]
+    env:
+    - {name: HOME, value: /mnt/workspace}
+    workingDir: /mnt/workspace
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities: {drop: [ALL]}
+    resources:
+      requests: {cpu: "1", memory: 2Gi}
+      limits: {cpu: "1", memory: 2Gi}
+    volumeMounts:
+    - {name: workspace, mountPath: /mnt/workspace}
+  volumes:
+  - name: workspace
+    persistentVolumeClaim:
+      claimName: <SESSION>-ws
+  # No Pod Identity association is made for this pod, and no Secret is mounted.

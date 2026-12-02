@@ -1,0 +1,38 @@
+# The idle-and-delete controller. Its code arrives in the ConfigMap reaper-src, which setup.sh
+# makes from src/reaper.py, so the image is a plain Python image with nothing added.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-reaper
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: strands-factory-eks
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: sandbox-reaper}
+  template:
+    metadata:
+      labels: {app: sandbox-reaper}
+    spec:
+      serviceAccountName: sandbox-reaper
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: reaper
+        image: <REAPER_IMAGE>
+        command: ["python", "-u", "/app/reaper.py"]
+        env:
+        - {name: NAMESPACE, value: <NAMESPACE>}
+        - {name: IDLE_SECONDS, value: "<IDLE_SECONDS>"}
+        - {name: TTL_SECONDS, value: "<TTL_SECONDS>"}
+        - {name: INTERVAL_SECONDS, value: "<INTERVAL_SECONDS>"}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+        resources:
+          requests: {cpu: 50m, memory: 64Mi}
+          limits: {memory: 128Mi}
+        volumeMounts:
+        - {name: src, mountPath: /app, readOnly: true}
+      volumes:
+      - name: src
+        configMap:
+          name: reaper-src
