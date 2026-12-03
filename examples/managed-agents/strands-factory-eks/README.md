@@ -70,8 +70,9 @@ session key. The controller in the cluster deletes them by age.*
 | `deploy/` | Namespace, StorageClass, RBAC, controller, and the pod the class creates, written out |
 | `scripts/setup.sh`, `scripts/cleanup.sh` | Create and remove everything the blueprint makes |
 | `scripts/verify.sh` | Runs the checks on this page |
+| `scripts/github-token.sh`, `scripts/github-token-cleanup.sh` | Store the factory's GitHub token in Secrets Manager, and remove it |
 
-*Table note: the seven files and folders of this blueprint, one row each.*
+*Table note: the eight files and folders of this blueprint, one row each.*
 
 ## Steps
 
@@ -138,6 +139,26 @@ The agent reaches the cluster through an IAM role that you map to the Kubernetes
 role needs no other cluster permission. The factory runs on AgentCore in public network mode
 by default, so the cluster endpoint must be reachable from there. Private endpoint access
 needs the AgentCore runtime in VPC mode, which this blueprint does not set up.
+
+The factory writes to GitHub with a fine-grained token that it reads from its config secret,
+under the key `STRANDLY_GITHUB_TOKEN`. `scripts/github-token.sh` stores one. It prints the
+steps to make the token on github.com, limited to one repository with Contents, Issues and Pull
+requests set to read and write. It reads the token with `read -rs`, so the token never appears
+on the screen, on a command line, in a file or in your shell history. It checks the token with
+GitHub, and prints only the login, the repository result and the expiry date. Then it stores the
+token and prints only the secret's ARN. Set `AWS_ACCOUNT_ID`, `AWS_REGION`, `GITHUB_REPO`
+and `SECRET_NAME` in `.env` first; the script stops when one is missing or when the caller is
+in another account.
+
+```bash
+./scripts/github-token.sh
+```
+
+Before the factory is deployed, `SECRET_NAME` can be a name of your own, and the script creates
+that secret with the one key, tagged `ManagedBy=strands-factory-eks`. After the deploy, set
+`SECRET_NAME` to the config secret that the factory's Backend stack made
+(`{name}/{environment}/config`) and run it with `MERGE_INTO_UNTAGGED=1`. The script then sets
+only that key and keeps every other key.
 
 **Step 3: Boot a sandbox and look at it.** The first command of a session creates the claim
 and the pod, and waits for the pod to be ready. The sandbox pod and an ordinary pod in the same
@@ -321,6 +342,14 @@ No resources found
 namespace "strands-factory" deleted
 storageclass.storage.k8s.io "strands-factory-gp3" deleted
 clean up done
+```
+
+If you stored a GitHub token, remove it too, and revoke it on github.com. The script removes
+the key, and deletes the secret with a 7-day recovery window when no other key is left and the
+secret carries the blueprint's tag:
+
+```bash
+./scripts/github-token-cleanup.sh
 ```
 
 Stays on the cluster: the EBS CSI driver and the `isolated-sandbox` runtime class, which other
