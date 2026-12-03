@@ -70,7 +70,7 @@ session key. The controller in the cluster deletes them by age.*
 | `deploy/` | Namespace, StorageClass, RBAC, controller, and the pod the class creates, written out |
 | `scripts/setup.sh`, `scripts/cleanup.sh` | Create and remove everything the blueprint makes |
 | `scripts/verify.sh` | Runs the checks on this page |
-| `scripts/github-token.sh`, `scripts/github-token-cleanup.sh` | Store the factory's GitHub token in Secrets Manager, and remove it |
+| `scripts/github-token.sh`, `scripts/github-token-cleanup.sh`, `scripts/github-token-common.sh` | Store the factory's GitHub token in Secrets Manager, and delete it; the shared file holds the secret's name |
 
 *Table note: the eight files and folders of this blueprint, one row each.*
 
@@ -140,25 +140,26 @@ role needs no other cluster permission. The factory runs on AgentCore in public 
 by default, so the cluster endpoint must be reachable from there. Private endpoint access
 needs the AgentCore runtime in VPC mode, which this blueprint does not set up.
 
-The factory writes to GitHub with a fine-grained token that it reads from its config secret,
-under the key `STRANDLY_GITHUB_TOKEN`. `scripts/github-token.sh` stores one. It prints the
+The factory writes to GitHub with a fine-grained token, under the key `STRANDLY_GITHUB_TOKEN`.
+`scripts/github-token.sh` stores one in Secrets Manager, and you supply only the token. The
+script names the secret `strands-factory/<CLUSTER_NAME>/github-token`, creates it when missing,
+replaces its value when present, and tags it `ManagedBy=strands-factory-eks`. It prints the
 steps to make the token on github.com, limited to one repository with Contents, Issues and Pull
-requests set to read and write. It reads the token with `read -rs`, so the token never appears
-on the screen, on a command line, in a file or in your shell history. It checks the token with
-GitHub, and prints only the login, the repository result and the expiry date. Then it stores the
-token and prints only the secret's ARN. Set `AWS_ACCOUNT_ID`, `AWS_REGION`, `GITHUB_REPO`
-and `SECRET_NAME` in `.env` first; the script stops when one is missing or when the caller is
-in another account.
+requests set to read and write. It reads the token with `read -rs`, or from a pipe, so the token
+never appears on the screen, on a command line, in a file or in your shell history. It checks
+the token with GitHub, and prints only the login, the repository result and the expiry date.
+Standard output carries only the secret's ARN. Set `AWS_ACCOUNT_ID`, `AWS_REGION`,
+`CLUSTER_NAME` and `GITHUB_REPO` in `.env`, or pass `--account`, `--region`, `--cluster` and
+`--repo`; the script stops when one is missing or when the caller is in another account.
+`--secret-name` replaces the whole name.
 
 ```bash
 ./scripts/github-token.sh
 ```
 
-Before the factory is deployed, `SECRET_NAME` can be a name of your own, and the script creates
-that secret with the one key, tagged `ManagedBy=strands-factory-eks`. After the deploy, set
-`SECRET_NAME` to the config secret that the factory's Backend stack made
-(`{name}/{environment}/config`) and run it with `MERGE_INTO_UNTAGGED=1`. The script then sets
-only that key and keeps every other key.
+The factory itself reads one config secret, which its Backend stack makes. Once it is deployed,
+add the same key to that secret, as "Configure integrations" in the factory's `docs/deploy.md`
+describes.
 
 **Step 3: Boot a sandbox and look at it.** The first command of a session creates the claim
 and the pod, and waits for the pod to be ready. The sandbox pod and an ordinary pod in the same
@@ -344,9 +345,9 @@ storageclass.storage.k8s.io "strands-factory-gp3" deleted
 clean up done
 ```
 
-If you stored a GitHub token, remove it too, and revoke it on github.com. The script removes
-the key, and deletes the secret with a 7-day recovery window when no other key is left and the
-secret carries the blueprint's tag:
+If you stored a GitHub token, delete its secret too, and revoke the token on github.com. The
+script derives the same name, deletes the secret with a 7-day recovery window (`--force` deletes
+it at once), and reports a secret that is already gone as done:
 
 ```bash
 ./scripts/github-token-cleanup.sh
