@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..47e508d
 --- /dev/null
 +++ b/strands-factory/harness/src/strandly/sandbox/k8s.py
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,533 @@
 +# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 +# SPDX-License-Identifier: MIT-0
 +"""A Strands sandbox that runs each session in a Nitro Sandbox pod on Amazon EKS.
@@ -491,19 +491,25 @@ index 0000000..47e508d
 +
 +    if not cluster_name:
 +        raise ValueError("cluster_name is required")
-+    session = boto3.session.Session(region_name=region)
-+    info = session.client("eks").describe_cluster(name=cluster_name)["cluster"]
++    base = boto3.session.Session(region_name=region)
++
++    def session_for_cluster() -> boto3.session.Session:
++        # Every EKS and STS call after this point runs as role_arn, never as the agent's own role:
++        # the agent's role is allowed to assume the controller role and nothing else on the cluster.
++        if not role_arn:
++            return base
++        c = base.client("sts").assume_role(RoleArn=role_arn, RoleSessionName="strands-factory-sandbox")["Credentials"]
++        return boto3.session.Session(
++            aws_access_key_id=c["AccessKeyId"], aws_secret_access_key=c["SecretAccessKey"], aws_session_token=c["SessionToken"], region_name=region
++        )
++
++    info = session_for_cluster().client("eks").describe_cluster(name=cluster_name)["cluster"]
 +    ca_file = tempfile.NamedTemporaryFile(prefix="eks-ca-", suffix=".crt", delete=False)
 +    ca_file.write(base64.b64decode(info["certificateAuthority"]["data"]))
 +    ca_file.close()
 +
 +    def token() -> str:
-+        sess = session
-+        if role_arn:
-+            c = session.client("sts").assume_role(RoleArn=role_arn, RoleSessionName="strands-factory-sandbox")["Credentials"]
-+            sess = boto3.session.Session(
-+                aws_access_key_id=c["AccessKeyId"], aws_secret_access_key=c["SecretAccessKey"], aws_session_token=c["SessionToken"], region_name=region
-+            )
++        sess = session_for_cluster()
 +        sts = sess.client("sts", region_name=region)
 +        signer = RequestSigner(sts.meta.service_model.service_id, region, "sts", "v4", sess.get_credentials(), sess.events)
 +        url = signer.generate_presigned_url(
@@ -513,10 +519,12 @@ index 0000000..47e508d
 +        )
 +        return "k8s-aws-v1." + base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
 +
-+    signed_at = [0.0]
++    # None means "never signed". A 0.0 start would skip the first token on a host up under
++    # 600 s, because time.monotonic() counts from boot (a fresh AgentCore microVM).
++    signed_at: list[float | None] = [None]
 +
 +    def refresh(cfg: k8s.Configuration) -> None:
-+        if time.monotonic() - signed_at[0] > 600:
++        if signed_at[0] is None or time.monotonic() - signed_at[0] > 600:
 +            cfg.api_key = {"authorization": f"Bearer {token()}"}
 +            signed_at[0] = time.monotonic()
 +

@@ -136,7 +136,18 @@ Deploy the factory as its `docs/deploy.md` describes, and add these to its confi
 The agent reaches the cluster through an IAM role that you map to the Kubernetes group
 `strands-factory-eks:sandbox-client` with an
 [EKS access entry](https://docs.aws.amazon.com/eks/latest/userguide/access-entries.html). The
-role needs no other cluster permission. The factory runs on AgentCore in public network mode
+agent first assumes that role, then calls EKS as it. The agent's own execution role gets no EKS
+permission. Set up three parts:
+
+| Part | What to set |
+| --- | --- |
+| Cluster role trust policy | `sts:AssumeRole` for the factory's agent execution role, `<NAME>-<ENV>-agent-runtime-exec` |
+| Cluster role permission | `eks:DescribeCluster` on your cluster only, plus the access entry above |
+| Agent execution role | An inline policy that allows `sts:AssumeRole` on the cluster role's ARN only |
+
+*Table note: three IAM parts, where each one goes. `STRANDLY_K8S_ROLE_ARN` holds the cluster role's ARN.*
+
+The cluster role needs no other cluster permission. The factory runs on AgentCore in public network mode
 by default, so the cluster endpoint must be reachable from there. Private endpoint access
 needs the AgentCore runtime in VPC mode, which this blueprint does not set up.
 

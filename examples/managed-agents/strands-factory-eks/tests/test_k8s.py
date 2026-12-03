@@ -472,3 +472,87 @@ def test_the_factory_patch_carries_the_current_class():
             break
         body.append(line[1:])
     assert "\n".join(body).rstrip("\n") == (root / "src" / "strandly_k8s" / "k8s.py").read_text().rstrip("\n")
+
+
+def test_eks_client_factory_calls_eks_only_as_the_assumed_role(monkeypatch):
+    """The agent's own role may only assume the controller role; DescribeCluster must use the assumed keys."""
+    seen = []
+
+    class FakeClient:
+        def __init__(self, name, keys):
+            self.name, self.keys = name, keys
+
+        def assume_role(self, **kw):
+            seen.append(("assume", self.keys, kw["RoleArn"]))
+            return {"Credentials": {"AccessKeyId": "ASSUMED", "SecretAccessKey": "s", "SessionToken": "t"}}
+
+        @property
+        def meta(self):
+            raise RuntimeError("stop before signing")
+
+        def describe_cluster(self, name):
+            seen.append(("describe", self.keys))
+            return {"cluster": {"certificateAuthority": {"data": base64.b64encode(b"ca").decode()}, "endpoint": "https://x"}}
+
+    class FakeSession:
+        def __init__(self, aws_access_key_id=None, **kw):
+            self.keys = aws_access_key_id
+
+        def client(self, name, **kw):
+            return FakeClient(name, self.keys)
+
+        def get_credentials(self):
+            raise RuntimeError("stop before signing")
+
+    import boto3
+
+    monkeypatch.setattr(boto3.session, "Session", FakeSession)
+    with pytest.raises(RuntimeError, match="stop before signing"):
+        k8s.eks_api_client_factory("c", "us-west-2", "arn:aws:iam::1:role/r")
+    assert seen[0] == ("assume", None, "arn:aws:iam::1:role/r")
+    assert ("describe", "ASSUMED") in seen and ("describe", None) not in seen
+
+
+def test_eks_client_factory_signs_a_token_on_a_host_that_just_booted(monkeypatch):
+    """time.monotonic() counts from boot; on a fresh microVM it is below the 600 s refresh window."""
+
+    class FakeClient:
+        def describe_cluster(self, name):
+            return {"cluster": {"certificateAuthority": {"data": base64.b64encode(b"ca").decode()}, "endpoint": "https://x"}}
+
+    class FakeSession:
+        def __init__(self, **kw):
+            pass
+
+        def client(self, name, **kw):
+            return FakeClient()
+
+    import boto3
+
+    monkeypatch.setattr(boto3.session, "Session", FakeSession)
+    monkeypatch.setattr(k8s.time, "monotonic", lambda: 42.0)
+    signed = []
+
+    import botocore.signers
+
+    class FakeSigner:
+        def __init__(self, *a, **kw):
+            pass
+
+        def generate_presigned_url(self, *a, **kw):
+            signed.append(1)
+            return "https://sts.us-west-2.amazonaws.com/?signed"
+
+    monkeypatch.setattr(botocore.signers, "RequestSigner", FakeSigner)
+
+    class StsMeta:
+        class service_model:
+            service_id = "sts"
+
+    FakeClient.meta = StsMeta
+    FakeSession.get_credentials = lambda self: None
+    FakeSession.events = None
+    factory = k8s.eks_api_client_factory("c", "us-west-2")
+    client = factory()
+    assert signed, "no token was signed"
+    assert client.configuration.api_key["authorization"].startswith("Bearer k8s-aws-v1.")
