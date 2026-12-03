@@ -21,6 +21,7 @@ can() { # expected-answer, then the verb and resource
 }
 can yes create pods -n "$NAMESPACE"
 can yes create pods/exec -n "$NAMESPACE"
+can yes get pods/exec -n "$NAMESPACE"
 can yes delete persistentvolumeclaims -n "$NAMESPACE"
 can no get secrets -n "$NAMESPACE"
 can no create rolebindings -n "$NAMESPACE"

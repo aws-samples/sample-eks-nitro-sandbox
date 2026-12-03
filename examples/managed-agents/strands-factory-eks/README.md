@@ -177,13 +177,14 @@ group boots a sandbox, runs commands, restarts it, and probes the credentials an
 --- what the agent's cluster role may do (kubectl auth can-i, as the group)
 yes  create pods -n strands-factory
 yes  create pods/exec -n strands-factory
+yes  get pods/exec -n strands-factory
 yes  delete persistentvolumeclaims -n strands-factory
 no   get secrets -n strands-factory
 no   create rolebindings -n strands-factory
 no   create pods -n default
 no   create pods/exec -n kube-system
 --- live sandbox checks
-PASS  pod boots and becomes Ready  [18s, first wake incl. volume]
+PASS  pod boots and becomes Ready  [13s, first wake incl. volume]
 PASS  pod uses the isolated-sandbox RuntimeClass
 PASS  PVC mounted at /mnt/workspace (40 GiB gp3)  [ 6.18.62 | /dev/vdd 40 GiB ext4 at /mnt/workspace]
 PASS  claim is ReadWriteOncePod, 40Gi, tagged
@@ -194,7 +195,7 @@ PASS  exec: a 70 KB command line is refused
 PASS  write_file/read_file round-trip, 300 KB binary
 PASS  edit (read then write) and run  ['x = 2\nran\n']
 PASS  stop deletes the pod and keeps the claim
-PASS  PVC survives the restart  [rewake 11s]
+PASS  PVC survives the restart  [rewake 8s]
 PASS  same session key reaches the same pod and volume
 PASS  no service account token, no AWS_ variables, no ~/.aws  [0 | 0 | ls: cannot access '/mnt/workspace/.aws': No such file or directory]
 PASS  AWS SDK finds no credentials (get_caller_identity fails)  [NoCredentialsError]
@@ -221,6 +222,35 @@ kubectl -n strands-factory run psa-probe --image=public.ecr.aws/docker/library/p
 Error from server (Forbidden): pods "psa-probe" is forbidden: violates PodSecurity "baseline:latest": privileged (container "psa-probe" must not set securityContext.privileged=true)
 pod/psa-probe
 ```
+
+To run the same flow as the agent's IAM role instead of your own identity, make a kubeconfig
+whose token comes from `aws eks get-token --role-arn`, which assumes the role for you, and run
+the role check with it. The role here is the one step 2 maps to
+`strands-factory-eks:sandbox-client`; replace `<ACCOUNT_ID>` and the role name with yours.
+
+```bash
+aws eks update-kubeconfig --name <CLUSTER_NAME> --region <AWS_REGION> \
+  --role-arn arn:aws:iam::<ACCOUNT_ID>:role/strands-factory-sandbox-client \
+  --kubeconfig ../../../tmp/kubeconfig-sandbox-client --alias sandbox-client
+python3 scripts/role_check.py
+```
+
+```text
+PASS  API sees the assumed role  [arn:aws:sts::<ACCOUNT>:assumed-role/strands-factory-sandbox-client/<session>]
+PASS  API puts it in the sandbox-client group  [strands-factory-eks:sandbox-client]
+PASS  refused: list secrets in strands-factory  [403 Forbidden]
+PASS  refused: list pods in kube-system  [403 Forbidden]
+PASS  refused: create a pod in default
+PASS  refused: list namespaces  [403 Forbidden]
+PASS  wake: claim and pod created through the role  [11s]
+PASS  exec through the role: stdout, stderr, exit 7
+PASS  write and read through the role
+PASS  stop and wake keep the file
+PASS  delete through the role removes pod and claim
+ALL CHECKS PASSED
+```
+
+*The account ID is replaced with `<ACCOUNT>`.*
 
 **Step 5: Watch the controller stop an idle pod and delete an old claim.** The run below used
 the 120 second and 300 second limits from step 1. It created a sandbox, left it alone, and
