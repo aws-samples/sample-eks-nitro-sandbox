@@ -1,0 +1,67 @@
+# Two identities, both limited to this namespace.
+#
+# sandbox-client: what the agent's cluster role (the EKS access entry's Kubernetes group)
+# may do. It makes and deletes pods and claims here, runs commands in pods, and nothing else.
+# It cannot read Secrets, cannot touch any other namespace, and cannot create a role binding.
+#
+# sandbox-reaper: what the idle-and-delete controller may do. It lists pods and claims and
+# deletes them.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandbox-client
+  namespace: <NAMESPACE>
+rules:
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [get, create, delete]
+- apiGroups: [""]
+  resources: [pods/exec]
+  verbs: [create, get]   # get: the exec websocket opens with an HTTP GET
+- apiGroups: [""]
+  resources: [persistentvolumeclaims]
+  verbs: [get, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandbox-client
+  namespace: <NAMESPACE>
+subjects:
+- kind: Group
+  name: strands-factory-eks:sandbox-client
+  apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: sandbox-client
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sandbox-reaper
+  namespace: <NAMESPACE>
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandbox-reaper
+  namespace: <NAMESPACE>
+rules:
+- apiGroups: [""]
+  resources: [pods, persistentvolumeclaims]
+  verbs: [get, list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandbox-reaper
+  namespace: <NAMESPACE>
+subjects:
+- kind: ServiceAccount
+  name: sandbox-reaper
+  namespace: <NAMESPACE>
+roleRef:
+  kind: Role
+  name: sandbox-reaper
+  apiGroup: rbac.authorization.k8s.io
