@@ -89,11 +89,12 @@ delete_kb() {
     for ds in $sources; do
       aws bedrock-agent delete-data-source --knowledge-base-id "$id" --data-source-id "$ds" >/dev/null || { skip "data source $ds"; rc=1; }
     done
-    for _ in $(seq 1 60); do
+    # A data source with dataDeletionPolicy DELETE was seen DELETING for more than 5 minutes.
+    for _ in $(seq 1 120); do
       left="$(aws bedrock-agent list-data-sources --knowledge-base-id "$id" --query 'dataSourceSummaries[].dataSourceId' --output text)" ||
         { left=x; break; }
       [[ -z "$left" ]] && break
-      sleep 5
+      sleep 10
     done
     [[ -z "$left" ]] || { skip "knowledge base $id still has data sources, or they could not be listed"; return 1; }
     aws bedrock-agent delete-knowledge-base --knowledge-base-id "$id" >/dev/null || { skip "knowledge base $id"; rc=1; }

@@ -50,7 +50,8 @@ def _bearer_app(app, token_file: str):
             header = dict(scope["headers"]).get(b"authorization", b"")
             try:
                 with open(token_file, "rb") as handle:
-                    wanted = b"Bearer " + handle.read().strip()
+                    token = handle.read().strip()
+                wanted = b"Bearer " + token if token else None
             except OSError:
                 wanted = None
             if wanted is None or not hmac.compare_digest(header, wanted):

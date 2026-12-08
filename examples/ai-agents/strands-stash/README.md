@@ -343,18 +343,7 @@ kubectl -n $NAMESPACE delete pod ordinary
 ```
 
 ```text
-== strands-stash
-kernel:  6.18.62 #1 SMP PREEMPT_DYNAMIC Fri Nov 13 22:09:34 UTC 2026
-uptime:  46.89 s
-product: m8a.enclave
-disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc
-age: 2026-12-08T21:09:13Z
-== ordinary
-kernel:  6.18.62 #2 SMP PREEMPT_DYNAMIC Fri Nov 13 22:13:38 UTC 2026
-uptime:  63.92 s
-product: m8a.large
-disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 nvme0n1 nvme1n1 zram0
-age: 2026-12-08T21:10:03Z
+TODO: output from the fresh run
 ```
 
 The sandbox pod reports its own kernel build (`#1`, where the ordinary pod on the node
@@ -1914,17 +1903,19 @@ policy back when it exits, also when a command in it fails. With the permission 
 with no command:
 
 ```bash
-ROLE=$(aws iam list-roles --query "Roles[?RoleName=='strands-stash-pod'].RoleName | [0]" --output text)
+test "$(aws iam list-role-tags --role-name strands-stash-pod --query "Tags[?Key=='ManagedBy'].Value | [0]" --output text)" = strands-stash || echo "strands-stash-pod is not the sample's role: stop here"
 FULL=../../../tmp/strands-stash/role-policy.json; LESS=../../../tmp/strands-stash/role-policy-no-notes.json
 jq '(.Statement[] | select(.Sid=="TheTeamMemoryAndItsNotes") | .Action) -= ["bedrock-agentcore:BatchCreateMemoryRecords", "bedrock-agentcore:BatchUpdateMemoryRecords"]' $FULL > $LESS
 (
-  trap 'aws iam put-role-policy --role-name "$ROLE" --policy-name strands-stash --policy-document file://$FULL' EXIT
-  aws iam put-role-policy --role-name "$ROLE" --policy-name strands-stash --policy-document file://$LESS
+  trap 'aws iam put-role-policy --role-name strands-stash-pod --policy-name strands-stash --policy-document file://$FULL' EXIT
+  aws iam put-role-policy --role-name strands-stash-pod --policy-name strands-stash --policy-document file://$LESS
   sleep 20
   sx sh -c 'printf "## Key facts\n- The on-call handoff is at 9 AM.\n" | stash note save team --topic handoff'
   sleep 10
   sx sh -c 'grep "sync: team failed" /stash/data/logs/daemon/*.log | tail -1 | grep -o "is not authorized.*"'
 )
+aws iam put-role-policy --role-name strands-stash-pod --policy-name strands-stash --policy-document file://$FULL
+aws iam get-role-policy --role-name strands-stash-pod --policy-name strands-stash --query PolicyDocument | jq -S . | diff -q - <(jq -S . $FULL) > /dev/null && echo "policy restored"
 sleep 120
 aws bedrock-agentcore list-memory-records --memory-id "$TEAM_MEMORY" --namespace-path /team/notes/ --query 'memoryRecordSummaries[].content.text' --output text
 ```
