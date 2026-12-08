@@ -1129,10 +1129,67 @@ sx python /opt/sample/src/summarize.py /stash/results
 ```
 
 ```text
-error: You must be logged in to the server (Unauthorized)
+task: big
+  question 1
+  arm        runs  correct  input tok output tok  turns  seconds source calls
+  baseline      5    5/5       167441       2958    3.8     26.1          1.0
+  stash-mcp     5    5/5        21677        236    3.0      6.0          1.0
+  stash-cli     5    5/5        29851        442    5.0      9.7          1.0
+  question 2
+  arm        runs  correct  input tok output tok  turns  seconds source calls
+  baseline      5    2/5       159537        843    2.6     10.3          0.6
+  stash-mcp     5    5/5        18718        174    2.0      3.3          0.0
+  stash-cli     5    5/5        21217        188    2.0      3.4          0.0
+task: small
+  question 1
+  arm        runs  correct  input tok output tok  turns  seconds source calls
+  baseline      5    5/5         2576        101    2.0      2.4          1.0
+  stash-mcp     5    5/5         7842        159    2.0      3.1          1.0
+  stash-cli     5    5/5        13221        367    4.0      6.3          1.0
 ```
 
-TODO: the comparison notes from the fresh run
+Read the table in this order: whether the answer was right, then the tokens, then the rest.
+The numbers are means over five runs of each arm, with
+`temperature` set to 0, so the five runs of an arm are close to identical and are not
+independent samples. "Input tokens" is what the model was sent over all of the turns of that
+question, and "source calls" is how many times the MCP server was called.
+
+| Task | Without Stash | Stash, MCP mode | Stash, CLI mode |
+|---|---|---|---|
+| `big`, question 1: correct answers | 5 of 5 | 5 of 5 | 5 of 5 |
+| `big`, question 1: input tokens | 167,441 | 21,677 | 29,851 |
+| `big`, question 1: turns, seconds | 3.8, 26.1 | 3.0, 6.0 | 5.0, 9.7 |
+| `big`, question 2: correct answers | 2 of 5 | 5 of 5 | 5 of 5 |
+| `big`, question 2: input tokens | 159,537 | 18,718 | 21,217 |
+| `big`, question 2: source calls | 0.6 | 0 | 0 |
+| `small`: correct answers | 5 of 5 | 5 of 5 | 5 of 5 |
+| `small`: input tokens | 2,576 | 7,842 | 13,221 |
+| `small`: turns, seconds | 2.0, 2.4 | 2.0, 3.1 | 4.0, 6.3 |
+
+- **With a large result, Stash kept the agent right and cut the tokens by about 8 times.**
+  The 183 KiB export went into the context in full without Stash, and each of the following
+  model calls carried it again: 167,441 input tokens for the first question against 21,677
+  with Stash in MCP mode. For the second question, which needs the same data again, the
+  agent without Stash answered correctly in 2 of 5 runs. In the three that failed it
+  looked up one record with `get_incident` and named `INC-0393` as the latest P1 incident
+  of the `ledger` service, where the correct answer is `INC-0208`. With Stash, the same
+  question was answered from the file already on disk, with no call to the source, in 5 of 5
+  runs.
+- **With a small result, Stash costs tokens and does not help.** Asking for one record
+  returned 482 bytes, and every arm answered correctly. Stash added its steering and digest
+  to the system prompt (8,457 bytes against 147) and its tools to the schemas, so the model
+  was sent 7,842 input tokens against 2,576, and CLI mode took four turns instead of two.
+  For short tasks over small results, call the tool directly.
+- **MCP mode and CLI mode answered the same questions the same way.** MCP mode used fewer
+  tokens and turns here because the agent calls `ticketing__export_incidents` as a tool, and
+  CLI mode reads the tool's schema file and then runs `stash tool call` in its shell. CLI mode
+  carries the smaller tool schemas (step 10) and pays for them in turns.
+- **A new Stash mount took about half a second to be ready**, which is not in the seconds
+  above.
+
+These runs used one model, one task and a synthetic data set of 400 incident records, so they
+show how Stash behaves when a result is large, not how much it saves for your data. Use the
+same comparison on a task from your own work.
 
 ## Good to know
 
