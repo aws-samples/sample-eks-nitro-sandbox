@@ -20,6 +20,12 @@
         "bedrock-agentcore:CreateEvent"
       ],
       "Resource": "<MEMORY_ARN>"
+    },
+    {
+      "Sid": "TheOneGateway",
+      "Effect": "Allow",
+      "Action": "bedrock-agentcore:InvokeGateway",
+      "Resource": "<GATEWAY_ARN>"
     }
   ]
 }

@@ -19,6 +19,8 @@ load_env() {
   ROLE_NAME="${ROLE_NAME:-strands-stash-pod}"
   REPOSITORY="${REPOSITORY:-strands-stash}"
   MEMORY_NAME="${MEMORY_NAME:-strands_stash_memory}"
+  GATEWAY_NAME="${GATEWAY_NAME:-strands-stash-gw}"
+  GATEWAY_ROLE_NAME="${GATEWAY_ROLE_NAME:-strands-stash-gw}"
 }
 
 # Every kubectl call names its context, so a context another session switches to is never used.
@@ -62,6 +64,7 @@ render() {
   sed -e "s|<NAMESPACE>|$NAMESPACE|g" -e "s|<AWS_REGION>|$AWS_REGION|g" \
       -e "s|<ACCOUNT_ID>|$ACCOUNT_ID|g" -e "s|<BEDROCK_MODEL_ID>|$BEDROCK_MODEL_ID|g" \
       -e "s|<FOUNDATION_MODEL_ID>|$FOUNDATION_MODEL_ID|g" -e "s|<MEMORY_ARN>|${MEMORY_ARN:-}|g" \
+      -e "s|<GATEWAY_ARN>|${GATEWAY_ARN:-}|g" -e "s|<GATEWAY_URL>|${GATEWAY_URL:-}|g" \
       -e "s|<IMAGE>|${IMAGE:-}|g" "$1"
 }
 

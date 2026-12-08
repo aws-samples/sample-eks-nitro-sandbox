@@ -1,0 +1,11 @@
+version = 1
+mount_point = "/stash/web"
+
+# Web search through an AgentCore Gateway. Stash signs each call with the pod's Pod Identity
+# credentials. The target is named by its name in the Gateway, not by its tool name.
+[sources.web]
+kind = "gateway.web-search"
+description = "Web search through an AgentCore Gateway"
+gateway_url = "<GATEWAY_URL>"
+target = "web-search"
+auth = { sigv4 = {} }
