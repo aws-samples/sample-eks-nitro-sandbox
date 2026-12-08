@@ -86,14 +86,14 @@ if hm_err="$(hm status "$RELEASE" -n "$NAMESPACE" 2>&1 >/dev/null)"; then
     || die "could not read the status of Helm release $RELEASE in $NAMESPACE"
   if [[ "$(state_get OWNER_DONE)" == 1 && "$rel_status" =~ ^(deployed|failed)$ ]]; then
     RESUME=1
-  elif [[ "$(state_get HELM_INSTALLED)" != 1 && "$rel_status" != deployed ]]; then
+  elif [[ "$(state_get HELM_STARTED)" == 1 && "$(state_get HELM_INSTALLED)" != 1 ]]; then
     REINSTALL=1
   else
     die "Helm release $RELEASE already exists in $NAMESPACE (status $rel_status) and is not one this script can pick up. There is no upgrade path: run ./scripts/cleanup.sh first."
   fi
 else
   grep -q 'release: not found' <<<"$hm_err" || die "could not check for Helm release $RELEASE in $NAMESPACE: $hm_err"
-  state_set HELM_INSTALLED ""; state_set OWNER_DONE ""
+  state_set HELM_STARTED ""; state_set HELM_INSTALLED ""; state_set OWNER_DONE ""
 fi
 
 for ns in "$NAMESPACE" "$WORKSPACE_NAMESPACE"; do
@@ -213,6 +213,9 @@ if (( RESUME )); then
   check_alb_private
   echo "security groups on the ALB:"
   audit_alb_sgs open
+  # The state file says the owner exists; Coder must agree before it is routed again.
+  in_coder 'wget -q -O /dev/null http://127.0.0.1:8080/api/v2/users/first' </dev/null \
+    || die "Coder has no owner, though $(rel "$STATE_FILE") says it has. Run ./scripts/cleanup.sh first."
 fi
 # Steps 2 to 8 are not indented under this condition, to keep the change small to read.
 if (( ! RESUME )); then
@@ -440,6 +443,7 @@ if (( REINSTALL )); then
   hm uninstall "$RELEASE" -n "$NAMESPACE" --wait --timeout 5m || die "could not uninstall the unfinished Helm release $RELEASE"
 fi
 DISABLE_PASSWORD_AUTH=false render coder-values.yaml | require_rendered coder-values.yaml >"$LOCAL_DIR/coder-values.yaml"
+state_set HELM_STARTED 1
 hm install "$RELEASE" "$CODER_CHART" --version "$CODER_VERSION" -n "$NAMESPACE" \
   -f "$LOCAL_DIR/coder-values.yaml" --wait --timeout 10m || die "helm install of Coder failed; run ./scripts/setup.sh again to install it again"
 state_set HELM_INSTALLED 1
@@ -534,7 +538,12 @@ kcadm='set -eu
     exists) /opt/keycloak/bin/kcadm.sh get users --config "$cfg" -r coder -q "username=$2" --fields username ;;
     create) /opt/keycloak/bin/kcadm.sh create users --config "$cfg" -r coder -f - ;;
   esac'
-[[ -f "$USERS_FILE" ]] || reset_private_file "$USERS_FILE"
+if [[ -e "$USERS_FILE" || -L "$USERS_FILE" ]]; then
+  [[ -f "$USERS_FILE" && ! -L "$USERS_FILE" ]] || die "$(rel "$USERS_FILE") is not a plain file; remove it and run setup again"
+  chmod 600 "$USERS_FILE" || die "could not set mode 600 on $(rel "$USERS_FILE")"
+else
+  reset_private_file "$USERS_FILE"
+fi
 users=("$CODER_ADMIN_USERNAME")
 for (( i = 1; i <= DEVELOPER_COUNT; i++ )); do users+=("dev$i"); done
 # A user that already exists keeps its password, which users.txt holds: a run that stopped

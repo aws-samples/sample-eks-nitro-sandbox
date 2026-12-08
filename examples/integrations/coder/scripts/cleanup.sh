@@ -37,6 +37,11 @@ check_cluster   # stops on a kube context that is not this cluster
 if state_is_ours; then
   state_load
 elif [[ -f "$STATE_FILE" ]]; then
+  # The security group, VPC origin and distribution are named for the cluster, so two installs
+  # on one cluster share one set of names: the other install's resources must not be reached by name.
+  case "$(state_get INSTALL)" in
+    "$CLUSTER_NAME/$AWS_REGION/"*) die "$(rel "$STATE_FILE") belongs to the install in namespaces $(state_get NAMESPACE) and $(state_get WORKSPACE_NAMESPACE) on this cluster, which shares its AWS names with this one. Run the clean up with NAMESPACE and WORKSPACE_NAMESPACE set to those." ;;
+  esac
   echo "$(rel "$STATE_FILE") belongs to another install ($(state_get INSTALL)); ignoring it and finding this install's resources by name"
 fi
 ns_ok=0 ws_ok=0 ns_gone=0 ws_gone=0

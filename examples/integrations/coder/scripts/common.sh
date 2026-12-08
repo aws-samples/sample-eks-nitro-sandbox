@@ -48,6 +48,7 @@ step() { printf '\n== %s ==\n' "$*"; }
 [[ "$NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "NAMESPACE '$NAMESPACE' is not a valid namespace name"
 [[ "$WORKSPACE_NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "WORKSPACE_NAMESPACE '$WORKSPACE_NAMESPACE' is not a valid namespace name"
 [[ "$NAMESPACE" != "$WORKSPACE_NAMESPACE" ]] || die "NAMESPACE and WORKSPACE_NAMESPACE must differ"
+[[ -z "$KUBE_CONTEXT" || "$KUBE_CONTEXT" =~ ^[A-Za-z0-9][A-Za-z0-9@._:/=-]*$ ]] || die "KUBE_CONTEXT '$KUBE_CONTEXT' is not a kube context name"
 [[ "$CLUSTER_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]] || die "CLUSTER_NAME '$CLUSTER_NAME' is not a valid EKS cluster name"
 [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS_REGION '$AWS_REGION' is not a Region name"
 [[ "$BEDROCK_MODEL_ID" =~ ^[a-z0-9][a-z0-9.:-]*$ ]] || die "BEDROCK_MODEL_ID '$BEDROCK_MODEL_ID' is not an inference profile ID"
@@ -228,7 +229,8 @@ state_begin() {
   state_set INSTALL "$STATE_INSTALL"
   state_set CLUSTER_NAME "$CLUSTER_NAME"; state_set AWS_REGION "$AWS_REGION"
   state_set NAMESPACE "$NAMESPACE"; state_set WORKSPACE_NAMESPACE "$WORKSPACE_NAMESPACE"
-  state_set KUBE_CONTEXT "$KUBE_CONTEXT"
+  # The context in use, also when .env leaves it empty, so the page's commands reach this cluster.
+  state_set KUBE_CONTEXT "${KUBE_CONTEXT:-$(kc_cluster config current-context)}"
 }
 
 # ---- Kubernetes ownership --------------------------------------------------------------
@@ -424,6 +426,7 @@ restore_files_from_secret() {
     key="${spec#--from-file=}"; path="${key#*=}"; key="${key%%=*}"
     want="$(kc get secret "$name" -o go-template="{{index .data \"$key\" | base64decode}}")" \
       || die "could not read key $key of secret/$name"
+    [[ -n "$want" ]] || die "key $key of secret/$name is empty; not writing it over $(rel "$path")"
     have="$(cat "$path" 2>/dev/null || true)"
     [[ "$have" == "$want" ]] && continue
     ( umask 077; printf '%s' "$want" >"$path" ) || die "could not write $(rel "$path")"
@@ -529,7 +532,7 @@ kexec() {
     rc=0
     out="$(printf '%s' "$input" | kc exec -i "$d" -c "$c" -- "$@" 2>"$err")" || rc=$?
     if [[ $rc -eq 0 ]]; then cat "$err" >&2; rm -f "$err"; printf '%s' "$out"; [[ -z "$out" ]] || echo; return 0; fi
-    if grep -qE 'error dialing backend|tls: internal error' "$err" && (( SECONDS - start < 300 )); then
+    if grep -qF 'error dialing backend: tls: internal error' "$err" && (( SECONDS - start < 300 )); then
       echo "  $d is not reachable yet (the node's kubelet certificate may still be issued); trying again in 10 seconds" >&2
       sleep 10; continue
     fi
