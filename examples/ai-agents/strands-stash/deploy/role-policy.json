@@ -1,0 +1,25 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeTheOneModel",
+      "Effect": "Allow",
+      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      "Resource": [
+        "arn:aws:bedrock:<AWS_REGION>:<ACCOUNT_ID>:inference-profile/<BEDROCK_MODEL_ID>",
+        "arn:aws:bedrock:*::foundation-model/<FOUNDATION_MODEL_ID>"
+      ]
+    },
+    {
+      "Sid": "TheOneMemory",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock-agentcore:ListMemoryRecords",
+        "bedrock-agentcore:GetMemoryRecord",
+        "bedrock-agentcore:RetrieveMemoryRecords",
+        "bedrock-agentcore:CreateEvent"
+      ],
+      "Resource": "<MEMORY_ARN>"
+    }
+  ]
+}

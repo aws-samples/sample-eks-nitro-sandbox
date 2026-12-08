@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run one arm of the comparison N times, each in a new session with a new mount.
+#   bench.sh <baseline|stash-mcp|stash-cli> <big|small> <runs> [first-run-number]
+set -euo pipefail
+arm=$1 task=$2 runs=$3 first=${4:-1}
+out=/stash/results/$task-$arm.jsonl
+export TICKETING_CALL_LOG=/stash/results/calls.log
+for ((i = first; i < first + runs; i++)); do
+  mount_seconds=0
+  if [[ $arm != baseline ]]; then
+    stash delete bench --yes --remove-data >/dev/null 2>&1 || true
+    began=$(date +%s.%N)
+    stash create bench --config /etc/stash/bench.toml >/dev/null
+    until stash status bench | grep -q 'state: ready'; do sleep 0.5; done
+    mount_seconds=$(printf '%.1f' "$(echo "$(date +%s.%N) - $began" | bc)")
+  fi
+  python /opt/sample/src/agent.py --arm "$arm" --task "$task" --config /etc/stash/bench.toml \
+    --mount-name bench --session-id "bench-$task-$arm-$i" --mount-seconds "$mount_seconds" >>"$out"
+  echo "run $i of $arm on $task done"
+done

@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Create everything the sample needs, and start the pod. Safe to run again: each resource
+# is reused only when it carries the ManagedBy=strands-stash mark, and the script stops
+# with a message when something with the same name is not the sample's.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+load_env
+
+say "1/7 checks"
+preflight
+
+say "2/7 namespace"
+if kc get namespace "$NAMESPACE" >/dev/null 2>&1; then
+  require_mark "namespace $NAMESPACE" \
+    "$(kc get namespace "$NAMESPACE" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')"
+  echo "  reusing namespace $NAMESPACE"
+else
+  render "$SAMPLE_DIR/deploy/namespace.yaml" | kc create -f -
+fi
+
+say "3/7 image"
+REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+if aws_exists RepositoryNotFoundException ecr describe-repositories --repository-names "$REPOSITORY" \
+    --output json >"$TMP_DIR/repo.json"; then
+  arn="$(jq -r '.repositories[0].repositoryArn' "$TMP_DIR/repo.json")"
+  require_mark "ECR repository $REPOSITORY" "$(aws ecr list-tags-for-resource --resource-arn "$arn" \
+    --query "tags[?Key=='ManagedBy'].Value | [0]" --output text)"
+else
+  aws ecr create-repository --repository-name "$REPOSITORY" --image-scanning-configuration scanOnPush=true \
+    --tags Key=ManagedBy,Value="$SAMPLE" Key=auto-delete,Value=no >/dev/null
+fi
+TAG="$(cd "$SAMPLE_DIR" && find Dockerfile requirements.txt src runbooks -type f ! -name '*.pyc' -print0 |
+  sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+IMAGE="$REGISTRY/$REPOSITORY:$TAG"
+if aws_exists ImageNotFoundException ecr describe-images --repository-name "$REPOSITORY" \
+    --image-ids imageTag="$TAG" >/dev/null; then
+  echo "  reusing $IMAGE"
+else
+  docker_config="$(mktemp -d "$TMP_DIR/docker.XXXXXX")"
+  (
+    trap 'printf "{}\n" > "$docker_config/config.json"' EXIT
+    aws ecr get-login-password | docker --config "$docker_config" login --username AWS \
+      --password-stdin "$REGISTRY" >/dev/null
+    DOCKER_BUILDKIT=1 docker --config "$docker_config" build --platform linux/amd64 \
+      -t "$IMAGE" "$SAMPLE_DIR"
+    docker --config "$docker_config" push "$IMAGE" >/dev/null
+  ) || die "the image build or push failed"
+  echo "  pushed $IMAGE"
+fi
+
+say "4/7 AgentCore Memory"
+MEMORY_ID=""
+for id in $(aws bedrock-agentcore-control list-memories --query "memories[].id" --output text); do
+  [[ "$id" == "$MEMORY_NAME"-* ]] && MEMORY_ID="$id"
+done
+if [[ -n "$MEMORY_ID" ]]; then
+  MEMORY_ARN="$(aws bedrock-agentcore-control get-memory --memory-id "$MEMORY_ID" --query memory.arn --output text)"
+  require_mark "memory $MEMORY_ID" "$(aws bedrock-agentcore-control list-tags-for-resource \
+    --resource-arn "$MEMORY_ARN" --query 'tags.ManagedBy' --output text)"
+else
+  MEMORY_ID="$(aws bedrock-agentcore-control create-memory --name "$MEMORY_NAME" \
+    --event-expiry-duration 7 --tags ManagedBy=$SAMPLE,auto-delete=no \
+    --memory-strategies '[
+      {"semanticMemoryStrategy": {"name": "facts", "namespaces": ["/actor/{actorId}/facts/"]}},
+      {"summaryMemoryStrategy": {"name": "summaries", "namespaces": ["/actor/{actorId}/summaries/{sessionId}/"]}}]' \
+    --query memory.id --output text)"
+  MEMORY_ARN="$(aws bedrock-agentcore-control get-memory --memory-id "$MEMORY_ID" --query memory.arn --output text)"
+fi
+for _ in $(seq 1 60); do
+  status="$(aws bedrock-agentcore-control get-memory --memory-id "$MEMORY_ID" --query memory.status --output text)"
+  [[ "$status" == ACTIVE ]] && break
+  [[ "$status" == FAILED ]] && die "memory $MEMORY_ID failed"
+  sleep 10
+done
+[[ "$status" == ACTIVE ]] || die "memory $MEMORY_ID is $status after 10 minutes"
+export MEMORY_ARN
+state_put MEMORY_ARN "$MEMORY_ARN"
+echo "  memory $MEMORY_ID is ACTIVE"
+
+say "5/7 the role, and Pod Identity"
+if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
+  require_mark "role $ROLE_NAME" "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/role.json")"
+else
+  aws iam create-role --role-name "$ROLE_NAME" \
+    --assume-role-policy-document "file://$SAMPLE_DIR/deploy/pod-identity-trust.json" \
+    --tags Key=ManagedBy,Value="$SAMPLE" Key=auto-delete,Value=no >/dev/null
+fi
+render "$SAMPLE_DIR/deploy/role-policy.json" >"$TMP_DIR/role-policy.json"
+aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name strands-stash \
+  --policy-document "file://$TMP_DIR/role-policy.json"
+render "$SAMPLE_DIR/deploy/service-account.yaml" | kc apply -f - >/dev/null
+associations="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
+  --service-account strands-stash --query 'associations[].associationId' --output text)"
+if [[ -z "$associations" ]]; then
+  aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
+    --service-account strands-stash --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME" \
+    --tags ManagedBy=$SAMPLE,auto-delete=no --query association.associationId --output text
+else
+  echo "  reusing association $associations"
+fi
+
+say "6/7 the Stash configs"
+mkdir -p "$TMP_DIR/configs"
+for name in ops bench cache; do render "$SAMPLE_DIR/deploy/$name.toml" >"$TMP_DIR/configs/$name.toml"; done
+kc -n "$NAMESPACE" create configmap stash-configs --from-file="$TMP_DIR/configs" \
+  --dry-run=client -o yaml | kc -n "$NAMESPACE" apply -f - >/dev/null
+
+say "7/7 the pod"
+if ! kc -n "$NAMESPACE" get pod strands-stash >/dev/null 2>&1; then
+  render "$SAMPLE_DIR/deploy/pod.yaml" | kc create -f -
+fi
+kc -n "$NAMESPACE" wait pod/strands-stash --for=condition=Ready --timeout=600s
+state_put IMAGE "$IMAGE"
+echo "done: kubectl --context $KUBE_CONTEXT -n $NAMESPACE exec strands-stash -- stash status"

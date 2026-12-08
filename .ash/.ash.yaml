@@ -22,6 +22,16 @@ global_settings:
   # UID, the poller and autoscaler, and destination pods with no policy of their own.
   # ---------------------------------------------------------------------------------------
   suppressions:
+    # strands-stash: the image is a placeholder filled in at apply time with a fixed tag; the sample ships
+    # no network policy (AGENTS.md, Security rules).
+    - rule_id: CKV_K8S_14
+      path: 'examples/ai-agents/strands-stash/deploy/pod.yaml'
+      reason: 'Image is a placeholder filled in at apply time with a fixed content-hash tag shown on the page'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/ai-agents/strands-stash/deploy/pod.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
+      expiration: '2027-12-31'
     # Reviewed Box process launches and synthetic credential-path fixture.
     - rule_id: B404
       path: "examples/subagent-security/strands-box/scripts/local_driver.py"

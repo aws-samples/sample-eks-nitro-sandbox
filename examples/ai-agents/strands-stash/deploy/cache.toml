@@ -1,0 +1,13 @@
+version = 1
+mount_point = "/stash/cache"
+
+# The smallest budget Stash accepts: 10 MB. When it is full, the least recently
+# used files leave until the cache holds at most 80%.
+cache_max_bytes = 10000000
+
+[sources.ticketing]
+kind = "mcp"
+description = "Incident tickets and the incident archive"
+command = "python"
+args = ["/opt/sample/src/ticketing_server.py"]
+env = { PYTHONPATH = "/opt/sample/src", TICKETING_CALL_LOG = "/stash/results/calls.log" }

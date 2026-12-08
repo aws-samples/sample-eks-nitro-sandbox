@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Shared helpers for setup.sh and clean.sh. Sourced, never run.
+SAMPLE=strands-stash
+SAMPLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$SAMPLE_DIR/../../.." && pwd)"
+TMP_DIR="$REPO_ROOT/tmp/$SAMPLE"
+STATE_FILE="$TMP_DIR/state.env"
+mkdir -p "$TMP_DIR"
+
+say() { printf '\n== %s\n' "$*"; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+load_env() {
+  [[ -f "$SAMPLE_DIR/.env" ]] && { set -a; source "$SAMPLE_DIR/.env"; set +a; }
+  : "${CLUSTER_NAME:=sandbox-demo}" "${AWS_REGION:=us-west-2}" "${NAMESPACE:=strands-stash}"
+  : "${BEDROCK_MODEL_ID:=global.anthropic.claude-sonnet-4-5-20250929-v1:0}"
+  FOUNDATION_MODEL_ID="${BEDROCK_MODEL_ID#*.}"
+  export CLUSTER_NAME AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION" NAMESPACE BEDROCK_MODEL_ID
+  ROLE_NAME="${ROLE_NAME:-strands-stash-pod}"
+  REPOSITORY="${REPOSITORY:-strands-stash}"
+  MEMORY_NAME="${MEMORY_NAME:-strands_stash_memory}"
+}
+
+# Every kubectl call names its context, so a context another session switches to is never used.
+kc() { kubectl --context "$KUBE_CONTEXT" "$@"; }
+
+# Check the account and that the context points at the cluster the variables name.
+preflight() {
+  for tool in aws kubectl docker jq; do command -v "$tool" >/dev/null || die "$tool is not installed"; done
+  ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)" ||
+    die "could not read the AWS identity; check your credentials"
+  [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || die "unexpected account id"
+  KUBE_CONTEXT="${KUBE_CONTEXT:-$(kubectl config current-context)}" || die "no kube context"
+  local endpoint context_server
+  endpoint="$(aws eks describe-cluster --name "$CLUSTER_NAME" --query cluster.endpoint --output text)" ||
+    die "could not describe cluster $CLUSTER_NAME in $AWS_REGION"
+  context_server="$(kubectl config view --raw -o json |
+    jq -r --arg c "$KUBE_CONTEXT" '. as $r | $r.contexts[] | select(.name==$c) | .context.cluster as $n | $r.clusters[] | select(.name==$n) | .cluster.server')"
+  [[ "$context_server" == "$endpoint" ]] ||
+    die "kube context $KUBE_CONTEXT is not cluster $CLUSTER_NAME; set KUBE_CONTEXT in .env"
+  kc get runtimeclass isolated-sandbox >/dev/null || die "the isolated-sandbox RuntimeClass is missing"
+  export ACCOUNT_ID KUBE_CONTEXT
+  echo "account $ACCOUNT_ID, cluster $CLUSTER_NAME ($AWS_REGION), context $KUBE_CONTEXT, namespace $NAMESPACE"
+}
+
+# aws_exists <not-found error code> <aws command...>: 0 present (stdout kept), 1 confirmed absent.
+# Any other failure stops the script: a failed lookup is "could not determine", never "gone".
+aws_exists() {
+  local code="$1" err rc=0; shift
+  err="$(mktemp "$TMP_DIR/err.XXXXXX")"
+  aws "$@" 2>"$err" || rc=$?
+  if [[ $rc == 0 ]]; then rm -f "$err"; return 0; fi
+  if grep -q "($code)" "$err"; then rm -f "$err"; return 1; fi
+  cat "$err" >&2; die "could not determine whether it exists: aws $*"
+}
+
+# require_mark <what> <value of the ManagedBy tag>: only a resource this sample marked is touched.
+require_mark() { [[ "$2" == "$SAMPLE" ]] || die "$1 exists and is not marked ManagedBy=$SAMPLE; not touching it"; }
+
+# Render a file from deploy/ with the run's values.
+render() {
+  sed -e "s|<NAMESPACE>|$NAMESPACE|g" -e "s|<AWS_REGION>|$AWS_REGION|g" \
+      -e "s|<ACCOUNT_ID>|$ACCOUNT_ID|g" -e "s|<BEDROCK_MODEL_ID>|$BEDROCK_MODEL_ID|g" \
+      -e "s|<FOUNDATION_MODEL_ID>|$FOUNDATION_MODEL_ID|g" -e "s|<MEMORY_ARN>|${MEMORY_ARN:-}|g" \
+      -e "s|<IMAGE>|${IMAGE:-}|g" "$1"
+}
+
+state_get() { [[ -f "$STATE_FILE" ]] && sed -n "s/^$1=//p" "$STATE_FILE" | tail -1 || true; }
+state_put() { printf '%s=%s\n' "$1" "$2" >> "$STATE_FILE"; }
