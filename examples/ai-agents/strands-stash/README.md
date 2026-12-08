@@ -1346,6 +1346,10 @@ command, which Box runs in a sandbox of its own, and a policy lists the `stash` 
 that may run. The model call leaves the box through its gateway, which signs the request with
 the pod's role, so the agent process never holds credentials.
 
+*Figure 2: In the Box pod, the agent runs inside the box with the mount read-only. It reaches Stash only through the stash tool, which runs in a sandbox of its own, and the box signs its model calls with the pod's Pod Identity role.*
+
+![Inside an Amazon EKS cluster in an AWS Cloud, a Nitro sandbox pod holds a Strands Box and the Stash daemon and mount. Inside the box are the Strands agent, which has the mount read-only, and the stash tool in its own sandbox. The agent sends stash commands to the stash tool, which talks to the Stash daemon over its control socket. The agent's model calls go to Amazon Bedrock, outside the cluster, signed with the pod's Pod Identity role, which is drawn beside the pod.](images/strands-stash-box.png)
+
 Box needs two things the pod in step 1 does not have. The sandbox guest starts with user
 namespaces off, so an init container turns them on, and the agent container is privileged.
 A container that keeps the pod's default settings stops Box with `mounting a fresh proc ...:
