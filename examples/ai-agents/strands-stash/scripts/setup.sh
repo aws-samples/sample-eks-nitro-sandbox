@@ -105,7 +105,9 @@ done
 [[ "$status" == READY ]] || die "Gateway $GATEWAY_ID is $status after 150 seconds"
 GATEWAY_ARN="$(aws bedrock-agentcore-control get-gateway --gateway-identifier "$GATEWAY_ID" --query gatewayArn --output text)"
 GATEWAY_URL="$(aws bedrock-agentcore-control get-gateway --gateway-identifier "$GATEWAY_ID" --query gatewayUrl --output text)"
-require_mark "Gateway $GATEWAY_ID" "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$GATEWAY_ARN" --query 'tags.ManagedBy' --output text)"
+gw_mark="$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$GATEWAY_ARN" --query 'tags.ManagedBy' --output text)" ||
+  die "could not read the tags of Gateway $GATEWAY_ID"
+require_mark "Gateway $GATEWAY_ID" "$gw_mark"
 # The connector's configuration name is the tool name with its exact case: WebSearch.
 TARGET_ID="$(aws bedrock-agentcore-control list-gateway-targets --gateway-identifier "$GATEWAY_ID" \
   --query "items[?name=='web-search'].targetId | [0]" --output text)" || die "could not list the Gateway targets"

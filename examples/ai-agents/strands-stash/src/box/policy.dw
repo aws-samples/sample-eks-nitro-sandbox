@@ -17,7 +17,7 @@ when {
    context.input.command like "stash note save ops *")
 };
 
-// The only host the agent can reach: Amazon Bedrock Runtime in us-west-2, over HTTPS.
+// The only host the agent can reach: Amazon Bedrock Runtime in the pod's Region, over HTTPS.
 @id("bedrock_connect")
 permit(principal == Box::Agent::"self", action == Box::Action::"net:connect", resource)
 when { context.input.host == "bedrock-runtime.<AWS_REGION>.amazonaws.com" && context.input.port == 443 };

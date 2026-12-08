@@ -58,7 +58,9 @@ GW_IDS="$(aws bedrock-agentcore-control list-gateways --query "items[?name=='$GA
 for id in $GW_IDS; do
   arn="$(aws bedrock-agentcore-control get-gateway --gateway-identifier "$id" --query gatewayArn --output text)" ||
     { skip "gateway $id"; GW_CLEAR=0; continue; }
-  if [[ "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$arn" --query 'tags.ManagedBy' --output text)" != "$SAMPLE" ]]; then
+  mark="$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$arn" --query 'tags.ManagedBy' --output text)" ||
+    { skip "could not read the tags of Gateway $id"; GW_CLEAR=0; continue; }
+  if [[ "$mark" != "$SAMPLE" ]]; then
     skip "Gateway $id is not marked ManagedBy=$SAMPLE"; GW_CLEAR=0
     continue
   fi

