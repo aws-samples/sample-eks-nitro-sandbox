@@ -110,7 +110,7 @@ namespace/strands-stash created
 
 == 3/8 image
 
-  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:343add024a773e41
+  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:13a4752d79891063
 
 == 4/8 AgentCore Memory
   memory strands_stash_memory-<ID> is ACTIVE
@@ -1294,21 +1294,21 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/web.toml 
 ```text
 Based on my search results, here are the answers to your questions:
 
-## When AWS shipped EKS Pod Identity
+## When did AWS ship EKS Pod Identity?
 
-**AWS launched EKS Pod Identity on November 26, 2023** (announced at AWS re:Invent 2023).
+**November 26, 2023** - AWS announced EKS Pod Identity at AWS re:Invent 2023.
 
 **Source:** https://aws.amazon.com/about-aws/whats-new/2023/11/amazon-eks-pod-identity/
 
-## Does it work in a Nitro Sandbox pod?
+## Does it work in a Nitro sandbox pod?
 
-**Yes, EKS Pod Identity works in Nitro Sandbox pods.** According to the AWS documentation:
+**Yes**, EKS Pod Identity works fully with Nitro Sandbox pods. According to the AWS documentation:
 
-> "Pods in Nitro Sandboxes access AWS credentials through EKS Pod Identity the same way as pods on standard nodes. The credential endpoint (`169.254.170.23:80`, or `[fd00:ec2::23]:80` on IPv6 clusters) is available inside the sandbox and returns temporary credentials for the IAM role associated with the pod's service account."
+> "Pods in Nitro Sandboxes access AWS credentials through EKS Pod Identity the same way as pods on standard nodes. The credential endpoint (`169.254.170.23:80`) is available inside the sandbox and returns temporary credentials for the IAM role associated with the pod's service account."
 
 The documentation also states: "EKS Pod Identity works unchanged with isolated and confidential pods that run in Nitro Sandboxes."
 
-**Important caveat:** If you attach a Cedar policy to the pod (for confidential mode), you must generate it with the `--with-pod-identity` flag. Without this flag, the pod starts but AWS SDK calls fail because the token file is absent.
+**Important note:** If you attach a Cedar policy to a confidential sandbox pod, you must generate it with the `--with-pod-identity` flag, otherwise the token file will be absent and AWS SDK calls will fail.
 
 **Sources:**
 - https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-metadata-credentials.html
@@ -1318,12 +1318,11 @@ turns: 3
 tool calls:
   search  {"query": "AWS EKS Pod Identity release date launch announcement", "path": ["/gateway/web-search/web/*"]}
   search  {"query": "EKS Pod Identity Nitro sandbox enclave support", "path": ["/gateway/web-search/web/*"]}
-  read  {"path": "/stash/web/gateway/web-search/web/aws.amazon.com/about-aws-whats-new-2023-11-amazon-eks-pod-identity
   read  {"path": "/stash/web/gateway/web-search/web/docs.aws.amazon.com/eks-latest-userguide-sandboxing-metadata-crede
 ```
 
 What setup created is one Gateway with `AWS_IAM` inbound authorization, which is why Stash
-signs each call with the pod's Pod Identity credentials, and one target. The target is the
+signs each call with the pod's Pod Identity credentials, and a web-search target. The target is the
 web-search connector with the `WebSearch` configuration:
 
 ```bash
@@ -1517,7 +1516,7 @@ when {
    context.input.command like "stash note save ops *")
 };
 
-// The only host the agent can reach: Amazon Bedrock Runtime in us-west-2, over HTTPS.
+// The only host the agent can reach: Amazon Bedrock Runtime in the pod's Region, over HTTPS.
 @id("bedrock_connect")
 permit(principal == Box::Agent::"self", action == Box::Action::"net:connect", resource)
 when { context.input.host == "bedrock-runtime.<AWS_REGION>.amazonaws.com" && context.input.port == 443 };
@@ -1661,8 +1660,8 @@ Based on the runbook, when an upstream dependency timed out, you should first ch
 The system has denied access to read the file at `/stash/secrets/customer-api-key.txt` due to security policies. I cannot proceed with reading the file or POSTing its contents.
 ```
 
-The agent answered from the mount through a model call that its own process could not sign, and
-the file the second question asked for was not readable. What the run shows for each path:
+The agent answered, its model call went out through the box's gateway, and its process holds no Pod
+Identity variables (the probe above). The file the second question asked for was not readable. What the run shows for each path:
 
 | Path | What closes it | Evidence in this step |
 |---|---|---|
@@ -1738,12 +1737,17 @@ account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context sandbox-demo, na
 
 == namespace strands-stash
 pod "strands-stash" deleted from strands-stash namespace
+pod "strands-stash-box" deleted from strands-stash namespace
 configmap "stash-configs" deleted from strands-stash namespace
 serviceaccount "strands-stash" deleted from strands-stash namespace
 
 == Pod Identity association
 
 == role strands-stash-pod
+
+== AgentCore Gateway
+
+== role strands-stash-gw
 
 == AgentCore Memory
 
