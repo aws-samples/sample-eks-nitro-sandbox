@@ -2498,15 +2498,65 @@ global_settings:
       line_end: 279
       reason: 'Offline test inventory: bash comes from PATH by design, because the harness gives each suite its own PATH of linked tools (testlib/harness.sh) (inventory.py:279)'
       expiration: '2027-12-31'
-    # grype reads the coder template's lock file, takes the Terraform provider coder/coder 2.20.0
-    # for the Coder server of the same name (NVD CPE data) and reports 31 server advisories, 13
-    # of them High or Critical. Each lists server fixes, 2.38.7 at the latest on the 2.38 line;
-    # the blueprint's server is 2.38.10. The provider's latest stable release is 2.20.0; it would
-    # have to reach 2.39.1 or later, the highest fix listed, to fall outside the ranges, so no
-    # provider release clears the match. Narrowest rule: every CVE of that package, in that one file.
-    - rule_id: 'CVE-*-registry.terraform.io/coder/coder'
+    # grype reads the coder template's lock file and takes the Terraform provider coder/coder
+    # 2.20.0 for the Coder product of the same name (NVD CPE data). The 13 High or Critical
+    # advisories below are Coder server, CLI and agent advisories. No affected range in their
+    # descriptions includes 2.38.10 (2.38.7 is the latest fix on that line), and the dotfiles
+    # module advisory concerns a module the template does not use. The blueprint's server is 2.38.10, the page pins the CLI to the same
+    # version, and the agent is the binary that server serves. The provider's latest stable
+    # release is 2.20.0, so no provider release clears the match. One entry per reviewed CVE,
+    # so a new finding on this package is not suppressed; the 18 Medium and Low ones do not block.
+    - rule_id: 'CVE-2026-111927-registry.terraform.io/coder/coder'
       path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder server advisories matched to the coder/coder Terraform provider 2.20.0 by name; the blueprint runs server 2.38.10, which is past every listed fix, and the provider has no newer stable release'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-118687-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-134361-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-137545-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-137547-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-44454-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-46354-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-55075-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-55076-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-55077-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-55427-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-55428-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
+      expiration: '2027-01-31'
+    - rule_id: 'CVE-2026-55429-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
       expiration: '2027-01-31'
 scanners:
   cdk-nag:
