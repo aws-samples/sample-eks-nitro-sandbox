@@ -13,7 +13,13 @@ create_kb() {
     require_mark "bucket $KB_BUCKET" "$(aws s3api get-bucket-tagging --bucket "$KB_BUCKET" \
       --query "TagSet[?Key=='ManagedBy'].Value | [0]" --output text)"
   else
-    aws s3api create-bucket --bucket "$KB_BUCKET" --create-bucket-configuration "LocationConstraint=$AWS_REGION" >/dev/null
+    if [[ "$AWS_REGION" == us-east-1 ]]; then
+      aws s3api create-bucket --bucket "$KB_BUCKET" >/dev/null
+    else
+      aws s3api create-bucket --bucket "$KB_BUCKET" --create-bucket-configuration "LocationConstraint=$AWS_REGION" >/dev/null
+    fi
+    aws s3api put-public-access-block --bucket "$KB_BUCKET" --public-access-block-configuration \
+      BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
     aws s3api put-bucket-tagging --bucket "$KB_BUCKET" \
       --tagging "TagSet=[{Key=ManagedBy,Value=$SAMPLE},{Key=auto-delete,Value=no}]"
   fi
@@ -44,11 +50,14 @@ create_kb() {
   mark="$(aws bedrock-agent list-tags-for-resource --resource-arn "$KB_ARN" --query 'tags.ManagedBy' --output text)" ||
     die "could not read the tags of knowledge base $KB_ID"
   require_mark "knowledge base $KB_ID" "$mark"
+  # Now that the knowledge base exists, the role trusts only it.
+  render "$SAMPLE_DIR/deploy/kb-trust.json" | sed "s|knowledge-base/\*|knowledge-base/$KB_ID|" >"$TMP_DIR/kb-trust.json"
+  aws iam update-assume-role-policy --role-name "$KB_ROLE_NAME" --policy-document "file://$TMP_DIR/kb-trust.json"
   wait_status "knowledge base $KB_ID" ACTIVE aws bedrock-agent get-knowledge-base --knowledge-base-id "$KB_ID" --query knowledgeBase.status --output text
 
   # The data source over the runbooks, then one ingestion job.
   local ds
-  ds="$(aws bedrock-agent list-data-sources --knowledge-base-id "$KB_ID" --query 'dataSourceSummaries[0].dataSourceId' --output text)" ||
+  ds="$(aws bedrock-agent list-data-sources --knowledge-base-id "$KB_ID" --query "dataSourceSummaries[?name=='runbooks'].dataSourceId | [0]" --output text)" ||
     die "could not list the data sources of knowledge base $KB_ID"
   if [[ "$ds" == None ]]; then
     render "$SAMPLE_DIR/deploy/kb-data-source.json" >"$TMP_DIR/kb-data-source.json"
@@ -74,13 +83,19 @@ delete_kb() {
     mark="$(aws bedrock-agent list-tags-for-resource --resource-arn "$arn" --query 'tags.ManagedBy' --output text)" ||
       { skip "could not read the tags of knowledge base $id"; return 1; }
     if [[ "$mark" != "$SAMPLE" ]]; then skip "knowledge base $id is not marked ManagedBy=$SAMPLE"; return 1; fi
-    for ds in $(aws bedrock-agent list-data-sources --knowledge-base-id "$id" --query 'dataSourceSummaries[].dataSourceId' --output text); do
+    local sources left=x
+    sources="$(aws bedrock-agent list-data-sources --knowledge-base-id "$id" --query 'dataSourceSummaries[].dataSourceId' --output text)" ||
+      { skip "could not list the data sources of knowledge base $id"; return 1; }
+    for ds in $sources; do
       aws bedrock-agent delete-data-source --knowledge-base-id "$id" --data-source-id "$ds" >/dev/null || { skip "data source $ds"; rc=1; }
     done
     for _ in $(seq 1 60); do
-      [[ -z "$(aws bedrock-agent list-data-sources --knowledge-base-id "$id" --query 'dataSourceSummaries[].dataSourceId' --output text)" ]] && break
+      left="$(aws bedrock-agent list-data-sources --knowledge-base-id "$id" --query 'dataSourceSummaries[].dataSourceId' --output text)" ||
+        { left=x; break; }
+      [[ -z "$left" ]] && break
       sleep 5
     done
+    [[ -z "$left" ]] || { skip "knowledge base $id still has data sources, or they could not be listed"; return 1; }
     aws bedrock-agent delete-knowledge-base --knowledge-base-id "$id" >/dev/null || { skip "knowledge base $id"; rc=1; }
     for _ in $(seq 1 60); do
       aws_exists ResourceNotFoundException bedrock-agent get-knowledge-base --knowledge-base-id "$id" >/dev/null || break

@@ -157,7 +157,8 @@ kc -n "$NAMESPACE" create configmap stash-configs --from-file="$TMP_DIR/configs"
   --dry-run=client -o yaml | kc -n "$NAMESPACE" apply -f - >/dev/null
 # The bearer token of the remote MCP source: random, kept in a file, never on a command line.
 if ! kc_present secret faq-token -n "$NAMESPACE"; then
-  head -c 24 /dev/urandom | base64 >"$TMP_DIR/faq-token"
+  trap 'rm -f "$TMP_DIR/faq-token"' EXIT
+  (umask 077; head -c 24 /dev/urandom | base64 >"$TMP_DIR/faq-token")
   kc -n "$NAMESPACE" create secret generic faq-token --from-file=token="$TMP_DIR/faq-token" >/dev/null
   rm -f "$TMP_DIR/faq-token"
 fi

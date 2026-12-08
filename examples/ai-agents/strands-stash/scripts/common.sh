@@ -103,8 +103,10 @@ memory_ids() {
 # the mark, and waits until it is ACTIVE. Sets MEM_ID and MEM_ARN.
 ensure_memory() {
   local name="$1" strategies="$2" id status
+  local ids
   MEM_ID=""
-  for id in $(memory_ids live "$name"); do MEM_ID="$id"; done
+  ids="$(memory_ids live "$name")" || die "could not list the AgentCore memories"
+  for id in $ids; do MEM_ID="$id"; done
   if [[ -n "$MEM_ID" ]]; then
     MEM_ARN="$(aws bedrock-agentcore-control get-memory --memory-id "$MEM_ID" --query memory.arn --output text)"
     require_mark "memory $MEM_ID" "$(aws bedrock-agentcore-control list-tags-for-resource \

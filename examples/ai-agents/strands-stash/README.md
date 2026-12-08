@@ -343,40 +343,7 @@ kubectl -n $NAMESPACE delete pod ordinary
 ```
 
 ```text
-== strands-stash
-kernel:  6.18.62 #1 SMP PREEMPT_DYNAMIC Fri Nov 13 22:09:34 UTC 2026
-uptime:  39.57 s
-product: m8a.enclave
-disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc
-age: 2026-12-08T06:23:36Z
-== ordinary
-kernel:  6.18.62 #2 SMP PREEMPT_DYNAMIC Fri Nov 13 22:13:38 UTC 2026
-uptime:  2044.85 s
-product: m8a.large
-disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 nvme0n1 nvme1n1 zram0
-age: 2026-12-08T06:24:15Z
-Tue Dec  8 06:24:19 UTC 2026
-== strands-stash
-kernel:  6.18.62 #1 SMP PREEMPT_DYNAMIC Fri Nov 13 22:09:34 UTC 2026
-uptime:  563.04 s
-product: m8a.enclave
-disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc
-age: 2026-12-08T17:54:49Z
-== ordinary
-Error from server (NotFound): pods "ordinary" not found
-Tue Dec  8 18:04:35 UTC 2026
-== strands-stash
-kernel:  6.18.62 #1 SMP PREEMPT_DYNAMIC Fri Nov 13 22:09:34 UTC 2026
-uptime:  48.30 s
-product: m8a.enclave
-disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc
-age: 2026-12-08T18:32:24Z
-== ordinary
-kernel:  6.18.62 #2 SMP PREEMPT_DYNAMIC Fri Nov 13 22:13:38 UTC 2026
-uptime:  63.85 s
-product: m8a.large
-disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 nvme0n1 nvme1n1 zram0
-age: 2026-12-08T18:33:14Z
+TODO: output from the fresh run
 ```
 
 The sandbox pod reports its own kernel build (`#1`, where the ordinary pod on the node
@@ -1936,17 +1903,22 @@ TODO: output from the fresh run
 ```
 
 A write that the store refuses does not vanish. With the notes permission taken off the role, the
-next note is refused, and the daemon log says it sends it again later. With the permission back,
-the note arrives with no command:
+next note is refused, and the daemon log says it sends it again later. The subshell puts the full
+policy back when it exits, also when a command in it fails. With the permission back, the note arrives
+with no command:
 
 ```bash
-jq '(.Statement[] | select(.Sid=="TheTeamMemoryAndItsNotes") | .Action) -= ["bedrock-agentcore:BatchCreateMemoryRecords", "bedrock-agentcore:BatchUpdateMemoryRecords"]' ../../../tmp/strands-stash/role-policy.json > ../../../tmp/strands-stash/role-policy-no-notes.json
-aws iam put-role-policy --role-name strands-stash-pod --policy-name strands-stash --policy-document file://../../../tmp/strands-stash/role-policy-no-notes.json
-sleep 20
-sx sh -c 'printf "## Key facts\n- The on-call handoff is at 9 AM.\n" | stash note save team --topic handoff'
-sleep 10
-sx sh -c 'grep "sync: team failed" /stash/data/logs/daemon/*.log | tail -1 | grep -o "is not authorized.*"'
-aws iam put-role-policy --role-name strands-stash-pod --policy-name strands-stash --policy-document file://../../../tmp/strands-stash/role-policy.json
+ROLE=$(aws iam list-roles --query "Roles[?RoleName=='strands-stash-pod'].RoleName | [0]" --output text)
+FULL=../../../tmp/strands-stash/role-policy.json; LESS=../../../tmp/strands-stash/role-policy-no-notes.json
+jq '(.Statement[] | select(.Sid=="TheTeamMemoryAndItsNotes") | .Action) -= ["bedrock-agentcore:BatchCreateMemoryRecords", "bedrock-agentcore:BatchUpdateMemoryRecords"]' $FULL > $LESS
+(
+  trap 'aws iam put-role-policy --role-name "$ROLE" --policy-name strands-stash --policy-document file://$FULL' EXIT
+  aws iam put-role-policy --role-name "$ROLE" --policy-name strands-stash --policy-document file://$LESS
+  sleep 20
+  sx sh -c 'printf "## Key facts\n- The on-call handoff is at 9 AM.\n" | stash note save team --topic handoff'
+  sleep 10
+  sx sh -c 'grep "sync: team failed" /stash/data/logs/daemon/*.log | tail -1 | grep -o "is not authorized.*"'
+)
 sleep 120
 aws bedrock-agentcore list-memory-records --memory-id "$TEAM_MEMORY" --namespace-path /team/notes/ --query 'memoryRecordSummaries[].content.text' --output text
 ```
@@ -2026,8 +1998,10 @@ sx sh -c 'stash status harness | tail -6; cd /stash/work/checkout && stash detac
 TODO: output from the fresh run
 ```
 
-Codex and Kiro CLI attach the same way, with `codex` or `kiro` in `harnesses`. This blueprint did not
-run them. Kiro CLI works only with its v3 engine, and both need their own sign-in. The Stash repository
+Per the Stash [harnesses](https://strandsagents.com/docs/user-guide/stash/integrations/harnesses/) and
+[configuration](https://strandsagents.com/docs/user-guide/stash/reference/configuration/) pages, Codex and Kiro CLI
+attach the same way, with `codex` or `kiro` in `harnesses`, and `kiro` is the Kiro v3 engine. This blueprint did not
+run them. The Stash repository
 also has agent skills for setting Stash up, importing the MCP servers a harness already uses, finding why Stash
 does not work in a folder (`/stash-diagnose`) and measuring Stash against native tools on your own work
 (`/stash-run-eval`); step 15 does its own comparison.
@@ -2040,10 +2014,9 @@ does not work in a folder (`/stash-diagnose`) and measuring Stash against native
 - **The pod's size is a choice of this blueprint.** The sandbox is sized from the pod's
   requests; this pod asks for one CPU and 2 GiB because the agent, the daemon and the two
   source processes did not fit in the default size.
-- **AWS Context is not shown.** The `gateway.aws-context` source needs a context graph, which this
-  account does not have, and the AWS CLI used here has no command to create one. A Gateway target for the
-  `aws-context` connector was accepted, and the service refused the placeholder graph ID with a validation
-  error on `agentContextId`. Where you have a graph, the source takes its ID in `context_graph_id`.
+- **AWS Context is not shown.** Per the [Stash Gateway sources](https://strandsagents.com/docs/user-guide/stash/sources/gateway/)
+  page, the `gateway.aws-context` source needs a context graph, named in `context_graph_id`. This
+  blueprint has no context graph, so it does not run that source.
 - **A memory behind a Gateway, and a memory in another account, are not shown.** The Stash documentation
   gives an `agentcore-memory` source an `endpoint` for a Gateway target, with a bearer token, and a memory in
   another account is reached that way. The AgentCore list of built-in Gateway connectors has no memory
@@ -2060,8 +2033,9 @@ does not work in a folder (`/stash-diagnose`) and measuring Stash against native
 - **Durable storage.** On Amazon Bedrock AgentCore Runtime a session's storage is durable. In this blueprint the
   mount is on an `emptyDir`, and the memories keep what the agent learned (step 14). Putting `/stash` on a
   persistent volume is a choice of the reader and is not shown.
-- **Other harnesses and plugins.** Codex and Kiro CLI attach like Claude Code (step 23) and were not run here. The
-  Stash launch blog names a Hindsight AI plugin from a third party, which this blueprint does not use.
+- **Other harnesses and plugins.** Per the Stash [harnesses](https://strandsagents.com/docs/user-guide/stash/integrations/harnesses/)
+  page, Codex and Kiro CLI attach like Claude Code (step 23); this blueprint did not run them. The Stash launch blog
+  names a Hindsight AI plugin from a third party, which this blueprint does not use.
 - **From the Stash documentation and the AgentCore FAQ, not tested here:** Stash is open source under the Apache
   License 2.0 and a developer preview, with no separate charge (you pay for the services it reads); it runs on Linux
   (x86-64 and arm64, glibc 2.17 or later) and macOS on Apple silicon; its Regions follow those of the AgentCore services it

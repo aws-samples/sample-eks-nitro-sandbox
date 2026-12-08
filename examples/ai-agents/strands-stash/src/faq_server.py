@@ -9,6 +9,7 @@ Tools: ping (a small result), slow_lookup (waits, to time two calls made at once
 status_chart (returns an image, to see what Stash keeps of one).
 """
 import base64
+import hmac
 import os
 import sys
 import time
@@ -46,13 +47,13 @@ def _bearer_app(app, token_file: str):
     """Refuse a request whose Authorization header is not the token in the file."""
     async def guarded(scope, receive, send):
         if scope["type"] == "http":
-            header = dict(scope["headers"]).get(b"authorization", b"").decode()
+            header = dict(scope["headers"]).get(b"authorization", b"")
             try:
-                with open(token_file, encoding="utf-8") as handle:
-                    wanted = "Bearer " + handle.read().strip()
+                with open(token_file, "rb") as handle:
+                    wanted = b"Bearer " + handle.read().strip()
             except OSError:
                 wanted = None
-            if wanted is None or header != wanted:
+            if wanted is None or not hmac.compare_digest(header, wanted):
                 await send({"type": "http.response.start", "status": 401,
                             "headers": [(b"content-type", b"text/plain")]})
                 await send({"type": "http.response.body", "body": b"unauthorized"})
