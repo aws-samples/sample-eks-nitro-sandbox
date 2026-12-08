@@ -26,6 +26,6 @@ spec:
         readOnlyRootFilesystem: true
         capabilities: {drop: [ALL]}
       readinessProbe:
-        exec: {command: [true]}
+        exec: {command: [/bin/true]}
       livenessProbe:
-        exec: {command: [true]}
+        exec: {command: [/bin/true]}

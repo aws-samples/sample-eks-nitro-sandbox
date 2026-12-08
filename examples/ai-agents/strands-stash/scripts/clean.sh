@@ -52,12 +52,17 @@ else
 fi
 
 say "AgentCore Memory"
-for id in $(aws bedrock-agentcore-control list-memories --query "memories[].id" --output text); do
+for id in $(aws bedrock-agentcore-control list-memories --query "memories[?status!='DELETING'].id" --output text); do
   [[ "$id" == "$MEMORY_NAME"-* ]] || continue
   arn="$(aws bedrock-agentcore-control get-memory --memory-id "$id" --query memory.arn --output text)"
   if [[ "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$arn" \
       --query 'tags.ManagedBy' --output text)" == "$SAMPLE" ]]; then
     aws bedrock-agentcore-control delete-memory --memory-id "$id" >/dev/null || skip "memory $id"
+    # The name stays taken until the deletion finishes.
+    for _ in $(seq 1 60); do
+      aws bedrock-agentcore-control get-memory --memory-id "$id" >/dev/null 2>&1 || break
+      sleep 10
+    done
   else
     skip "memory $id is not marked ManagedBy=$SAMPLE"
   fi

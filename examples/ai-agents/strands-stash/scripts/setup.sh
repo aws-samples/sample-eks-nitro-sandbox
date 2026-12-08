@@ -50,7 +50,7 @@ fi
 
 say "4/7 AgentCore Memory"
 MEMORY_ID=""
-for id in $(aws bedrock-agentcore-control list-memories --query "memories[].id" --output text); do
+for id in $(aws bedrock-agentcore-control list-memories --query "memories[?status!='DELETING'].id" --output text); do
   [[ "$id" == "$MEMORY_NAME"-* ]] && MEMORY_ID="$id"
 done
 if [[ -n "$MEMORY_ID" ]]; then
