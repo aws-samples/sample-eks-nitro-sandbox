@@ -12,12 +12,11 @@ preflight
 
 say "namespace $NAMESPACE"
 NS_OWNED=0
-if kc get namespace "$NAMESPACE" >/dev/null 2>&1; then
-  if [[ "$(kc get namespace "$NAMESPACE" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')" == "$SAMPLE" ]]; then
-    NS_OWNED=1
-  else
-    skip "namespace $NAMESPACE is not labeled app.kubernetes.io/managed-by=$SAMPLE, so its contents are left alone"
-  fi
+label="$(ns_label "$NAMESPACE")" || exit 1
+if [[ "$label" == "$SAMPLE" ]]; then
+  NS_OWNED=1
+elif [[ "$label" != ABSENT ]]; then
+  skip "namespace $NAMESPACE is not labeled app.kubernetes.io/managed-by=$SAMPLE, so its contents are left alone"
 fi
 if [[ $NS_OWNED == 1 ]]; then
   kc -n "$NAMESPACE" delete pod strands-stash ordinary --ignore-not-found --wait=true
@@ -52,15 +51,15 @@ else
 fi
 
 say "AgentCore Memory"
-for id in $(aws bedrock-agentcore-control list-memories --query "memories[?status!='DELETING'].id" --output text); do
-  [[ "$id" == "$MEMORY_NAME"-* ]] || continue
+ids="$(memory_ids)" || exit 1
+for id in $ids; do
   arn="$(aws bedrock-agentcore-control get-memory --memory-id "$id" --query memory.arn --output text)"
   if [[ "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$arn" \
       --query 'tags.ManagedBy' --output text)" == "$SAMPLE" ]]; then
     aws bedrock-agentcore-control delete-memory --memory-id "$id" >/dev/null || skip "memory $id"
     # The name stays taken until the deletion finishes.
     for _ in $(seq 1 60); do
-      aws bedrock-agentcore-control get-memory --memory-id "$id" >/dev/null 2>&1 || break
+      aws_exists ResourceNotFoundException bedrock-agentcore-control get-memory --memory-id "$id" >/dev/null || break
       sleep 10
     done
   else
@@ -87,4 +86,4 @@ if [[ $NS_OWNED == 1 ]]; then
   kc delete namespace "$NAMESPACE" --wait=true || skip "namespace $NAMESPACE"
 fi
 rm -f "$STATE_FILE"
-[[ $SKIPPED == 0 ]] && echo "clean up complete" || { echo "clean up INCOMPLETE" >&2; exit 1; }
+if [[ $SKIPPED == 0 ]]; then echo "clean up complete"; else echo "clean up INCOMPLETE" >&2; exit 1; fi

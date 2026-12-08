@@ -10,12 +10,12 @@ say "1/7 checks"
 preflight
 
 say "2/7 namespace"
-if kc get namespace "$NAMESPACE" >/dev/null 2>&1; then
-  require_mark "namespace $NAMESPACE" \
-    "$(kc get namespace "$NAMESPACE" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')"
-  echo "  reusing namespace $NAMESPACE"
-else
+label="$(ns_label "$NAMESPACE")"
+if [[ "$label" == ABSENT ]]; then
   render "$SAMPLE_DIR/deploy/namespace.yaml" | kc create -f -
+else
+  require_mark "namespace $NAMESPACE" "$label"
+  echo "  reusing namespace $NAMESPACE"
 fi
 
 say "3/7 image"
@@ -50,9 +50,8 @@ fi
 
 say "4/7 AgentCore Memory"
 MEMORY_ID=""
-for id in $(aws bedrock-agentcore-control list-memories --query "memories[?status!='DELETING'].id" --output text); do
-  [[ "$id" == "$MEMORY_NAME"-* ]] && MEMORY_ID="$id"
-done
+ids="$(memory_ids)"
+for id in $ids; do MEMORY_ID="$id"; done
 if [[ -n "$MEMORY_ID" ]]; then
   MEMORY_ARN="$(aws bedrock-agentcore-control get-memory --memory-id "$MEMORY_ID" --query memory.arn --output text)"
   require_mark "memory $MEMORY_ID" "$(aws bedrock-agentcore-control list-tags-for-resource \
@@ -88,6 +87,8 @@ fi
 render "$SAMPLE_DIR/deploy/role-policy.json" >"$TMP_DIR/role-policy.json"
 aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name strands-stash \
   --policy-document "file://$TMP_DIR/role-policy.json"
+aws iam update-assume-role-policy --role-name "$ROLE_NAME" \
+  --policy-document "file://$SAMPLE_DIR/deploy/pod-identity-trust.json"
 render "$SAMPLE_DIR/deploy/service-account.yaml" | kc apply -f - >/dev/null
 associations="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
   --service-account strands-stash --query 'associations[].associationId' --output text)"
@@ -96,6 +97,12 @@ if [[ -z "$associations" ]]; then
     --service-account strands-stash --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME" \
     --tags ManagedBy=$SAMPLE,auto-delete=no --query association.associationId --output text
 else
+  for id in $associations; do
+    assoc="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$id" \
+      --query 'association.[tags.ManagedBy, roleArn]' --output text)"
+    [[ "$assoc" == "$SAMPLE"$'\t'"arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME" ]] ||
+      die "association $id is not this sample's (ManagedBy and role are '$assoc'); not reusing it"
+  done
   echo "  reusing association $associations"
 fi
 

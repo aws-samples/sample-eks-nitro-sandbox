@@ -3,7 +3,12 @@
 #   bench.sh <baseline|stash-mcp|stash-cli> <big|small> <runs> [first-run-number]
 set -euo pipefail
 arm=$1 task=$2 runs=$3 first=${4:-1}
+case $arm in baseline | stash-mcp | stash-cli) ;; *) echo "unknown arm: $arm" >&2; exit 2 ;; esac
+case $task in big | small) ;; *) echo "unknown task: $task" >&2; exit 2 ;; esac
+[[ $runs =~ ^[1-9][0-9]*$ && $first =~ ^[1-9][0-9]*$ ]] || { echo "runs and first must be positive integers" >&2; exit 2; }
 out=/stash/results/$task-$arm.jsonl
+# A first run of 1 starts the arm's results again; a later first run adds to them.
+[[ $first == 1 ]] && : >"$out"
 export TICKETING_CALL_LOG=/stash/results/calls.log
 for ((i = first; i < first + runs; i++)); do
   mount_seconds=0

@@ -67,3 +67,22 @@ render() {
 
 state_get() { [[ -f "$STATE_FILE" ]] && sed -n "s/^$1=//p" "$STATE_FILE" | tail -1 || true; }
 state_put() { printf '%s=%s\n' "$1" "$2" >> "$STATE_FILE"; }
+
+# ns_label <namespace>: prints the managed-by label of the namespace, or "ABSENT" when the
+# namespace is confirmed missing. Any other failure stops the script.
+ns_label() {
+  local out err rc=0; err="$(mktemp "$TMP_DIR/err.XXXXXX")"
+  out="$(kc get namespace "$1" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>"$err")" || rc=$?
+  if [[ $rc == 0 ]]; then rm -f "$err"; printf '%s\n' "${out:-NONE}"; return; fi
+  if grep -q "NotFound" "$err"; then rm -f "$err"; echo ABSENT; return; fi
+  cat "$err" >&2; die "could not determine whether namespace $1 exists"
+}
+
+# memory_ids: the ids of this sample's memories that are not being deleted. A failed list stops the script.
+memory_ids() {
+  local listed
+  listed="$(aws bedrock-agentcore-control list-memories --query "memories[?status!='DELETING'].id" --output text)" ||
+    die "could not list the AgentCore memories"
+  for id in $listed; do [[ "$id" == "$MEMORY_NAME"-* ]] && echo "$id"; done
+  return 0
+}

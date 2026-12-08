@@ -269,8 +269,8 @@ age: 2026-12-08T06:24:15Z
 
 The sandbox pod reports its own kernel build (`#1`, where the ordinary pod on the node
 reports `#2`), an uptime that matches the pod's age (about 40 seconds, because the sandbox
-booted with the pod, where the ordinary pod reports the node's uptime), the virtual machine
-it runs in (`m8a.enclave`, where the ordinary pod reads the instance type `m8a.large`) and
+booted with the pod, where the ordinary pod reports the node's uptime), the product name its
+own hardware reports (`m8a.enclave`, where the ordinary pod reads the instance type `m8a.large`) and
 virtio disks (`vda`, `vdb`, `vdc`, where the ordinary pod sees the instance's `nvme` disks).
 
 **Step 3: Create the mount, and read it as one interface.** The mount is a Stash config and
@@ -458,7 +458,7 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 
 I've saved a note with all these details including the service, incident ID, root cause, and complete runbook steps.
 
-turns: 7  input tokens: 64883  seconds: 17.6  source calls: 0
+turns: 7  input tokens: 64883  seconds: 17.6
 tool calls:
   ticketing__export_incidents  {}
   shell  {"command": "jq '[.[] | select(.severity == \"P1\")] | group_by(.service) | map({service: .[0].service, count:
@@ -889,8 +889,9 @@ usage analytics: off (disabled)
 ```
 
 **Step 12: Security. What the sandbox adds and what Stash does not protect.** Stash writes
-every file it makes read-only and keeps its control socket private to the pod's user. The
-agent's write to a source file fails:
+the files of its sources with mode 444 and keeps its control socket private to the pod's
+user. The write to a source file fails, which protects a file from being overwritten by
+mistake, not from being removed by a process of the same user:
 
 ```bash
 sx sh -c 'stat -c "%a %U %n" /stash/ops/_sources/ticketing.md /stash/data /tmp/stash-control /tmp/stash-control/control.sock; echo x > /stash/ops/_sources/ticketing.md; echo "write attempt: exit $?"'
@@ -1110,8 +1111,9 @@ The new pod did not call the ticketing server, and the first pod's note is not o
 disk. Its answer came from the memory records that Stash loaded.
 
 **Step 15: With versus without Stash.** The runner starts each run in a new session. Stash
-runs get a new mount, and the model, the system prompt, the `shell` and `read` tools and
-the data are the same in every run. The three arms:
+runs get a new mount, and the model, the base system prompt, the `shell` and `read` tools and
+the data are the same in every run. Stash adds its own steering and digest to the system
+prompt, which is part of what is measured. The three arms:
 
 - **Without Stash.** The MCP server's tools are registered directly, so each result goes into the context.
 - **Stash, MCP mode.** The tools of `stash mcp`; results are saved in the mount.
@@ -1148,7 +1150,9 @@ task: small
   stash-cli     5    5/5        13221        367    4.0      6.3          1.0
 ```
 
-Read the table in this order: whether the answer was right, then the tokens, then the rest.
+`src/tasks.py` grades each answer: it must name the right values and none of the near misses
+(another service for the count, another P1 incident of the same service, another state of the
+record). Read the table in this order: whether the answer was right, then the tokens, then the rest.
 The numbers are means over five runs of each arm, with
 `temperature` set to 0, so the five runs of an arm are close to identical and are not
 independent samples. "Input tokens" is what the model was sent over all of the turns of that
@@ -1226,7 +1230,25 @@ export CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2 NAMESPACE=strands-stash
 ```
 
 ```text
-TODO: output from the fresh run
+== checks
+account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context sandbox-demo, namespace strands-stash
+
+== namespace strands-stash
+pod "strands-stash" deleted from strands-stash namespace
+configmap "stash-configs" deleted from strands-stash namespace
+serviceaccount "strands-stash" deleted from strands-stash namespace
+
+== Pod Identity association
+
+== role strands-stash-pod
+
+== AgentCore Memory
+
+== ECR repository strands-stash
+
+== namespace
+namespace "strands-stash" deleted
+clean up complete
 ```
 
 The script deletes the pods, the Pod Identity association, the role, the memory (and waits

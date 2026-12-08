@@ -7,6 +7,8 @@ import json
 import statistics
 import sys
 
+from tasks import grade
+
 ARMS = ["baseline", "stash-mcp", "stash-cli"]
 
 
@@ -25,6 +27,8 @@ def main() -> None:
                 for path in glob.glob(f"{folder}/{task}-{arm}.jsonl"):
                     with open(path, encoding="utf-8") as handle:
                         rows += [json.loads(line)["questions"][index] for line in handle if line.strip()]
+                for row in rows:
+                    row["correct"] = grade(task, index, row["answer"])
                 if not rows:
                     continue
                 mean = lambda key: statistics.mean(r[key] for r in rows)

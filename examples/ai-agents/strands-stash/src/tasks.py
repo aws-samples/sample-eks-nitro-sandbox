@@ -1,5 +1,7 @@
 """The questions the agent is asked, and how each answer is graded."""
-from incidents import answer
+import re
+
+from incidents import STATES, answer, incidents
 
 _A = answer()
 
@@ -18,13 +20,23 @@ TASKS = {
 
 
 def grade(task: str, index: int, text: str) -> bool:
+    """An answer is right when it names the correct values, and none of the near misses:
+    the count must sit next to the service, and no other P1 incident of that service or
+    other state of the record may appear."""
     lowered = text.lower()
     if task == "big" and index == 0:
-        return _A["service"] in lowered and str(_A["p1_count"]) in lowered
+        service, count = _A["service"], str(_A["p1_count"])
+        filler = r"(?:(?!\d+(?:\W|$))\w+\W+){0,6}?"
+        near = rf"{service}\W+{filler}\b{count}\b|\b{count}\b\W+(?:(?!\d+(?:\W|$))\w+\W+){{0,3}}{service}"
+        return re.search(near, lowered) is not None
     if task == "big" and index == 1:
-        return _A["incident"].lower() in lowered and _A["root_cause"].lower() in lowered
+        others = [r["id"] for r in incidents() if r["service"] == _A["service"]
+                  and r["severity"] == "P1" and r["id"] != _A["incident"]]
+        return (_A["incident"].lower() in lowered and _A["root_cause"].lower() in lowered
+                and not any(other.lower() in lowered for other in others))
     if task == "small":
-        from incidents import incidents
         row = next(r for r in incidents() if r["id"] == "INC-0042")
-        return row["state"] in lowered and row["service"] in lowered
+        wrong = [s for s in STATES if s != row["state"]]
+        return (row["state"] in lowered and row["service"] in lowered
+                and not any(re.search(rf"\b{s}\b", lowered) for s in wrong))
     raise KeyError((task, index))
