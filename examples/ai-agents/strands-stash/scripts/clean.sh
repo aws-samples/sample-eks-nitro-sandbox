@@ -53,8 +53,10 @@ fi
 say "AgentCore Memory"
 ids="$(memory_ids all)" || exit 1
 for id in $ids; do
-  arn="$(aws bedrock-agentcore-control get-memory --memory-id "$id" --query memory.arn --output text)"
-  status="$(aws bedrock-agentcore-control get-memory --memory-id "$id" --query memory.status --output text)"
+  # A memory listed as DELETING can be gone by now; any other failed lookup stops the script.
+  aws_exists ResourceNotFoundException bedrock-agentcore-control get-memory --memory-id "$id" \
+    --query '[memory.arn, memory.status]' --output text >"$TMP_DIR/memory.txt" || continue
+  read -r arn status <"$TMP_DIR/memory.txt"
   if [[ "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$arn" \
       --query 'tags.ManagedBy' --output text)" != "$SAMPLE" ]]; then
     skip "memory $id is not marked ManagedBy=$SAMPLE"

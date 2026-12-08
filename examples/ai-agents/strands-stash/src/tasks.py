@@ -19,6 +19,24 @@ TASKS = {
 }
 
 
+_GAP = r"[^\w\n]+"  # punctuation and spaces, never a line break
+_WORD = rf"(?:(?!\d+(?:\W|$))\w+{_GAP})"  # a word that is not a number
+# A claim that a service had a number of P1 incidents, in the two shapes the answers use:
+# "<service> ... <n>" with at most six words between (a list line "ledger: 7", or "ledger had
+# the most with 7"), and "<n> P1 incidents for <service>" (or "<n> was the count for").
+_REVERSE = r"(?:p1\s+)?(?:incidents?\s+)?(?:(?:was|is)\s+the\s+count\s+)?(?:for|in|on)\s+"
+
+
+def count_claims(lowered: str) -> set:
+    found = set()
+    for name in SERVICES:
+        for n in re.findall(rf"\b{name}\b{_GAP}{_WORD}{{0,6}}?\b(\d+)\b", lowered):
+            found.add((name, n))
+        for n in re.findall(rf"\b(\d+)\s+{_REVERSE}{name}\b", lowered):
+            found.add((name, n))
+    return found
+
+
 def grade(task: str, index: int, text: str) -> bool:
     """An answer is right when it names the correct values, and none of the near misses:
     the count must sit next to the service, and no other P1 incident of that service or
@@ -26,14 +44,9 @@ def grade(task: str, index: int, text: str) -> bool:
     lowered = text.lower()
     if task == "big" and index == 0:
         service, count = _A["service"], str(_A["p1_count"])
-        gap = r"[^\w\n]+"  # punctuation and spaces, never a line break
-        word = rf"(?:(?!\d+(?:\W|$))\w+{gap})"  # a word that is not a number
-        def pair(name):
-            return rf"\b{name}{gap}{word}{{0,6}}?\b{count}\b|\b{count}\b{gap}{word}{{0,3}}{name}\b"
-        claimed = (re.findall(rf"\b{service}{gap}{word}{{0,6}}?\b(\d+)\b", lowered)
-                   + re.findall(rf"\b(\d+)\b{gap}{word}{{0,3}}{service}\b", lowered))
-        rivals = [s for s in SERVICES if s != service and re.search(pair(s), lowered)]
-        return re.search(pair(service), lowered) is not None and set(claimed) <= {count} and not rivals
+        claims = count_claims(lowered)
+        return (service, count) in claims and all(c == count for s, c in claims if s == service) \
+            and not any(c == count for s, c in claims if s != service)
     if task == "big" and index == 1:
         others = [r["id"] for r in incidents() if r["service"] == _A["service"]
                   and r["severity"] == "P1" and r["id"] != _A["incident"]]

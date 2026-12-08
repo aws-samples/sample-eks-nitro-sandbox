@@ -102,13 +102,13 @@ namespace/strands-stash created
 
 == 3/7 image
 
-  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:e0e87318535ad3dc
+  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:53fa99bf023628e3
 
 == 4/7 AgentCore Memory
   memory strands_stash_memory-<ID> is ACTIVE
 
 == 5/7 the role, and Pod Identity
-a-9bj3arqwtodgpsvjk
+a-zuhh9ho37okccht81
 
 == 6/7 the Stash configs
 
@@ -116,7 +116,7 @@ a-9bj3arqwtodgpsvjk
   ECR repository: ManagedBy=strands-stash, auto-delete=no
   IAM role: ManagedBy=strands-stash, auto-delete=no
   AgentCore memory: ManagedBy=strands-stash, auto-delete=no
-  Pod Identity association a-9bj3arqwtodgpsvjk: ManagedBy=strands-stash, auto-delete=no
+  Pod Identity association a-zuhh9ho37okccht81: ManagedBy=strands-stash, auto-delete=no
 pod/strands-stash created
 pod/strands-stash condition met
 done: kubectl --context sandbox-demo -n strands-stash exec strands-stash -- stash status
@@ -1220,8 +1220,8 @@ same comparison on a task from your own work.
 - **A summary strategy takes about a minute.** The records of a session appear in the
   memory a minute or two after its events, so a pod started right after a session can
   start without them.
-- **This blueprint does not restrict where the pod can connect.** It has a network, so it
-  reaches what any pod on the cluster reaches. To restrict it, see the
+- **This blueprint does not restrict where the pod can connect.** The pod connects to Amazon
+  Bedrock and AgentCore Memory, and the blueprint ships no network policy. To restrict it, see the
   [network policy](../../isolation/network-policy/README.md) blueprint.
 
 ## Clean up
