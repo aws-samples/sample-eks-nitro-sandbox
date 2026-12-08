@@ -122,6 +122,7 @@ need_tags "AgentCore memory" "$(aws bedrock-agentcore-control list-tags-for-reso
   "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$MEMORY_ARN" --query 'tags."auto-delete"' --output text)"
 ids="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
   --service-account strands-stash --query 'associations[].associationId' --output text)"
+[[ -n "$ids" ]] || die "the Pod Identity association is missing"
 for id in $ids; do
   need_tags "Pod Identity association $id" \
     "$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$id" --query 'association.tags.ManagedBy' --output text)" \

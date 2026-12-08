@@ -30,7 +30,8 @@ def grade(task: str, index: int, text: str) -> bool:
         word = rf"(?:(?!\d+(?:\W|$))\w+{gap})"  # a word that is not a number
         def pair(name):
             return rf"\b{name}{gap}{word}{{0,6}}?\b{count}\b|\b{count}\b{gap}{word}{{0,3}}{name}\b"
-        claimed = re.findall(rf"\b{service}{gap}{word}{{0,6}}?\b(\d+)\b", lowered)
+        claimed = (re.findall(rf"\b{service}{gap}{word}{{0,6}}?\b(\d+)\b", lowered)
+                   + re.findall(rf"\b(\d+)\b{gap}{word}{{0,3}}{service}\b", lowered))
         rivals = [s for s in SERVICES if s != service and re.search(pair(s), lowered)]
         return re.search(pair(service), lowered) is not None and set(claimed) <= {count} and not rivals
     if task == "big" and index == 1:

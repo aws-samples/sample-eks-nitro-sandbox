@@ -51,22 +51,25 @@ else
 fi
 
 say "AgentCore Memory"
-ids="$(memory_ids)" || exit 1
+ids="$(memory_ids all)" || exit 1
 for id in $ids; do
   arn="$(aws bedrock-agentcore-control get-memory --memory-id "$id" --query memory.arn --output text)"
+  status="$(aws bedrock-agentcore-control get-memory --memory-id "$id" --query memory.status --output text)"
   if [[ "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$arn" \
-      --query 'tags.ManagedBy' --output text)" == "$SAMPLE" ]]; then
-    aws bedrock-agentcore-control delete-memory --memory-id "$id" >/dev/null || skip "memory $id"
-    # The name stays taken until the deletion finishes.
-    for _ in $(seq 1 60); do
-      aws_exists ResourceNotFoundException bedrock-agentcore-control get-memory --memory-id "$id" >/dev/null || break
-      sleep 10
-    done
-    ! aws_exists ResourceNotFoundException bedrock-agentcore-control get-memory --memory-id "$id" >/dev/null ||
-      skip "memory $id is still being deleted after ten minutes"
-  else
+      --query 'tags.ManagedBy' --output text)" != "$SAMPLE" ]]; then
     skip "memory $id is not marked ManagedBy=$SAMPLE"
+    continue
   fi
+  if [[ "$status" != DELETING ]]; then
+    aws bedrock-agentcore-control delete-memory --memory-id "$id" >/dev/null || skip "memory $id"
+  fi
+  # The name stays taken until the deletion finishes.
+  for _ in $(seq 1 60); do
+    aws_exists ResourceNotFoundException bedrock-agentcore-control get-memory --memory-id "$id" >/dev/null || break
+    sleep 10
+  done
+  ! aws_exists ResourceNotFoundException bedrock-agentcore-control get-memory --memory-id "$id" >/dev/null ||
+    skip "memory $id is still being deleted after ten minutes"
 done
 
 say "ECR repository $REPOSITORY"

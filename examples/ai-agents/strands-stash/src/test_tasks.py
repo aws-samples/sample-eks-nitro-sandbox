@@ -12,6 +12,8 @@ class Grade(unittest.TestCase):
         self.assertFalse(grade("big", 0, "pricing 5, ledger 6"))
         self.assertFalse(grade("big", 0, "ledger: 7; payments: 7"))
         self.assertFalse(grade("big", 0, "ledger had 4 incidents, then ledger had 7"))
+        self.assertFalse(grade("big", 0, "4 ledger, but ledger had 7"))
+        self.assertFalse(grade("big", 0, "ledger had 7, but 4 ledger"))
 
     def test_latest_incident(self):
         right = "INC-0208, root cause upstream dependency timed out"

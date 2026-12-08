@@ -33,9 +33,9 @@ applies there.
 - **The model is Amazon Bedrock, with no API key in the pod.** The agent uses the credentials
   EKS Pod Identity gives the pod. The role lets it invoke one model and read, search and
   write events to one AgentCore Memory, and step 1 shows the policy.
-- **The pod has a network and nothing in this blueprint restricts it.** It reaches Amazon
-  Bedrock and AgentCore over the Region's public endpoints, and what any pod on the cluster
-  can reach. To restrict where a pod can connect, see the
+- **The pod has a network and nothing in this blueprint restricts it.** It connects to
+  Amazon Bedrock and AgentCore Memory, and the blueprint ships no network policy, so nothing
+  in it limits what else the pod can reach. To restrict where a pod can connect, see the
   [network policy](../../isolation/network-policy/README.md) blueprint.
 - **What persists is shown, not assumed.** The mount lives on the pod's disk: a container
   restart keeps it, a deleted pod loses it, and AgentCore Memory keeps what the first pod's
@@ -102,13 +102,13 @@ namespace/strands-stash created
 
 == 3/7 image
 
-  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:2fb429c9934252a7
+  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:e0e87318535ad3dc
 
 == 4/7 AgentCore Memory
   memory strands_stash_memory-<ID> is ACTIVE
 
 == 5/7 the role, and Pod Identity
-a-hrmwai9kq7acwpav0
+a-9bj3arqwtodgpsvjk
 
 == 6/7 the Stash configs
 
@@ -116,7 +116,7 @@ a-hrmwai9kq7acwpav0
   ECR repository: ManagedBy=strands-stash, auto-delete=no
   IAM role: ManagedBy=strands-stash, auto-delete=no
   AgentCore memory: ManagedBy=strands-stash, auto-delete=no
-  Pod Identity association a-hrmwai9kq7acwpav0: ManagedBy=strands-stash, auto-delete=no
+  Pod Identity association a-9bj3arqwtodgpsvjk: ManagedBy=strands-stash, auto-delete=no
 pod/strands-stash created
 pod/strands-stash condition met
 done: kubectl --context sandbox-demo -n strands-stash exec strands-stash -- stash status
@@ -875,9 +875,11 @@ mounts: 2
 2026-12-08T06:29:42.716254Z INFO mount{stash.mount="ops"}:operation{stash.operation="tool_call"}: stash_daemon::tools: mcp/ticketing: tool export_incidents: 187114 bytes in 3 ms, is_error false
 ```
 
-Abridged to the last lines of the log. Stash sends an anonymous usage ping (the Stash
-version, the operating system, and the number of sources of each kind, with no names, paths
-or content). It is on by default, one command shows it and one turns it off:
+Abridged to the last lines of the log. Stash sends an anonymous usage ping, which its
+[usage analytics](https://strandsagents.com/docs/user-guide/stash/guides/usage-analytics/)
+page describes as the Stash version, the operating system, the runtime, the attached
+harnesses and the number of sources of each kind, with no names, paths or content. It is on
+by default, one command shows it and one turns it off:
 
 ```bash
 sx stash usage-analytics status
@@ -940,13 +942,15 @@ uid=10001(stash) gid=10001(stash) groups=10001(stash)
 What the sandbox adds is a boundary around all of it: the mount, the daemon, the two source
 processes, the token file and the agent share the pod's own kernel (step 2), and that kernel belongs
 to the pod alone. What it does not add is separation inside the pod.
-Stash says the same of itself: it is built for single-tenant compute, has no per-agent access
-control, and shows each agent that can read the mount point whatever the credentials can
-read. In this pod, every process runs as the same user (above), so the agent can read every
+The Stash
+[security guide](https://strandsagents.com/docs/user-guide/stash/guides/security/) says the
+same of Stash: it runs for one user on single-tenant compute, has no per-agent access
+control, and each agent that can read the mount point sees what the credentials can read. In
+this pod, every process runs as the same user (above), so the agent can read every
 note, every result file and, through the daemon, everything the role allows. Keep the role
 as small as step 1 shows, and write turns back only to a memory that may hold the data the
-agent reads: `write.trajectory` sends the full text of each tool result, which includes the
-incident data the agent read. Retention and deletion stay with the source: deleting the
+agent reads: the same guide says `write.trajectory` sends each tool result in full, which in
+this blueprint is the incident data the agent read. Retention and deletion stay with the source: deleting the
 pod does not delete the memory.
 
 **Step 13: Feedback loop. Each turn is written to AgentCore Memory.** With

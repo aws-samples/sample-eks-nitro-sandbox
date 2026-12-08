@@ -68,20 +68,24 @@ render() {
 state_get() { [[ -f "$STATE_FILE" ]] && sed -n "s/^$1=//p" "$STATE_FILE" | tail -1 || true; }
 state_put() { printf '%s=%s\n' "$1" "$2" >> "$STATE_FILE"; }
 
-# ns_label <namespace>: prints the managed-by label of the namespace, or "ABSENT" when the
-# namespace is confirmed missing. Any other failure stops the script.
+# ns_label <namespace>: prints the managed-by label of the namespace ("NONE" when it has none), or
+# "ABSENT" when the namespace is confirmed missing (kubectl succeeds and prints nothing).
+# Any failure of kubectl stops the script.
 ns_label() {
-  local out err rc=0; err="$(mktemp "$TMP_DIR/err.XXXXXX")"
-  out="$(kc get namespace "$1" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>"$err")" || rc=$?
-  if [[ $rc == 0 ]]; then rm -f "$err"; printf '%s\n' "${out:-NONE}"; return; fi
-  if grep -q "NotFound" "$err"; then rm -f "$err"; echo ABSENT; return; fi
-  cat "$err" >&2; die "could not determine whether namespace $1 exists"
+  local out
+  out="$(kc get namespace "$1" --ignore-not-found -o jsonpath='{.metadata.name}{" "}{.metadata.labels.app\.kubernetes\.io/managed-by}')" ||
+    die "could not determine whether namespace $1 exists"
+  [[ -n "$out" ]] || { echo ABSENT; return; }
+  out="${out#* }"
+  printf '%s\n' "${out:-NONE}"
 }
 
-# memory_ids: the ids of this sample's memories that are not being deleted. A failed list stops the script.
+# memory_ids [all]: the ids of this sample's memories that are not being deleted, or with "all"
+# every one of them, those being deleted included. A failed list stops the script.
 memory_ids() {
-  local listed
-  listed="$(aws bedrock-agentcore-control list-memories --query "memories[?status!='DELETING'].id" --output text)" ||
+  local listed query="memories[?status!='DELETING'].id"
+  [[ "${1:-}" == all ]] && query="memories[].id"
+  listed="$(aws bedrock-agentcore-control list-memories --query "$query" --output text)" ||
     die "could not list the AgentCore memories"
   for id in $listed; do [[ "$id" == "$MEMORY_NAME"-* ]] && echo "$id"; done
   return 0
@@ -95,12 +99,10 @@ need_tags() {
   echo "  $1: ManagedBy=$2, auto-delete=$3"
 }
 
-# kc_present <kubectl get args>: 0 when the object exists, 1 when it is confirmed absent (NotFound).
-# Any other failure stops the script.
+# kc_present <kubectl get args>: 0 when the object exists, 1 when kubectl succeeds and finds nothing.
+# Any failure of kubectl stops the script.
 kc_present() {
-  local err rc=0; err="$(mktemp "$TMP_DIR/err.XXXXXX")"
-  kc get "$@" >/dev/null 2>"$err" || rc=$?
-  if [[ $rc == 0 ]]; then rm -f "$err"; return 0; fi
-  if grep -q "NotFound" "$err"; then rm -f "$err"; return 1; fi
-  cat "$err" >&2; die "could not determine whether kubectl get $* finds it"
+  local out
+  out="$(kc get "$@" --ignore-not-found -o name)" || die "could not determine whether kubectl get $* finds it"
+  [[ -n "$out" ]]
 }
