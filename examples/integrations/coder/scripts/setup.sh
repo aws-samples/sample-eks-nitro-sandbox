@@ -13,8 +13,14 @@
 # users are created last, after the run has shown anonymous requests refused.
 #
 # Every check runs before anything is created. A resource that exists and is not the
-# blueprint's stops the run, and so does an existing install (the Helm release): there is no
-# upgrade path, run ./scripts/cleanup.sh first.
+# blueprint's stops the run.
+#
+# A run that stopped part way is run again with the same command. Before Coder is installed,
+# every step finds what an earlier run made and reuses it. A Coder install that did not
+# finish is uninstalled and installed again. Once Coder's owner exists (the state file says
+# so), the run goes straight to step 9. An install that stopped while its owner was being
+# made cannot be told from a good one, so that, and a release setup did not make, stop the
+# run: there is no upgrade path, run ./scripts/cleanup.sh first.
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=common.sh
 . "$HERE/common.sh"
@@ -34,6 +40,7 @@ umask 077
 step "1/13 Checks, namespaces, secrets, PostgreSQL and the Keycloak Service"
 # Every check comes first, so a failed one leaves nothing behind.
 check_cluster
+state_begin
 state_set VPC_ID "$VPC_ID"
 kc_cluster get runtimeclass isolated-sandbox >/dev/null \
   || die "runtimeclass isolated-sandbox not found; finish Getting started on this cluster first"
@@ -70,11 +77,24 @@ untagged="$(jq -r '[.[] | select(.tagged | not) | .id] | join(" ")' <<<"$private
 SUBNET_IDS_CSV="$(jq -r '[.[].id] | join(", ")' <<<"$private")"
 echo "private subnets for the ALB, each tagged kubernetes.io/role/internal-elb: $SUBNET_IDS_CSV"
 
-# An existing install is not upgraded.
+# An existing install is not upgraded. RESUME: setup finished making Coder's owner in an
+# earlier run, so only the steps after it remain. REINSTALL: an earlier install of Coder did
+# not finish, and no owner can exist yet.
+RESUME=0 REINSTALL=0
 if hm_err="$(hm status "$RELEASE" -n "$NAMESPACE" 2>&1 >/dev/null)"; then
-  die "Helm release $RELEASE already exists in $NAMESPACE. There is no upgrade path: run ./scripts/cleanup.sh first."
+  rel_status="$(hm status "$RELEASE" -n "$NAMESPACE" -o json | jq -r '.info.status // empty')" \
+    || die "could not read the status of Helm release $RELEASE in $NAMESPACE"
+  if [[ "$(state_get OWNER_DONE)" == 1 && "$rel_status" =~ ^(deployed|failed)$ ]]; then
+    RESUME=1
+  elif [[ "$(state_get HELM_INSTALLED)" != 1 && "$rel_status" != deployed ]]; then
+    REINSTALL=1
+  else
+    die "Helm release $RELEASE already exists in $NAMESPACE (status $rel_status) and is not one this script can pick up. There is no upgrade path: run ./scripts/cleanup.sh first."
+  fi
+else
+  grep -q 'release: not found' <<<"$hm_err" || die "could not check for Helm release $RELEASE in $NAMESPACE: $hm_err"
+  state_set HELM_INSTALLED ""; state_set OWNER_DONE ""
 fi
-grep -q 'release: not found' <<<"$hm_err" || die "could not check for Helm release $RELEASE in $NAMESPACE: $hm_err"
 
 for ns in "$NAMESPACE" "$WORKSPACE_NAMESPACE"; do
   rc=0; ns_is_ours "$ns" || rc=$?
@@ -126,7 +146,9 @@ fi
 profile="$(aws_r bedrock get-inference-profile --inference-profile-identifier "$BEDROCK_MODEL_ID" --output json)" \
   || die "could not read inference profile $BEDROCK_MODEL_ID in $AWS_REGION. Set BEDROCK_MODEL_ID to an inference profile ID."
 [[ "$(jq '.models | length' <<<"$profile")" -gt 0 ]] || die "inference profile $BEDROCK_MODEL_ID lists no models"
-echo "checks passed: nothing that exists is outside the blueprint, and no install is present"
+echo "checks passed: nothing that exists is outside the blueprint"
+(( RESUME )) && echo "Coder and its owner exist from an earlier run; setup continues at step 9"
+(( REINSTALL )) && echo "an earlier install of Coder did not finish; step 7 installs it again"
 
 # The StorageClass is chosen, never changed: the default class when it fits, otherwise the
 # blueprint's own coder-gp3, created only when absent and reused only when labelled.
@@ -178,6 +200,23 @@ kc rollout status deploy/postgres --timeout=10m || die "PostgreSQL did not becom
 render keycloak.yaml | kc apply -l app.kubernetes.io/component=keycloak-service -f - \
   || die "could not apply the keycloak Service"
 
+if (( RESUME )); then
+  # Steps 2 to 8 made the ALB, the distribution, Keycloak, the IAM role and Coder with its
+  # owner, and are not run again: step 2 would close the ALB and take the Coder route off the
+  # Ingress, which would cut off a working install. Their ids come from the state file.
+  step "2-8/13 Skipped: made by an earlier run"
+  state_load
+  [[ -n "$ALB_ARN" && -n "$ALB_SG_ID" && -n "$CF_SG_ID" && "$DOMAIN" == *.cloudfront.net ]] \
+    || die "$(rel "$STATE_FILE") does not hold what the earlier run made. Run ./scripts/cleanup.sh first."
+  aws_r elbv2 describe-load-balancers --load-balancer-arns "$ALB_ARN" >/dev/null \
+    || die "the ALB $ALB_ARN of the earlier run cannot be read. Run ./scripts/cleanup.sh first."
+  check_alb_private
+  echo "security groups on the ALB:"
+  audit_alb_sgs open
+fi
+# Steps 2 to 8 are not indented under this condition, to keep the change small to read.
+if (( ! RESUME )); then
+
 step "2/13 The internal ALB, closed, with only the Keycloak route"
 if [[ -z "$ALB_SG_ID" ]]; then
   ALB_SG_ID="$(aws_r ec2 create-security-group --vpc-id "$VPC_ID" --group-name "$ALB_SG_NAME" \
@@ -191,13 +230,11 @@ else
   echo "reusing security group $ALB_SG_NAME ($ALB_SG_ID); it has no inbound rule"
 fi
 state_set ALB_SG_ID "$ALB_SG_ID"
-if ! resource_exists kc_cluster "ingressclass/$INGRESS_CLASS"; then
-  render ingress.yaml | require_rendered ingress.yaml \
-    | kc_cluster create -l app.kubernetes.io/component=ingress-class -f - \
-    || die "could not create IngressClassParams and IngressClass $INGRESS_CLASS"
-else
-  echo "reusing the blueprint's IngressClass $INGRESS_CLASS"
-fi
+# Both objects were checked above: absent, or carrying the blueprint's label. Applied, not
+# created, so a run that stopped between the two is picked up.
+render ingress.yaml | require_rendered ingress.yaml \
+  | kc_cluster apply -l app.kubernetes.io/component=ingress-class -f - \
+  || die "could not apply IngressClassParams and IngressClass $INGRESS_CLASS"
 # From here until check_alb_private passes, any stop deletes this Ingress, so Auto Mode
 # removes its load balancer: setup never leaves behind an ALB it has not shown to be private.
 alb_guard() {
@@ -397,9 +434,15 @@ else
 fi
 
 step "7/13 Install Coder (OIDC on, password login on, not routed)"
+if (( REINSTALL )); then
+  # Its install did not finish, and nothing makes the owner before step 8, so nothing in it
+  # is worth keeping. The database stays.
+  hm uninstall "$RELEASE" -n "$NAMESPACE" --wait --timeout 5m || die "could not uninstall the unfinished Helm release $RELEASE"
+fi
 DISABLE_PASSWORD_AUTH=false render coder-values.yaml | require_rendered coder-values.yaml >"$LOCAL_DIR/coder-values.yaml"
 hm install "$RELEASE" "$CODER_CHART" --version "$CODER_VERSION" -n "$NAMESPACE" \
-  -f "$LOCAL_DIR/coder-values.yaml" --wait --timeout 10m || die "helm install of Coder failed"
+  -f "$LOCAL_DIR/coder-values.yaml" --wait --timeout 10m || die "helm install of Coder failed; run ./scripts/setup.sh again to install it again"
+state_set HELM_INSTALLED 1
 
 step "8/13 Create the Coder owner from inside the cluster"
 # Nothing routes to Coder yet. Inside the coderd pod, over 127.0.0.1: a bootstrap first user
@@ -432,6 +475,9 @@ rm -f "$LOCAL_DIR/coder-bootstrap-password"
 first="$(in_coder 'wget -q -O - http://127.0.0.1:8080/api/v2/users/first' </dev/null)" \
   || die "could not read /api/v2/users/first"
 echo "GET /api/v2/users/first: $first"
+state_set OWNER_DONE 1
+
+fi   # steps 2 to 8
 
 step "9/13 Turn Coder password login off"
 DISABLE_PASSWORD_AUTH=true render coder-values.yaml | require_rendered coder-values.yaml >"$LOCAL_DIR/coder-values.yaml"
@@ -476,36 +522,53 @@ probe "GET /auth/admin/" "^30[0-9] https://$DOMAIN/auth/" "https://$DOMAIN/auth/
 
 step "12/13 Create the Keycloak users (admin and $DEVELOPER_COUNT developers)"
 # kcadm.sh runs inside the Keycloak pod. It signs in with the admin password from the pod's
-# own environment (KC_CLI_PASSWORD) and reads each user's JSON, password included, from
-# standard input.
+# own environment (KC_CLI_PASSWORD). `exists <user>` prints the realm's users with that
+# name; `create` reads the user's JSON, password included, from standard input.
 # shellcheck disable=SC2016  # expanded by the pod's shell, on purpose
 kcadm='set -eu
   export KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD"
   cfg="$(mktemp)"; trap "rm -f \"$cfg\"" EXIT
   /opt/keycloak/bin/kcadm.sh config credentials --config "$cfg" --server http://127.0.0.1:8080/auth \
     --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME"
-  /opt/keycloak/bin/kcadm.sh create users --config "$cfg" -r coder -f -'
-reset_private_file "$USERS_FILE"
+  case "$1" in
+    exists) /opt/keycloak/bin/kcadm.sh get users --config "$cfg" -r coder -q "username=$2" --fields username ;;
+    create) /opt/keycloak/bin/kcadm.sh create users --config "$cfg" -r coder -f - ;;
+  esac'
+[[ -f "$USERS_FILE" ]] || reset_private_file "$USERS_FILE"
 users=("$CODER_ADMIN_USERNAME")
 for (( i = 1; i <= DEVELOPER_COUNT; i++ )); do users+=("dev$i"); done
-# Every password goes into users.txt before Keycloak is called, so a failure part way never
-# leaves a Keycloak user whose password was not written down. Each value is read into a shell
-# variable and checked: printf is a shell builtin, so it is never a process argument, and the
-# scripts run with tracing off (common.sh). cat, not $(<file): under set -e a failed $(<file)
-# exits before the message.
+# A user that already exists keeps its password, which users.txt holds: a run that stopped
+# part way never changes the password of a user it already made. A user that is not there
+# gets a new password, written to users.txt before Keycloak is called, so a failure part way
+# never leaves a Keycloak user whose password was not written down. Each value is read into
+# a shell variable and checked: printf is a shell builtin, so it is never a process
+# argument, and the scripts run with tracing off (common.sh). cat, not $(<file): under set -e
+# a failed $(<file) exits before the message.
 for u in "${users[@]}"; do
+  errf="$(mktemp)" || die "could not make a temporary file"
+  if ! found="$(kexec deploy/keycloak keycloak sh -c "$kcadm" kcadm exists "$u" </dev/null 2>"$errf")"; then
+    sed 's/^/  kcadm: /' "$errf" >&2; rm -f "$errf"; die "could not look up Keycloak user $u"
+  fi
+  rm -f "$errf"
+  have="$(awk -v u="$u" '$1 == u { print $3 }' "$USERS_FILE")"
+  if grep -q "\"username\" *: *\"$u\"" <<<"$found"; then
+    [[ "$have" =~ ^[0-9a-f]{32}$ ]] \
+      || die "Keycloak user $u exists, but $(rel "$USERS_FILE") has no password for it. Run ./scripts/cleanup.sh and setup again, or delete the user in the Keycloak admin console and run setup again."
+    echo "Keycloak user $u already exists; its password in $(rel "$USERS_FILE") is unchanged"
+    continue
+  fi
   pw="$LOCAL_DIR/keycloak-user-$u-password"
   rm -f "$pw"; gen_secret_file "$pw" 16
   pwv="$(cat "$pw")" && [[ "$pwv" =~ ^[0-9a-f]{32}$ ]] || die "could not read the generated password for $u"
-  printf '%s %s@example.com %s\n' "$u" "$u" "$pwv" >>"$USERS_FILE" || die "could not write $(rel "$USERS_FILE")"
-  unset pwv
   rm -f "$pw"
-done
-for u in "${users[@]}"; do
-  pwv="$(awk -v u="$u" '$1 == u { print $3 }' "$USERS_FILE")" && [[ "$pwv" =~ ^[0-9a-f]{32}$ ]] \
-    || die "could not read the password for $u from $(rel "$USERS_FILE")"
+  # Any line an earlier run left for this user is replaced; the file stays mode 600.
+  tmp="$(mktemp "$USERS_FILE.XXXXXX")" || die "could not write $(rel "$USERS_FILE")"
+  if ! { { awk -v u="$u" '$1 != u' "$USERS_FILE"; printf '%s %s@example.com %s\n' "$u" "$u" "$pwv"; } >"$tmp" \
+         && chmod 600 "$tmp" && mv -f "$tmp" "$USERS_FILE"; }; then
+    rm -f "$tmp"; die "could not write $(rel "$USERS_FILE")"
+  fi
   printf '{"username":"%s","email":"%s@example.com","emailVerified":true,"enabled":true,"firstName":"%s","lastName":"User","credentials":[{"type":"password","temporary":false,"value":"%s"}]}\n' \
-    "$u" "$u" "$u" "$pwv" | kc exec -i deploy/keycloak -c keycloak -- sh -c "$kcadm" \
+    "$u" "$u" "$u" "$pwv" | kexec deploy/keycloak keycloak sh -c "$kcadm" kcadm create \
     || die "could not create Keycloak user $u"
   unset pwv
   echo "created Keycloak user $u ($u@example.com)"

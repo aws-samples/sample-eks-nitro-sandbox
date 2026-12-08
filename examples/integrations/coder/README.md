@@ -418,7 +418,7 @@ the endpoint `aws eks describe-cluster` reports for `CLUSTER_NAME`, and stops if
 | `WORKSPACE_NAMESPACE` | `coder-workspaces` | The namespace Coder creates workspaces in |
 | `KUBE_CONTEXT` | the current context | The cluster the scripts talk to |
 | `CLUSTER_NAME`, `AWS_REGION` | `sandbox-demo`, `us-west-2` | The EKS cluster and its Region |
-| `BEDROCK_MODEL_ID` | `us.anthropic.claude-sonnet-5-5` | The inference profile Claude Code uses, and the only one the Pod Identity role may invoke |
+| `BEDROCK_MODEL_ID` | `us.anthropic.claude-sonnet-5-5` | The inference profile Claude Code uses, and the only one the Pod Identity role may invoke. Inference profile IDs belong to a set of Regions (the `us.` prefix), so in another Region set the ID of a profile that `aws bedrock list-inference-profiles --region <Region>` returns |
 | `DEVELOPER_COUNT` | `2` | How many developer users (`dev1` to `devN`) setup creates, besides `admin` |
 | `LOCAL_DIR` | `tmp/coder` under the repository root | Where setup writes passwords, generated files and its state: the folder is mode 700 and every file setup writes in it is mode 600; the repository's `tmp/` is git-ignored |
 
@@ -611,14 +611,29 @@ Tear it down:   ./scripts/cleanup.sh
 
 Setup prints thirteen step headers in the order of the previous section, then the Coder and
 Keycloak addresses, where it wrote the passwords, and the next commands. The rest of this
-page uses the distribution's name, which setup keeps in its state file, and the names from
-`.env`. Set them in each shell you use, with your own values if you changed them:
+page uses the distribution's name and the names from `.env`, which setup keeps in its state
+file. Read them in each shell you use. The `kubectl` function makes the commands below use the
+context setup used (`KUBE_CONTEXT`), not whichever context is current:
 
 ```bash
-export DOMAIN=$(sed -n 's/^DOMAIN=//p' ../../../tmp/coder/state.env)
-export NAMESPACE=coder WORKSPACE_NAMESPACE=coder-workspaces CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2
+unset KUBE_CONTEXT
+set -a; . ../../../tmp/coder/state.env; set +a
+kubectl() { command kubectl ${KUBE_CONTEXT:+--context "$KUBE_CONTEXT"} "$@"; }
 echo "https://$DOMAIN"
 ```
+
+The paths in the last lines of setup's output are relative to the repository root. From this
+folder, the `coder templates push` command in Step 3 is the same command.
+
+**If setup stops part way,** run `./scripts/setup.sh` again. Before Coder is installed, each
+step finds what the earlier run made and reuses it. A Coder install that did not finish is
+uninstalled and installed again. Once Coder's owner exists, setup records that in its state
+file, and a new run continues at step 9 without touching the ALB, the distribution or the
+Keycloak realm; a Keycloak user that exists keeps its password in `users.txt`. Two cases need
+`./scripts/cleanup.sh` first: setup stopped while it was making Coder's owner (a bootstrap
+user may remain in Coder), or Coder is installed from a run that predates the state file.
+Steps that run `kubectl exec` on a pod wait up to 5 minutes, and say so, when the pod's node
+is so new that its kubelet certificate has not been issued yet.
 
 ```text
 https://dXXXX.cloudfront.net
@@ -1624,7 +1639,7 @@ The blueprint runs one of everything. To grow it:
 ## Clean up
 
 Run the clean up from this folder. It reads the same `.env` and the state setup kept in
-`tmp/coder/state.env`:
+`tmp/coder/state.env`, and deletes that file when it finishes without a failure:
 
 ```bash
 ./scripts/cleanup.sh

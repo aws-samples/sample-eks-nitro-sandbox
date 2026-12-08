@@ -34,7 +34,11 @@ fail() { echo "  INCOMPLETE: $*" >&2; failures=$((failures + 1)); }
 
 step "1/12 Checks"
 check_cluster   # stops on a kube context that is not this cluster
-state_load
+if state_is_ours; then
+  state_load
+elif [[ -f "$STATE_FILE" ]]; then
+  echo "$(rel "$STATE_FILE") belongs to another install ($(state_get INSTALL)); ignoring it and finding this install's resources by name"
+fi
 ns_ok=0 ws_ok=0 ns_gone=0 ws_gone=0
 for ns in "$NAMESPACE" "$WORKSPACE_NAMESPACE"; do
   ns_is_ours "$ns"
@@ -291,4 +295,5 @@ if [[ $failures -ne 0 ]]; then
   echo "clean up INCOMPLETE: $failures item(s) above were skipped or could not be confirmed. Fix them and run ./scripts/cleanup.sh again." >&2
   exit 1
 fi
+[[ ! -f "$STATE_FILE" ]] || ! state_is_ours || rm -f "$STATE_FILE" || echo "note: could not remove $(rel "$STATE_FILE")" >&2
 echo "clean up complete. The generated passwords and users.txt are still in $(rel "$LOCAL_DIR"); delete them when you are done."
