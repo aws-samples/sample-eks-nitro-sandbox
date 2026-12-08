@@ -454,13 +454,13 @@ cp .env.example .env    # optional: set KUBE_CONTEXT, and anything else you want
 <summary>Setup's output</summary>
 
 ```text
-cluster sandbox-demo in us-west-2, kube context <KUBE_CONTEXT> (current)
+cluster sandbox-demo in us-west-2, kube context <KUBE_CONTEXT>
 namespaces: coder (Coder, Keycloak, PostgreSQL) and coder-workspaces (workspaces)
 
 == 1/13 Checks, namespaces, secrets, PostgreSQL and the Keycloak Service ==
 cluster sandbox-demo: EKS Auto Mode, load balancing on, VPC <VPC_ID_1>; the kube context points at it
 private subnets for the ALB, each tagged kubernetes.io/role/internal-elb: <SUBNET_ID_3>, <SUBNET_ID_2>, <SUBNET_ID_1>
-checks passed: nothing that exists is outside the blueprint, and no install is present
+checks passed: nothing that exists is outside the blueprint
 no default class fits; created storageclass/coder-gp3
 created namespace coder, labelled app.kubernetes.io/part-of=coder
 created namespace coder-workspaces, labelled app.kubernetes.io/part-of=coder
@@ -482,8 +482,8 @@ ingressclass.networking.k8s.io/coder-alb created
 ingress.networking.k8s.io/coder created
 waiting for EKS Auto Mode to create the ALB (up to 10 minutes)
 security groups on the ALB:
-  <SECURITY_GROUP_ID_4>: no inbound rule
   <SECURITY_GROUP_ID_1>: no inbound rule
+  <SECURITY_GROUP_ID_4>: no inbound rule
 ALB <ALB_DNS_NAME_1> is internal and active; nothing can reach it yet
 
 == 3/13 The CloudFront VPC origin and distribution ==
@@ -499,8 +499,8 @@ deployment "keycloak" successfully rolled out
 
 == 5/13 Open the ALB to CloudFront's VPC origins only ==
 security groups on the ALB:
-  <SECURITY_GROUP_ID_4>: no inbound rule
   <SECURITY_GROUP_ID_1>: inbound TCP 80 from <SECURITY_GROUP_ID_2> (CloudFront-VPCOrigins-Service-SG) only
+  <SECURITY_GROUP_ID_4>: no inbound rule
 https://dXXXX.cloudfront.net/auth/realms/coder/.well-known/openid-configuration answers 200
 
 == 6/13 The workspace namespace: ServiceAccount, provisioner Role, IAM role, Pod Identity ==
@@ -536,9 +536,6 @@ Digest: sha256:2cb0a1331803b4d2eb26bed07f1e3dacdb682d74f3a59016a102e6fd05d6e404
 DESCRIPTION: Install complete
 
 == 8/13 Create the Coder owner from inside the cluster ==
-Attempting to authenticate with argument URL: 'http://127.0.0.1:8080'
-  Your Coder deployment hasn't been set up!
-Welcome to Coder, bootstrap! You're authenticated.Get started by creating a template: coder templates init
 A new user has been created!
 Share the instructions below to get them started.
 —————————————————————————————————————————————————
@@ -552,12 +549,15 @@ Login is authenticated through the configured OIDC provider.
 
 Create a workspace  coder create!
 Successfully deleted bootstrap.
+Attempting to authenticate with argument URL: 'http://127.0.0.1:8080'
+  Your Coder deployment hasn't been set up!
+Welcome to Coder, bootstrap! You're authenticated.Get started by creating a template: coder templates init
 ID:             <UUID_1>
 Username:       admin
 Full name:      Coder admin
 Email:          admin@example.com
 Status:         active
-Created At:     Nov 19 20:47:44
+Created At:     Dec  8 23:38:43
 
 Roles:          Owner
 
@@ -578,7 +578,7 @@ ingress.networking.k8s.io/coder configured
 https://dXXXX.cloudfront.net/healthz answers 200
 
 == 11/13 Anonymous requests through https://dXXXX.cloudfront.net, before any user exists in the coder realm ==
-GET http://dXXXX.cloudfront.net/    301 https://dXXXX.cloudfront.net/
+GET http://dXXXX.cloudfront.net/     301 https://dXXXX.cloudfront.net/
 GET /api/v2/users/me                         401
 POST /api/v2/users/first                     409
 GET /api/v2/users/authmethods                {"password":false,"oidc":true}
@@ -1708,6 +1708,10 @@ clean up complete. The generated passwords and users.txt are still in tmp/coder;
 ```
 
 </details>
+
+Run it with the same `.env` as setup. The blueprint's security group, VPC origin, distribution
+and IAM role are named for the cluster, so a cluster holds one install, and the clean up finds
+them by name and by the `ManagedBy=coder` tag whatever `NAMESPACE` says.
 
 It deletes every workspace's Deployment and home claim, the Coder release, Keycloak,
 PostgreSQL and its claim, and with the claims their EBS volumes, the Ingress and with it the
