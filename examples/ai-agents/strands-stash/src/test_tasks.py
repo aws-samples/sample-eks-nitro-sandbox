@@ -26,6 +26,7 @@ class Grade(unittest.TestCase):
     def test_one_record(self):
         self.assertTrue(grade("small", 0, "INC-0042 is closed and belongs to ledger"))
         self.assertFalse(grade("small", 0, "INC-0042 is open and belongs to ledger"))
+        self.assertFalse(grade("small", 0, "INC-0042 is closed and also open, and belongs to ledger"))
 
 
 if __name__ == "__main__":
