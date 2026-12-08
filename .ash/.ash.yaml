@@ -2316,6 +2316,22 @@ global_settings:
       path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
       reason: 'Coder server advisory (every affected range ends by 2.34.8), matched by name to the coder Terraform provider; the blueprint installs Coder 2.38.10'
       expiration: '2027-05-31'
+    # Three more advisories of the same kind, which the grype database gained after 2026-11-18
+    # (they are the High and Critical findings that fail the scan). Checked against the findings
+    # of the ASH run of 2026-12-08: each affected range ends below 2.38.10, the server this
+    # blueprint installs, and the provider's latest stable release is 2.20.0.
+    - rule_id: CVE-2026-134361-registry.terraform.io/coder/coder
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder server advisory (fixed in 2.29.21, 2.34.10, 2.35.8, 2.36.5, 2.37.1), matched by name to the coder Terraform provider; the blueprint installs Coder 2.38.10'
+      expiration: '2027-05-31'
+    - rule_id: CVE-2026-137545-registry.terraform.io/coder/coder
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder server advisory (fixed in 2.29.27, 2.34.12, 2.35.9, 2.36.7, 2.37.3), matched by name to the coder Terraform provider; the blueprint installs Coder 2.38.10'
+      expiration: '2027-05-31'
+    - rule_id: CVE-2026-137547-registry.terraform.io/coder/coder
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder server advisory (fixed in 2.29.27, 2.34.19, 2.37.11, 2.38.7, 2.39.1; affects 2.38.0 before 2.38.7), matched by name to the coder Terraform provider; the blueprint installs Coder 2.38.10'
+      expiration: '2027-05-31'
     # ---- setup/cilium-bottlerocket: Cilium on Bottlerocket nodes ----
     # The pods run as nobody with the default seccomp filter, no service account token, no capabilities, a
     # read-only root file system and probes. Left by design: no network policy (the sample ships none), the
@@ -2498,66 +2514,6 @@ global_settings:
       line_end: 279
       reason: 'Offline test inventory: bash comes from PATH by design, because the harness gives each suite its own PATH of linked tools (testlib/harness.sh) (inventory.py:279)'
       expiration: '2027-12-31'
-    # grype reads the coder template's lock file and takes the Terraform provider coder/coder
-    # 2.20.0 for the Coder product of the same name (NVD CPE data). The 13 High or Critical
-    # advisories below are Coder server, CLI and agent advisories. No affected range in their
-    # descriptions includes 2.38.10 (2.38.7 is the latest fix on that line), and the dotfiles
-    # module advisory concerns a module the template does not use. The blueprint's server is 2.38.10, the page pins the CLI to the same
-    # version, and the agent is the binary that server serves. The provider's latest stable
-    # release is 2.20.0, so no provider release clears the match. One entry per reviewed CVE,
-    # so a new finding on this package is not suppressed; the 18 Medium and Low ones do not block.
-    - rule_id: 'CVE-2026-111927-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-118687-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-134361-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-137545-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-137547-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-44454-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-46354-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-55075-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-55076-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-55077-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-55427-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-55428-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
-    - rule_id: 'CVE-2026-55429-registry.terraform.io/coder/coder'
-      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
-      reason: 'Coder product advisory matched to the coder/coder Terraform provider 2.20.0 by name; no affected range in its description includes 2.38.10, the version the blueprint runs'
-      expiration: '2027-01-31'
 scanners:
   cdk-nag:
     enabled: false  # no CloudFormation or CDK here; it fails to parse the multi-document Kubernetes manifests
