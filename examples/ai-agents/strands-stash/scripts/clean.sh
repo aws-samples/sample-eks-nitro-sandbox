@@ -20,7 +20,7 @@ if kc get namespace "$NAMESPACE" >/dev/null 2>&1; then
   fi
 fi
 if [[ $NS_OWNED == 1 ]]; then
-  kc -n "$NAMESPACE" delete pod strands-stash --ignore-not-found --wait=true
+  kc -n "$NAMESPACE" delete pod strands-stash ordinary --ignore-not-found --wait=true
   kc -n "$NAMESPACE" delete configmap stash-configs --ignore-not-found
   kc -n "$NAMESPACE" delete serviceaccount strands-stash --ignore-not-found
 fi

@@ -5,6 +5,9 @@ mount_point = "/stash/cache"
 # used files leave until the cache holds at most 80%.
 cache_max_bytes = 10000000
 
+# A file nobody wrote or read for two minutes leaves the mount.
+expiry_interval_seconds = 120
+
 [sources.ticketing]
 kind = "mcp"
 description = "Incident tickets and the incident archive"

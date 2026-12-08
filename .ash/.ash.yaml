@@ -28,6 +28,14 @@ global_settings:
       path: 'examples/ai-agents/strands-stash/deploy/pod.yaml'
       reason: 'Image is a placeholder filled in at apply time with a fixed content-hash tag shown on the page'
       expiration: '2027-12-31'
+    - rule_id: CKV_K8S_14
+      path: 'examples/ai-agents/strands-stash/deploy/ordinary-pod.yaml'
+      reason: 'Image is a placeholder filled in at apply time with a fixed content-hash tag shown on the page'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/ai-agents/strands-stash/deploy/ordinary-pod.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
+      expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
       path: 'examples/ai-agents/strands-stash/deploy/pod.yaml'
       reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
