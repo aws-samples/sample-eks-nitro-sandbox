@@ -122,17 +122,17 @@ namespace/strands-stash created
 
 == 3/9 image
 
-  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:199046ef13bd1481
+  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:1785fb2e5753e63f
 
 == 4/9 AgentCore Memory, two of them
   memory strands_stash_memory-<ID> is ACTIVE
-  memory strands_stash_team-XoVcI2EavM is ACTIVE
+  memory strands_stash_team-Y18JY5H4et is ACTIVE
 
 == 5/9 knowledge base over the runbooks
-  knowledge base Z7NWFUVSKE is ACTIVE
-  data source XBA8CWFTWM is AVAILABLE
-  ingestion job 1BSR1JEMKE is COMPLETE
-  knowledge base Z7NWFUVSKE is ready, in bucket strands-stash-kb-<ACCOUNT_ID>-us-west-2
+  knowledge base KKBCCWBUGX is ACTIVE
+  data source HGNI35ZFRE is AVAILABLE
+  ingestion job 8URPNFIV43 is COMPLETE
+  knowledge base KKBCCWBUGX is ready, in bucket strands-stash-kb-<ACCOUNT_ID>-us-west-2
 
 == 6/9 AgentCore Gateway with a web-search and a knowledge-base target
   Gateway strands-stash-gw-<ID> is READY with the targets web-search and managed-kb
@@ -343,7 +343,18 @@ kubectl -n $NAMESPACE delete pod ordinary
 ```
 
 ```text
-TODO: output from the fresh run
+== strands-stash
+kernel:  6.18.62 #1 SMP PREEMPT_DYNAMIC Fri Nov 13 22:09:34 UTC 2026
+uptime:  46.89 s
+product: m8a.enclave
+disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc
+age: 2026-12-08T21:09:13Z
+== ordinary
+kernel:  6.18.62 #2 SMP PREEMPT_DYNAMIC Fri Nov 13 22:13:38 UTC 2026
+uptime:  63.92 s
+product: m8a.large
+disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 nvme0n1 nvme1n1 zram0
+age: 2026-12-08T21:10:03Z
 ```
 
 The sandbox pod reports its own kernel build (`#1`, where the ordinary pod on the node
@@ -527,25 +538,25 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 
 **Latest P1 incident:** **INC-0208**
 - Opened: 2026-11-19 at 19:27 UTC
-- State: mitigated
+- Region: us-east-1
 - Root cause: **upstream dependency timed out**
-- Impact: Latency above threshold in two cells (us-east-1)
+- State: mitigated
 
 **Runbook steps for "upstream dependency timed out":**
 1. Check the dependency's own status page and dashboards
 2. Open the circuit breaker so callers fail fast, then raise the timeout only if the dependency is healthy
 3. Page the dependency's on-call team with the failing request ids
 
-I've saved a note with all this information at `/stash/ops/local/memories/oncall-1/ledger-p1-incidents.md`.
+I've saved a note with all these details including the service, incident ID, root cause, and runbook steps.
 
-turns: 7  input tokens: 64838  seconds: 18.0
+turns: 7  input tokens: 64884  seconds: 18.7
 tool calls:
   ticketing__export_incidents  {}
   shell  {"command": "jq '[.[] | select(.severity == \"P1\")] | group_by(.service) | map({service: .[0].service, count:
   shell  {"command": "jq '[.[] | select(.severity == \"P1\" and .service == \"ledger\")] | sort_by(.opened_at) | revers
   shell  {"command": "ls -la /stash/ops/plugin/runbooks/"}
   read  {"path": "/stash/ops/plugin/runbooks/upstream-dependency-timed-out.md"}
-  save_note  {"topic": "ledger-p1-incidents", "body": "Ledger service P1 incidents analysis\n\n## Key facts\n- ledger servi
+  save_note  {"topic": "ledger-p1-incidents", "body": "# Ledger service had most P1 incidents (7 total), latest was INC-020
 ```
 
 Abridged: the line with the number of source calls is left out. The tool calls are the
@@ -562,7 +573,7 @@ sx stash tool call ops ticketing/export_incidents | head -14 | cut -c1-200
 ```
 
 ```text
-  /stash/ops/mcp/ticketing/_tools_results/export_incidents/20261208T183424300Z-39dd2d05/
+  /stash/ops/mcp/ticketing/_tools_results/export_incidents/20261208T211112663Z-39dd2d05/
   call_metadata.json  content/1.json
 [partial view, the whole answer is in the folder above:
   content/1.json: 7% of 182.7 KiB; search it with jq]
@@ -587,7 +598,7 @@ sx sh -c 'f=$(ls -t /stash/ops/mcp/ticketing/_tools_results/export_incidents/*/c
 ```
 
 ```text
--r--r--r--. 1 stash stash 187114 Dec  8 18:34 /stash/ops/mcp/ticketing/_tools_results/export_incidents/20261208T183407018Z-39dd2d05/content/1.json
+-r--r--r--. 1 stash stash 187114 Dec  8 21:10 /stash/ops/mcp/ticketing/_tools_results/export_incidents/20261208T211054450Z-39dd2d05/content/1.json
 ledger 7
 inventory 5
 pricing 5
@@ -598,6 +609,7 @@ numbers cover the two calls so far (the agent's and yours). Stash writes its met
 once a minute, so they appear after a short wait:
 
 ```bash
+sx sh -c 'until [ -s /stash/data/mounts/ops/metrics/metrics.jsonl ]; do sleep 5; done'
 sx python3 -c '
 import json
 tot={}
@@ -630,13 +642,13 @@ sx cat /stash/ops/local/memories/oncall-1/ledger-p1-incidents.md
 ```text
 /stash/ops/local/memories/oncall-1/ledger-p1-incidents.md
 
-Ledger service P1 incidents analysis
+# Ledger service had most P1 incidents (7 total), latest was INC-0208 with upstream dependency timeout
 
 ## Key facts
-- ledger service had the most P1 incidents with 7 total
-- Latest P1 incident: INC-0208 (opened 2026-11-19T19:27:00Z, state: mitigated)
+- Service: ledger had 7 P1 incidents, the highest count across all services
+- Latest P1: INC-0208 opened 2026-11-19T19:27:00Z in us-east-1, state: mitigated
 - Root cause: upstream dependency timed out
-- Incident affected two cells in us-east-1 region with latency above threshold
+- Timeline: rollback considered at 19:27 and 19:34, metrics normalized at 19:41 and 19:55, mitigation applied at 19:48
 
 ## Workflows
 - Runbook for "upstream dependency timed out":
@@ -656,23 +668,14 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```
 
 ```text
-Based on the saved notes from an earlier session, here's what was concluded about the service with the most P1 incidents:
+I can see from the earlier session notes that:
 
-**The ledger service had the most P1 incidents with 7 total.**
+**The Ledger service had the most P1 incidents with 7 total.** The latest was INC-0208, which involved an upstream dependency timeout.
 
-Key findings:
-- The latest P1 incident was **INC-0208** (opened 2026-11-19, state: mitigated)
-- Root cause: **upstream dependency timed out**
-- The incident affected two cells in the us-east-1 region with latency above threshold
-- A runbook workflow was documented for handling "upstream dependency timed out" issues
+This conclusion is documented in the note titled "ledger-p1-incidents" from a previous session.
 
-turns: 6  input tokens: 26458  seconds: 9.4
+turns: 1  input tokens: 4012  seconds: 1.9
 tool calls:
-  read  {"path": "/stash/ops/agentcore-memory/memory/ledger-p1-incidents.md"}
-  shell  {"command": "ls -la /stash/ops/agentcore-memory/memory/"}
-  shell  {"command": "find /stash/ops/agentcore-memory/memory/ -type f -name \"*.md\""}
-  shell  {"command": "find /stash/ops/local/memories/ -type f -name \"*.md\" 2>/dev/null"}
-  read  {"path": "/stash/ops/local/memories/oncall-1/ledger-p1-incidents.md"}
 ```
 
 A compaction drops the conversation but not the files. This command asks one question, then
@@ -694,20 +697,22 @@ Incident INC-0042 is in region **us-west-2**.
   tool calls: ticketing__get_incident
 
 Q: What did we learn earlier about the ledger service?
-Based on earlier sessions, here's what we learned about the ledger service:
+Based on earlier analysis, here's what we learned about the ledger service:
 
 **Key Facts:**
-- The ledger service had the **most P1 incidents with 7 total**
-- The latest P1 incident was **INC-0208** (opened 2026-11-19, currently mitigated)
-- Root cause: **upstream dependency timed out**
-- The incident affected two cells in the us-east-1 region with latency above threshold
+- **Ledger had the most P1 incidents** - 7 total, more than any other service
+- **Latest incident:** INC-0208 on November 19, 2026 at 19:27 UTC in us-east-1 (now mitigated)
+- **Root cause:** Upstream dependency timed out
+- **Timeline:** The team considered rollback twice, saw metrics normalize twice, and applied mitigation at 19:48
 
 **Runbook for "upstream dependency timed out":**
 1. Check the dependency's own status page and dashboards
 2. Open the circuit breaker so callers fail fast, then raise the timeout only if the dependency is healthy
 3. Page the dependency's on-call team with the failing request ids
 
-  tool calls: read, shell, read
+This suggests the ledger service has had recurring issues, particularly with upstream dependencies.
+
+  tool calls: read, shell, shell, read
 ```
 
 After the history was cleared the agent read the note and the memory files with `read` and
@@ -763,7 +768,7 @@ The variable names this process was started with:
 - PATH
 
 ````yaml
-stash-fetched-at: "2026-12-08T18:33:52Z"
+stash-fetched-at: "2026-12-08T21:10:39Z"
 ````
 ```
 
@@ -837,9 +842,9 @@ sx ls /stash/cache/mcp/ticketing/_tools_results/export_archive
 
 ```text
   directory consumption: 0% (0 B of 9.5 MiB)
-2026-12-08T18:36:55.642199Z stash_core::index::expiry: expired 2 files
-2026-12-08T18:36:55.718404Z stash_core::index::expiry: expired 2 files
-2026-12-08T18:36:55.819571Z stash_core::index::expiry: expired 2 files
+2026-12-08T21:13:39.030067Z stash_core::index::expiry: expired 2 files
+2026-12-08T21:13:39.105078Z stash_core::index::expiry: expired 2 files
+2026-12-08T21:13:39.201062Z stash_core::index::expiry: expired 2 files
 ```
 
 ```text
@@ -867,8 +872,8 @@ done
 
 ```text
 {"system_prompt_bytes":147,"tool_count":5,"tool_schema_bytes":2731,"tools":["export_archive","export_incidents","get_incident","read","shell"]}
-{"system_prompt_bytes":8391,"tool_count":8,"tool_schema_bytes":5015,"tools":["read","save_note","search","shell","status","ticketing__export_archive","ticketing__export_incidents","ticketing__get_incident"]}
-{"system_prompt_bytes":8497,"tool_count":2,"tool_schema_bytes":1241,"tools":["read","shell"]}
+{"system_prompt_bytes":8457,"tool_count":8,"tool_schema_bytes":5015,"tools":["read","save_note","search","shell","status","ticketing__export_archive","ticketing__export_incidents","ticketing__get_incident"]}
+{"system_prompt_bytes":8563,"tool_count":2,"tool_schema_bytes":1241,"tools":["read","shell"]}
 ```
 
 | | Tools | Tool schemas | System prompt |
@@ -899,12 +904,12 @@ The top 3 services by open incident count are:
 2. notifications: 12
 3. search: 11
 
-turns: 5  input tokens: 36693  seconds: 10.2
+turns: 5  input tokens: 36738  seconds: 10.0
 tool calls:
-  read  {"path": "/stash/ops/mcp/ticketing/_tools/export_incidents.json"}
+  shell  {"command": "cat /stash/ops/mcp/ticketing/_tools/export_incidents.json"}
   shell  {"command": "stash tool call ops ticketing/export_incidents --input '{}'"}
   shell  {"command": "jq '[.[] | select(.state == \"open\")] | length' /stash/ops/mcp/ticketing/_tools_results/export_i
-  shell  {"command": "jq -r '[.[] | select(.state == \"open\")] | group_by(.service) | map({service: .[0].service, coun
+  shell  {"command": "jq '[.[] | select(.state == \"open\")] | group_by(.service) | map({service: .[0].service, count:
 ```
 
 Every tool call went through `shell`: it read the tool's schema file, ran
@@ -925,7 +930,7 @@ Mount
   name: ops
   state: ready
   health: ok
-  uptime: 3m53s
+  uptime: 3m48s
   version: 0.1.0
   mount_point: /stash/ops
   directory consumption: 0.1% (553.5 KiB of 1 GiB)
@@ -948,10 +953,10 @@ mounts: 2
 ```
 
 ```text
-2026-12-08T18:36:55.642199Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
-2026-12-08T18:36:55.718404Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
-2026-12-08T18:36:55.819571Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
-2026-12-08T18:37:38.564872Z INFO mount{stash.mount="ops"}:operation{stash.operation="tool_call"}: stash_daemon::tools: mcp/ticketing: tool export_incidents: 187114 bytes in 3 ms, is_error false
+2026-12-08T21:13:39.030067Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
+2026-12-08T21:13:39.105078Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
+2026-12-08T21:13:39.201062Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
+2026-12-08T21:14:21.299667Z INFO mount{stash.mount="ops"}:operation{stash.operation="tool_call"}: stash_daemon::tools: mcp/ticketing: tool export_incidents: 187114 bytes in 4 ms, is_error false
 ```
 
 Abridged to the last lines of the log. Stash sends an anonymous usage ping, which its
@@ -1024,8 +1029,8 @@ sx id
       9 stash    /usr/local/bin/stash daemon run
      58 stash    python /opt/sample/src/ticketing_server.py
      59 stash    python /opt/sample/src/runbooks_plugin.py
-    335 stash    python /opt/sample/src/ticketing_server.py
-    786 stash    ps -eo pid,user,args
+    333 stash    python /opt/sample/src/ticketing_server.py
+    779 stash    ps -eo pid,user,args
 ```
 
 ```text
@@ -1075,7 +1080,7 @@ aws bedrock-agentcore list-memory-records --memory-id $MEMORY_ID --namespace-pat
 ```text
       3 /actor/ops-agent/facts/
       3 /actor/ops-agent/summaries/oncall-1/
-      3 /actor/ops-agent/summaries/oncall-2/
+      2 /actor/ops-agent/summaries/oncall-2/
       3 /actor/ops-agent/summaries/oncall-3/
       2 /actor/ops-agent/summaries/oncall-4/
 ```
@@ -1092,8 +1097,8 @@ kubectl -n $NAMESPACE get pod strands-stash --watch
 ```
 
 ```text
-strands-stash   2/2   Running   0     6m
-strands-stash   2/2   Running   1 (2s ago)   6m55s
+strands-stash   2/2   Running   0     5m53s
+strands-stash   2/2   Running   0     6m48s
 ```
 
 Abridged to two lines: the container restarted (`RESTARTS 1`), and the mounts and the note
@@ -1107,8 +1112,8 @@ kubectl -n $NAMESPACE get pod strands-stash -o jsonpath='{.status.containerStatu
 
 ```text
 NAME   MOUNT POINT   STATE  UPTIME
-cache  /stash/cache  ready  4m32s
-ops    /stash/ops    ready  4m31s
+cache  /stash/cache  ready  4m31s
+ops    /stash/ops    ready  4m30s
 ```
 
 ```text
@@ -1145,15 +1150,15 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```text
 ## Context mounted at `/stash/ops`
 
-Recent topics, from the searches that found the files used last: health, conditions, diagnoses, allergies, medications, strong, preferences, dislikes, bad, past, experiences, job, role, employer, professional.
+Recent topics, from the searches that found the files used last: health, conditions, diagnoses, allergies, medications, long, term, goals, plans, commitments, job, role, employer, professional, situation.
 
 What each source holds now:
 
 - `/stash/ops/plugin/runbooks/` — 11 file(s)
     (top) (11)
-- `/stash/ops/agentcore-memory/memory/` — 15 file(s)
-    actor/ops-agent/ (15)
-      summaries/ (12): strong, preferences, dislikes, bad, past
+- `/stash/ops/agentcore-memory/memory/` — 13 file(s)
+    actor/ops-agent/ (13)
+      summaries/ (10): goals, plans, commitments, strong, preferences
       facts/ (3)
 ```
 
@@ -1170,41 +1175,42 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```
 
 ```text
-Based on the context from earlier sessions, here's what I know about the service with the most P1 incidents:
+Based on the existing context, here's what I know about the **ledger service**, which has the most P1 incidents:
 
-## **Ledger Service** - 7 P1 incidents (the most)
+## Key Facts
 
-### Latest P1 Incident: **INC-0208**
-- **Opened:** 2026-11-19 at 19:27:00 UTC
+- **Ledger has 7 P1 incidents** - the highest count among all services
+- Other services for comparison: pricing (5), inventory (5), payments (4), notifications (3), checkout (3), catalog (3), shipping (2), search (2), reporting (2), recommendations (2), identity (2)
+
+## Latest P1 Incident: INC-0208
+
+- **Opened:** 2026-11-19 at 19:27 UTC
+- **Region:** us-east-1
 - **State:** Mitigated
 - **Owner:** team-d
-- **Region:** us-east-1
 - **Title:** "ledger latency above threshold in two cells"
-- **Root Cause:** Upstream dependency timed out
-- **Impact:** Latency above threshold in two cells in us-east-1
+- **Root cause:** "upstream dependency timed out"
 
-### P1 Incident Comparison (from earlier analysis):
-- **Ledger: 7** (most)
-- Pricing: 5
-- Inventory: 5
-- Payments: 4
-- Notifications: 3
-- Checkout: 3
-- Catalog: 3
-- Shipping: 2
-- Search: 2
-- Reporting: 2
-- Recommendations: 2
-- Identity: 2
+## Timeline of INC-0208
 
-The runbook for the "upstream dependency timed out" root cause was also reviewed in an earlier session and contains three steps for remediation.
+- 19:27 - Rollback considered
+- 19:34 - Rollback considered (again)
+- 19:41 - Metrics back to normal
+- 19:48 - Mitigation applied
+- 19:55 - Metrics back to normal
+- 20:02 - Dashboards checked
 
-turns: 4  input tokens: 29251  seconds: 10.0
+This information was gathered from an analysis of 400 incident records spanning September 1 to December 7, 2026, covering 12 services with 40 total P1 incidents.
+
+turns: 5  input tokens: 33259  seconds: 12.0
 tool calls:
   shell  {"command": "grep -ri \"P1\" /stash/ops/agentcore-memory/memory/ 2>/dev/null | head -20"}
-  shell  {"command": "grep -ri \"incident\" /stash/ops/agentcore-memory/memory/ 2>/dev/null | head -20"}
-  shell  {"command": "find /stash/ops/local/memories -name \"*.md\" -type f 2>/dev/null"}
-  shell  {"command": "ls -la /stash/ops/local/ 2>/dev/null"}
+  shell  {"command": "ls -la /stash/ops/agentcore-memory/memory/actor/ops-agent/facts/"}
+  shell  {"command": "cat /stash/ops/local/memories/oncall-1/ledger-p1-incidents.md"}
+  shell  {"command": "ls -la /stash/ops/local/memories/ 2>/dev/null || echo \"No local memories directory\""}
+  read  {"path": "/stash/ops/agentcore-memory/memory/actor/ops-agent/facts/2026-12-08__the-user-s-ledger-service-had-t
+  read  {"path": "/stash/ops/agentcore-memory/memory/actor/ops-agent/facts/2026-12-08__the-latest-p1-incident-for-the-
+  read  {"path": "/stash/ops/agentcore-memory/memory/actor/ops-agent/summaries/oncall-1/2026-12-08__002c9359d06ea942e9
 ```
 
 The new pod did not call the ticketing server, and the first pod's note is not on this
@@ -1234,18 +1240,18 @@ sx python /opt/sample/src/summarize.py /stash/results
 task: big
   question 1
   arm        runs  correct  input tok output tok  turns  seconds source calls
-  baseline     10   10/10      167441       2958    3.8     26.1          1.0
-  stash-mcp     5    5/5        21677        236    3.0      6.0          1.0
-  stash-cli     5    5/5        29851        442    5.0      9.8          1.0
+  baseline     10   10/10      156445       3788    3.6     31.4          1.0
+  stash-mcp     5    5/5        21679        238    3.0      6.1          1.0
+  stash-cli     5    5/5        29794        443    5.0      9.7          1.0
   question 2
   arm        runs  correct  input tok output tok  turns  seconds source calls
-  baseline     10    8/10      153543        831    2.5      9.5          0.5
-  stash-mcp     5    5/5        18718        174    2.0      3.6          0.0
-  stash-cli     5    5/5        21217        188    2.0      3.4          0.0
+  baseline     10    8/10      149215        979    2.4     10.2          0.4
+  stash-mcp     5    5/5        18722        177    2.0      3.4          0.0
+  stash-cli     5    5/5        21113        191    2.0      3.6          0.0
 task: small
   question 1
   arm        runs  correct  input tok output tok  turns  seconds source calls
-  baseline      5    5/5         2576        101    2.0      2.5          1.0
+  baseline      5    5/5         2576        101    2.0      2.6          1.0
   stash-mcp     5    5/5         7843        160    2.0      3.1          1.0
   stash-cli     5    5/5        13221        367    4.0      6.4          1.0
 ```
