@@ -24,7 +24,7 @@ _WORD = rf"(?:(?!\d+(?:\W|$))\w+{_GAP})"  # a word that is not a number
 # A claim that a service had a number of P1 incidents, in the two shapes the answers use:
 # "<service> ... <n>" with at most six words between (a list line "ledger: 7", or "ledger had
 # the most with 7"), and "<n> P1 incidents for <service>" (or "<n> was the count for").
-_REVERSE = r"(?:p1\s+)?(?:incidents?\s+)?(?:(?:was|is)\s+the\s+count\s+)?(?:for|in|on)\s+"
+_REVERSE = rf"(?:p1{_GAP})?(?:incidents?{_GAP})?(?:(?:was|is){_GAP}the{_GAP}count{_GAP})?(?:for|in|on){_GAP}"
 
 
 def count_claims(lowered: str) -> set:
@@ -32,7 +32,7 @@ def count_claims(lowered: str) -> set:
     for name in SERVICES:
         for n in re.findall(rf"\b{name}\b{_GAP}{_WORD}{{0,6}}?\b(\d+)\b", lowered):
             found.add((name, n))
-        for n in re.findall(rf"\b(\d+)\s+{_REVERSE}{name}\b", lowered):
+        for n in re.findall(rf"\b(\d+){_GAP}{_REVERSE}{name}\b", lowered):
             found.add((name, n))
     return found
 
