@@ -2,12 +2,6 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "InvokeGateway",
-      "Effect": "Allow",
-      "Action": "bedrock-agentcore:InvokeGateway",
-      "Resource": "arn:aws:bedrock-agentcore:<AWS_REGION>:<ACCOUNT_ID>:gateway/*"
-    },
-    {
       "Sid": "InvokeWebSearch",
       "Effect": "Allow",
       "Action": "bedrock-agentcore:InvokeWebSearch",

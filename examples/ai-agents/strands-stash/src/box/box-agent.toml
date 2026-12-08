@@ -1,12 +1,12 @@
-# The page copies this file to /stash/box/ and fills in <BEDROCK_MODEL_ID> from the pod.
+# The page copies this file to /stash/box/ and fills in <AWS_REGION> and <BEDROCK_MODEL_ID> from the pod.
 name = "stash-strands-agent"
 box_dir = "/stash/box/agent-state"
-policy = "/opt/sample/src/box/policy.dw"
+policy = "/stash/box/policy.dw"
 
 [agent]
 command = ["/usr/local/bin/python3.12", "-P", "-B", "/opt/sample/src/box/agent_box.py"]
 workspace = "/stash/box/work"
-env = { HOME = "/stash/box/work", PATH = "/usr/local/bin:/usr/bin", TMPDIR = "/stash/box/work", PYTHONPATH = "/usr/local/lib/python3.12/site-packages", AWS_REGION = "us-west-2", AWS_EC2_METADATA_DISABLED = "true", BEDROCK_MODEL_ID = "<BEDROCK_MODEL_ID>" }
+env = { HOME = "/stash/box/work", PATH = "/usr/local/bin:/usr/bin", TMPDIR = "/stash/box/work", PYTHONPATH = "/usr/local/lib/python3.12/site-packages", AWS_REGION = "<AWS_REGION>", AWS_EC2_METADATA_DISABLED = "true", BEDROCK_MODEL_ID = "<BEDROCK_MODEL_ID>" }
 
 [agent.filesystem]
 read = ["/usr/lib", "/usr/lib64", "/usr/local/lib", "/stash/ops", "/stash/box/work"]
@@ -16,7 +16,7 @@ exec = ["/usr/local/bin/python3.12", "/usr/local/lib/python3.12/lib-dynload", "/
 
 # The box signs each Bedrock request with the pod's role. The agent never holds the credentials.
 [egress.bedrock]
-destinations = ["bedrock-runtime.us-west-2.amazonaws.com"]
+destinations = ["bedrock-runtime.<AWS_REGION>.amazonaws.com"]
 secret.ref = "aws://"
 
 [tool.stash]

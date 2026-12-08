@@ -1,6 +1,6 @@
 name = "stash-agent"
 box_dir = "/stash/box/state"
-policy = "/opt/sample/src/box/policy.dw"
+policy = "/stash/box/policy.dw"
 
 [agent]
 command = ["/usr/bin/bash", "/opt/sample/src/box/probe.sh"]

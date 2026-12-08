@@ -1,3 +1,4 @@
+// The page copies this file to /stash/box/policy.dw and fills in <AWS_REGION> from the pod.
 // Deny by default: a request with no matching permit is refused.
 // The agent's own file access is set in box.toml. This policy decides what goes through the
 // box's shell and its gateway.
@@ -19,8 +20,8 @@ when {
 // The only host the agent can reach: Amazon Bedrock Runtime in us-west-2, over HTTPS.
 @id("bedrock_connect")
 permit(principal == Box::Agent::"self", action == Box::Action::"net:connect", resource)
-when { context.input.host == "bedrock-runtime.us-west-2.amazonaws.com" && context.input.port == 443 };
+when { context.input.host == "bedrock-runtime.<AWS_REGION>.amazonaws.com" && context.input.port == 443 };
 
 @id("bedrock_invoke")
 permit(principal == Box::Agent::"self", action == Box::Action::"http:request", resource)
-when { context.input.host == "bedrock-runtime.us-west-2.amazonaws.com" && context.input.method == "POST" };
+when { context.input.host == "bedrock-runtime.<AWS_REGION>.amazonaws.com" && context.input.method == "POST" };

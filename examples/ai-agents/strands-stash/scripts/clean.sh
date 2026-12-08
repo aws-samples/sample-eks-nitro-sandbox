@@ -51,27 +51,46 @@ else
 fi
 
 say "AgentCore Gateway"
+# The Gateway's role is deleted only when every Gateway of ours is confirmed gone.
+GW_CLEAR=1
 GW_IDS="$(aws bedrock-agentcore-control list-gateways --query "items[?name=='$GATEWAY_NAME'].gatewayId" --output text)" ||
-  { skip "could not list the Gateways"; GW_IDS=""; }
+  { skip "could not list the Gateways"; GW_IDS=""; GW_CLEAR=0; }
 for id in $GW_IDS; do
-  arn="$(aws bedrock-agentcore-control get-gateway --gateway-identifier "$id" --query gatewayArn --output text)" || { skip "gateway $id"; continue; }
+  arn="$(aws bedrock-agentcore-control get-gateway --gateway-identifier "$id" --query gatewayArn --output text)" ||
+    { skip "gateway $id"; GW_CLEAR=0; continue; }
   if [[ "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$arn" --query 'tags.ManagedBy' --output text)" != "$SAMPLE" ]]; then
-    skip "Gateway $id is not marked ManagedBy=$SAMPLE"
+    skip "Gateway $id is not marked ManagedBy=$SAMPLE"; GW_CLEAR=0
     continue
   fi
-  for target in $(aws bedrock-agentcore-control list-gateway-targets --gateway-identifier "$id" --query 'items[].targetId' --output text); do
-    aws bedrock-agentcore-control delete-gateway-target --gateway-identifier "$id" --target-id "$target" >/dev/null || skip "target $target"
+  # Only the sample's own target is deleted. Any other target keeps the Gateway.
+  targets="$(aws bedrock-agentcore-control list-gateway-targets --gateway-identifier "$id" --query "items[?name=='web-search'].targetId" --output text)" ||
+    { skip "could not list the targets of Gateway $id"; GW_CLEAR=0; continue; }
+  for target in $targets; do
+    aws bedrock-agentcore-control delete-gateway-target --gateway-identifier "$id" --target-id "$target" >/dev/null ||
+      { skip "target $target"; GW_CLEAR=0; }
   done
   # A Gateway cannot be deleted while a target is still being deleted.
+  left="x"
   for _ in $(seq 1 30); do
-    [[ -z "$(aws bedrock-agentcore-control list-gateway-targets --gateway-identifier "$id" --query 'items[].targetId' --output text)" ]] && break
+    left="$(aws bedrock-agentcore-control list-gateway-targets --gateway-identifier "$id" --query 'items[].targetId' --output text)" ||
+      { left="x"; break; }
+    [[ -z "$left" ]] && break
     sleep 5
   done
-  aws bedrock-agentcore-control delete-gateway --gateway-identifier "$id" >/dev/null || skip "gateway $id"
+  if [[ -n "$left" ]]; then skip "Gateway $id still has targets, or they could not be listed"; GW_CLEAR=0; continue; fi
+  aws bedrock-agentcore-control delete-gateway --gateway-identifier "$id" >/dev/null || { skip "gateway $id"; GW_CLEAR=0; continue; }
+  for _ in $(seq 1 30); do
+    aws_exists ResourceNotFoundException bedrock-agentcore-control get-gateway --gateway-identifier "$id" >/dev/null || break
+    sleep 5
+  done
+  ! aws_exists ResourceNotFoundException bedrock-agentcore-control get-gateway --gateway-identifier "$id" >/dev/null ||
+    { skip "Gateway $id is still being deleted"; GW_CLEAR=0; }
 done
 
 say "role $GATEWAY_ROLE_NAME"
-if aws_exists NoSuchEntity iam get-role --role-name "$GATEWAY_ROLE_NAME" --output json >"$TMP_DIR/gwrole.json"; then
+if [[ $GW_CLEAR == 0 ]]; then
+  skip "the Gateway role stays while a Gateway of the sample may still use it"
+elif aws_exists NoSuchEntity iam get-role --role-name "$GATEWAY_ROLE_NAME" --output json >"$TMP_DIR/gwrole.json"; then
   if [[ "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/gwrole.json")" == "$SAMPLE" ]]; then
     aws iam delete-role-policy --role-name "$GATEWAY_ROLE_NAME" --policy-name strands-stash-gateway || skip "gateway role policy"
     aws iam delete-role --role-name "$GATEWAY_ROLE_NAME" || skip "role $GATEWAY_ROLE_NAME"
