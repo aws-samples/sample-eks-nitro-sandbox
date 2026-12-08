@@ -86,3 +86,11 @@ memory_ids() {
   for id in $listed; do [[ "$id" == "$MEMORY_NAME"-* ]] && echo "$id"; done
   return 0
 }
+
+# need_tags <what> <ManagedBy value> <auto-delete value>: every AWS resource the sample made
+# carries ManagedBy=strands-stash and auto-delete=no, or the script stops.
+need_tags() {
+  [[ "$2" == "$SAMPLE" && "$3" == "no" ]] ||
+    die "$1 is missing the tags ManagedBy=$SAMPLE and auto-delete=no (found '$2' and '$3')"
+  echo "  $1: ManagedBy=$2, auto-delete=$3"
+}

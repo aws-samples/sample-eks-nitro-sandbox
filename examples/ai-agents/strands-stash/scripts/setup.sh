@@ -112,7 +112,20 @@ for name in ops bench cache; do render "$SAMPLE_DIR/deploy/$name.toml" >"$TMP_DI
 kc -n "$NAMESPACE" create configmap stash-configs --from-file="$TMP_DIR/configs" \
   --dry-run=client -o yaml | kc -n "$NAMESPACE" apply -f - >/dev/null
 
-say "7/7 the pod"
+say "7/7 the pod, and a check of the tags"
+repo_arn="$(aws ecr describe-repositories --repository-names "$REPOSITORY" --query 'repositories[0].repositoryArn' --output text)"
+need_tags "ECR repository" "$(aws ecr list-tags-for-resource --resource-arn "$repo_arn" --query "tags[?Key=='ManagedBy'].Value | [0]" --output text)" \
+  "$(aws ecr list-tags-for-resource --resource-arn "$repo_arn" --query "tags[?Key=='auto-delete'].Value | [0]" --output text)"
+need_tags "IAM role" "$(aws iam list-role-tags --role-name "$ROLE_NAME" --query "Tags[?Key=='ManagedBy'].Value | [0]" --output text)" \
+  "$(aws iam list-role-tags --role-name "$ROLE_NAME" --query "Tags[?Key=='auto-delete'].Value | [0]" --output text)"
+need_tags "AgentCore memory" "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$MEMORY_ARN" --query 'tags.ManagedBy' --output text)" \
+  "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$MEMORY_ARN" --query 'tags."auto-delete"' --output text)"
+for id in $(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
+    --service-account strands-stash --query 'associations[].associationId' --output text); do
+  need_tags "Pod Identity association $id" \
+    "$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$id" --query 'association.tags.ManagedBy' --output text)" \
+    "$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$id" --query 'association.tags."auto-delete"' --output text)"
+done
 if ! kc -n "$NAMESPACE" get pod strands-stash >/dev/null 2>&1; then
   render "$SAMPLE_DIR/deploy/pod.yaml" | kc create -f -
 fi

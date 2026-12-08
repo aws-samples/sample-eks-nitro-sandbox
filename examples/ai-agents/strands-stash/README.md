@@ -84,8 +84,8 @@ then run the setup script. It checks the account and that your kube context is t
 you named, creates the namespace (labeled `app.kubernetes.io/managed-by=strands-stash`), pushes the
 image to a new ECR repository, creates the memory with a summary and a facts strategy, creates the
 role and its Pod Identity association, and starts the pod. Every AWS resource it creates
-carries the tags `ManagedBy=strands-stash` and `auto-delete=no`, and it reuses or deletes
-only a resource that carries `ManagedBy`.
+carries the tags `ManagedBy=strands-stash` and `auto-delete=no`, which the script checks at
+the end, and it reuses or deletes only a resource that carries `ManagedBy`.
 
 ```bash
 export CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2 NAMESPACE=strands-stash
@@ -102,17 +102,21 @@ namespace/strands-stash created
 
 == 3/7 image
 
-  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:c8a2a1c02ab7b961
+  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:c74878aef51edf0d
 
 == 4/7 AgentCore Memory
   memory strands_stash_memory-<ID> is ACTIVE
 
 == 5/7 the role, and Pod Identity
-a-lujnlutsqjdlpv0lx
+a-bcwneqdbukzh9tgdm
 
 == 6/7 the Stash configs
 
-== 7/7 the pod
+== 7/7 the pod, and a check of the tags
+  ECR repository: ManagedBy=strands-stash, auto-delete=no
+  IAM role: ManagedBy=strands-stash, auto-delete=no
+  AgentCore memory: ManagedBy=strands-stash, auto-delete=no
+  Pod Identity association a-bcwneqdbukzh9tgdm: ManagedBy=strands-stash, auto-delete=no
 pod/strands-stash created
 pod/strands-stash condition met
 done: kubectl --context sandbox-demo -n strands-stash exec strands-stash -- stash status
