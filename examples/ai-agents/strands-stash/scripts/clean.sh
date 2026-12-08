@@ -62,6 +62,8 @@ for id in $ids; do
       aws_exists ResourceNotFoundException bedrock-agentcore-control get-memory --memory-id "$id" >/dev/null || break
       sleep 10
     done
+    ! aws_exists ResourceNotFoundException bedrock-agentcore-control get-memory --memory-id "$id" >/dev/null ||
+      skip "memory $id is still being deleted after ten minutes"
   else
     skip "memory $id is not marked ManagedBy=$SAMPLE"
   fi

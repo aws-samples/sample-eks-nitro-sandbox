@@ -94,3 +94,13 @@ need_tags() {
     die "$1 is missing the tags ManagedBy=$SAMPLE and auto-delete=no (found '$2' and '$3')"
   echo "  $1: ManagedBy=$2, auto-delete=$3"
 }
+
+# kc_present <kubectl get args>: 0 when the object exists, 1 when it is confirmed absent (NotFound).
+# Any other failure stops the script.
+kc_present() {
+  local err rc=0; err="$(mktemp "$TMP_DIR/err.XXXXXX")"
+  kc get "$@" >/dev/null 2>"$err" || rc=$?
+  if [[ $rc == 0 ]]; then rm -f "$err"; return 0; fi
+  if grep -q "NotFound" "$err"; then rm -f "$err"; return 1; fi
+  cat "$err" >&2; die "could not determine whether kubectl get $* finds it"
+}

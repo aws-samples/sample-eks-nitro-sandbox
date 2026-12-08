@@ -1,7 +1,7 @@
 """The questions the agent is asked, and how each answer is graded."""
 import re
 
-from incidents import STATES, answer, incidents
+from incidents import SERVICES, STATES, answer, incidents
 
 _A = answer()
 
@@ -26,9 +26,13 @@ def grade(task: str, index: int, text: str) -> bool:
     lowered = text.lower()
     if task == "big" and index == 0:
         service, count = _A["service"], str(_A["p1_count"])
-        filler = r"(?:(?!\d+(?:\W|$))\w+\W+){0,6}?"
-        near = rf"{service}\W+{filler}\b{count}\b|\b{count}\b\W+(?:(?!\d+(?:\W|$))\w+\W+){{0,3}}{service}"
-        return re.search(near, lowered) is not None
+        gap = r"[^\w\n]+"  # punctuation and spaces, never a line break
+        word = rf"(?:(?!\d+(?:\W|$))\w+{gap})"  # a word that is not a number
+        def pair(name):
+            return rf"\b{name}{gap}{word}{{0,6}}?\b{count}\b|\b{count}\b{gap}{word}{{0,3}}{name}\b"
+        claimed = re.findall(rf"\b{service}{gap}{word}{{0,6}}?\b(\d+)\b", lowered)
+        rivals = [s for s in SERVICES if s != service and re.search(pair(s), lowered)]
+        return re.search(pair(service), lowered) is not None and set(claimed) <= {count} and not rivals
     if task == "big" and index == 1:
         others = [r["id"] for r in incidents() if r["service"] == _A["service"]
                   and r["severity"] == "P1" and r["id"] != _A["incident"]]

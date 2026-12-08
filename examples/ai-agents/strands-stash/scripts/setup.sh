@@ -120,13 +120,14 @@ need_tags "IAM role" "$(aws iam list-role-tags --role-name "$ROLE_NAME" --query 
   "$(aws iam list-role-tags --role-name "$ROLE_NAME" --query "Tags[?Key=='auto-delete'].Value | [0]" --output text)"
 need_tags "AgentCore memory" "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$MEMORY_ARN" --query 'tags.ManagedBy' --output text)" \
   "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$MEMORY_ARN" --query 'tags."auto-delete"' --output text)"
-for id in $(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
-    --service-account strands-stash --query 'associations[].associationId' --output text); do
+ids="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
+  --service-account strands-stash --query 'associations[].associationId' --output text)"
+for id in $ids; do
   need_tags "Pod Identity association $id" \
     "$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$id" --query 'association.tags.ManagedBy' --output text)" \
     "$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$id" --query 'association.tags."auto-delete"' --output text)"
 done
-if ! kc -n "$NAMESPACE" get pod strands-stash >/dev/null 2>&1; then
+if ! kc_present pod strands-stash -n "$NAMESPACE"; then
   render "$SAMPLE_DIR/deploy/pod.yaml" | kc create -f -
 fi
 kc -n "$NAMESPACE" wait pod/strands-stash --for=condition=Ready --timeout=600s

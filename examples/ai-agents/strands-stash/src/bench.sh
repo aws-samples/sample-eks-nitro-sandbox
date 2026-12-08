@@ -2,6 +2,7 @@
 # Run one arm of the comparison N times, each in a new session with a new mount.
 #   bench.sh <baseline|stash-mcp|stash-cli> <big|small> <runs> [first-run-number]
 set -euo pipefail
+[[ $# -ge 3 ]] || { echo "usage: bench.sh <baseline|stash-mcp|stash-cli> <big|small> <runs> [first-run-number]" >&2; exit 2; }
 arm=$1 task=$2 runs=$3 first=${4:-1}
 case $arm in baseline | stash-mcp | stash-cli) ;; *) echo "unknown arm: $arm" >&2; exit 2 ;; esac
 case $task in big | small) ;; *) echo "unknown task: $task" >&2; exit 2 ;; esac

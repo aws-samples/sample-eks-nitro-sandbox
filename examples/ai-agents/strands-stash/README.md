@@ -102,13 +102,13 @@ namespace/strands-stash created
 
 == 3/7 image
 
-  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:c74878aef51edf0d
+  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:2fb429c9934252a7
 
 == 4/7 AgentCore Memory
   memory strands_stash_memory-<ID> is ACTIVE
 
 == 5/7 the role, and Pod Identity
-a-bcwneqdbukzh9tgdm
+a-hrmwai9kq7acwpav0
 
 == 6/7 the Stash configs
 
@@ -116,7 +116,7 @@ a-bcwneqdbukzh9tgdm
   ECR repository: ManagedBy=strands-stash, auto-delete=no
   IAM role: ManagedBy=strands-stash, auto-delete=no
   AgentCore memory: ManagedBy=strands-stash, auto-delete=no
-  Pod Identity association a-bcwneqdbukzh9tgdm: ManagedBy=strands-stash, auto-delete=no
+  Pod Identity association a-hrmwai9kq7acwpav0: ManagedBy=strands-stash, auto-delete=no
 pod/strands-stash created
 pod/strands-stash condition met
 done: kubectl --context sandbox-demo -n strands-stash exec strands-stash -- stash status
