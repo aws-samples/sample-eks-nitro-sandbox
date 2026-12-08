@@ -152,7 +152,7 @@ fi
 
 say "8/9 the Stash configs, and the token for the remote source"
 mkdir -p "$TMP_DIR/configs"
-for name in ops bench cache web limits remote broken team; do render "$SAMPLE_DIR/deploy/$name.toml" >"$TMP_DIR/configs/$name.toml"; done
+for name in ops bench cache web limits remote broken team harness; do render "$SAMPLE_DIR/deploy/$name.toml" >"$TMP_DIR/configs/$name.toml"; done
 kc -n "$NAMESPACE" create configmap stash-configs --from-file="$TMP_DIR/configs" \
   --dry-run=client -o yaml | kc -n "$NAMESPACE" apply -f - >/dev/null
 # The bearer token of the remote MCP source: random, kept in a file, never on a command line.

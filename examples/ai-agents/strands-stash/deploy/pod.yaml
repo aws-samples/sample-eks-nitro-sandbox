@@ -58,11 +58,12 @@ spec:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
         capabilities: {drop: [ALL]}
+      # The server listens on 127.0.0.1 only, so the probes connect from inside the container.
       readinessProbe:
-        tcpSocket: {port: 8765}
+        exec: {command: [python, -c, "import socket; socket.create_connection(('127.0.0.1', 8765), 2)"]}
         periodSeconds: 30
       livenessProbe:
-        tcpSocket: {port: 8765}
+        exec: {command: [python, -c, "import socket; socket.create_connection(('127.0.0.1', 8765), 2)"]}
         initialDelaySeconds: 20
         periodSeconds: 20
       resources:
