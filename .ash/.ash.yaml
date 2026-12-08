@@ -2498,6 +2498,16 @@ global_settings:
       line_end: 279
       reason: 'Offline test inventory: bash comes from PATH by design, because the harness gives each suite its own PATH of linked tools (testlib/harness.sh) (inventory.py:279)'
       expiration: '2027-12-31'
+    # grype reads the coder template's lock file, takes the Terraform provider coder/coder 2.20.0
+    # for the Coder server of the same name (NVD CPE data) and reports 31 server advisories, 13
+    # of them High or Critical. Each lists server fixes, 2.38.7 at the latest on the 2.38 line;
+    # the blueprint's server is 2.38.10. The provider's latest stable release is 2.20.0 and its
+    # version numbers stay below every affected server range, so no provider release clears
+    # the match. Narrowest rule: every CVE of that package, in that one file.
+    - rule_id: 'CVE-*-registry.terraform.io/coder/coder'
+      path: 'examples/integrations/coder/templates/claude-code-nitro/.terraform.lock.hcl'
+      reason: 'Coder server advisories matched to the coder/coder Terraform provider 2.20.0 by name; the blueprint runs server 2.38.10, which is past every listed fix, and the provider has no newer stable release'
+      expiration: '2027-01-31'
 scanners:
   cdk-nag:
     enabled: false  # no CloudFormation or CDK here; it fails to parse the multi-document Kubernetes manifests
