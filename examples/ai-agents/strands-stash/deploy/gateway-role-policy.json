@@ -6,6 +6,12 @@
       "Effect": "Allow",
       "Action": "bedrock-agentcore:InvokeWebSearch",
       "Resource": "arn:aws:bedrock-agentcore:<AWS_REGION>:aws:tool/web-search.v1"
+    },
+    {
+      "Sid": "ReadTheOneKnowledgeBase",
+      "Effect": "Allow",
+      "Action": ["bedrock:GetKnowledgeBase", "bedrock:Retrieve"],
+      "Resource": "<KB_ARN>"
     }
   ]
 }

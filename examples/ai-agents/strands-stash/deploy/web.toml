@@ -9,3 +9,12 @@ description = "Web search through an AgentCore Gateway"
 gateway_url = "<GATEWAY_URL>"
 target = "web-search"
 auth = { sigv4 = {} }
+
+# A managed Amazon Bedrock knowledge base over the runbooks, through the same Gateway.
+# The target is named by its name in the Gateway, as for web search.
+[sources.kb]
+kind = "gateway.bedrock-knowledge-bases"
+description = "The runbooks, in a managed knowledge base"
+gateway_url = "<GATEWAY_URL>"
+target = "managed-kb"
+auth = { sigv4 = {} }

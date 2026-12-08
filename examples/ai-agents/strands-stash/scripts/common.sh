@@ -21,6 +21,9 @@ load_env() {
   MEMORY_NAME="${MEMORY_NAME:-strands_stash_memory}"
   GATEWAY_NAME="${GATEWAY_NAME:-strands-stash-gw}"
   GATEWAY_ROLE_NAME="${GATEWAY_ROLE_NAME:-strands-stash-gw}"
+  KB_NAME="${KB_NAME:-strands-stash-kb}"
+  KB_ROLE_NAME="${KB_ROLE_NAME:-strands-stash-kb}"
+  TEAM_MEMORY_NAME="${TEAM_MEMORY_NAME:-strands_stash_team}"
 }
 
 # Every kubectl call names its context, so a context another session switches to is never used.
@@ -41,7 +44,8 @@ preflight() {
   [[ "$context_server" == "$endpoint" ]] ||
     die "kube context $KUBE_CONTEXT is not cluster $CLUSTER_NAME; set KUBE_CONTEXT in .env"
   kc get runtimeclass isolated-sandbox >/dev/null || die "the isolated-sandbox RuntimeClass is missing"
-  export ACCOUNT_ID KUBE_CONTEXT
+  KB_BUCKET="${KB_BUCKET:-strands-stash-kb-$ACCOUNT_ID-$AWS_REGION}"
+  export ACCOUNT_ID KUBE_CONTEXT KB_BUCKET
   echo "account $ACCOUNT_ID, cluster $CLUSTER_NAME ($AWS_REGION), context $KUBE_CONTEXT, namespace $NAMESPACE"
 }
 
@@ -64,7 +68,8 @@ render() {
   sed -e "s|<NAMESPACE>|$NAMESPACE|g" -e "s|<AWS_REGION>|$AWS_REGION|g" \
       -e "s|<ACCOUNT_ID>|$ACCOUNT_ID|g" -e "s|<BEDROCK_MODEL_ID>|$BEDROCK_MODEL_ID|g" \
       -e "s|<FOUNDATION_MODEL_ID>|$FOUNDATION_MODEL_ID|g" -e "s|<MEMORY_ARN>|${MEMORY_ARN:-}|g" \
-      -e "s|<GATEWAY_ARN>|${GATEWAY_ARN:-}|g" -e "s|<GATEWAY_URL>|${GATEWAY_URL:-}|g" \
+      -e "s|<KB_BUCKET>|${KB_BUCKET:-}|g" -e "s|<KB_ARN>|${KB_ARN:-}|g" -e "s|<KB_ID>|${KB_ID:-}|g" \
+      -e "s|<TEAM_MEMORY_ARN>|${TEAM_MEMORY_ARN:-}|g" -e "s|<GATEWAY_ARN>|${GATEWAY_ARN:-}|g" -e "s|<GATEWAY_URL>|${GATEWAY_URL:-}|g" \
       -e "s|<IMAGE>|${IMAGE:-}|g" "$1"
 }
 
@@ -86,12 +91,37 @@ ns_label() {
 # memory_ids [all]: the ids of this sample's memories that are not being deleted, or with "all"
 # every one of them, those being deleted included. A failed list stops the script.
 memory_ids() {
-  local listed query="memories[?status!='DELETING'].id"
+  local listed query="memories[?status!='DELETING'].id" name="${2:-$MEMORY_NAME}"
   [[ "${1:-}" == all ]] && query="memories[].id"
   listed="$(aws bedrock-agentcore-control list-memories --query "$query" --output text)" ||
     die "could not list the AgentCore memories"
-  for id in $listed; do [[ "$id" == "$MEMORY_NAME"-* ]] && echo "$id"; done
+  for id in $listed; do [[ "$id" == "$name"-* ]] && echo "$id"; done
   return 0
+}
+
+# ensure_memory <name> <strategies json>: creates the sample's memory, or reuses the one that carries
+# the mark, and waits until it is ACTIVE. Sets MEM_ID and MEM_ARN.
+ensure_memory() {
+  local name="$1" strategies="$2" id status
+  MEM_ID=""
+  for id in $(memory_ids live "$name"); do MEM_ID="$id"; done
+  if [[ -n "$MEM_ID" ]]; then
+    MEM_ARN="$(aws bedrock-agentcore-control get-memory --memory-id "$MEM_ID" --query memory.arn --output text)"
+    require_mark "memory $MEM_ID" "$(aws bedrock-agentcore-control list-tags-for-resource \
+      --resource-arn "$MEM_ARN" --query 'tags.ManagedBy' --output text)"
+  else
+    MEM_ID="$(aws bedrock-agentcore-control create-memory --name "$name" --event-expiry-duration 7 \
+      --tags ManagedBy="$SAMPLE",auto-delete=no --memory-strategies "$strategies" --query memory.id --output text)"
+    MEM_ARN="$(aws bedrock-agentcore-control get-memory --memory-id "$MEM_ID" --query memory.arn --output text)"
+  fi
+  for _ in $(seq 1 60); do
+    status="$(aws bedrock-agentcore-control get-memory --memory-id "$MEM_ID" --query memory.status --output text)"
+    [[ "$status" == ACTIVE ]] && break
+    [[ "$status" == FAILED ]] && die "memory $MEM_ID failed"
+    sleep 10
+  done
+  [[ "$status" == ACTIVE ]] || die "memory $MEM_ID is $status after 10 minutes"
+  echo "  memory $MEM_ID is ACTIVE"
 }
 
 # need_tags <what> <ManagedBy value> <auto-delete value>: every AWS resource the sample made
@@ -108,4 +138,16 @@ kc_present() {
   local out
   out="$(kc get "$@" --ignore-not-found -o name)" || die "could not determine whether kubectl get $* finds it"
   [[ -n "$out" ]]
+}
+
+# wait_status <what> <wanted status> <aws command that prints the status...>: polls for ten minutes.
+wait_status() {
+  local what="$1" want="$2" status; shift 2
+  for _ in $(seq 1 60); do
+    status="$("$@")" || die "could not read the status of $what"
+    [[ "$status" == "$want" ]] && { echo "  $what is $want"; return 0; }
+    [[ "$status" == *FAILED* ]] && die "$what is $status"
+    sleep 10
+  done
+  die "$what is $status after ten minutes, not $want"
 }

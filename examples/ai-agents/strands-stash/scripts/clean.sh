@@ -3,6 +3,7 @@
 # Exits non-zero when something was skipped or could not be checked.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/knowledge-base.sh"
 load_env
 SKIPPED=0
 skip() { echo "  SKIPPED: $*" >&2; SKIPPED=1; }
@@ -64,8 +65,8 @@ for id in $GW_IDS; do
     skip "Gateway $id is not marked ManagedBy=$SAMPLE"; GW_CLEAR=0
     continue
   fi
-  # Only the sample's own target is deleted. Any other target keeps the Gateway.
-  targets="$(aws bedrock-agentcore-control list-gateway-targets --gateway-identifier "$id" --query "items[?name=='web-search'].targetId" --output text)" ||
+  # Only the sample's own targets are deleted. Any other target keeps the Gateway.
+  targets="$(aws bedrock-agentcore-control list-gateway-targets --gateway-identifier "$id" --query "items[?name=='web-search' || name=='managed-kb'].targetId" --output text)" ||
     { skip "could not list the targets of Gateway $id"; GW_CLEAR=0; continue; }
   for target in $targets; do
     aws bedrock-agentcore-control delete-gateway-target --gateway-identifier "$id" --target-id "$target" >/dev/null ||
@@ -103,8 +104,11 @@ else
   echo "  already gone"
 fi
 
+say "knowledge base"
+delete_kb || SKIPPED=1
+
 say "AgentCore Memory"
-ids="$(memory_ids all)" || exit 1
+ids="$({ memory_ids all; memory_ids all "$TEAM_MEMORY_NAME"; })" || exit 1
 for id in $ids; do
   # A memory listed as DELETING can be gone by now; any other failed lookup stops the script.
   aws_exists ResourceNotFoundException bedrock-agentcore-control get-memory --memory-id "$id" \

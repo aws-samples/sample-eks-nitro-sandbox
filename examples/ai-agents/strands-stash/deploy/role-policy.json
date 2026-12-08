@@ -11,7 +11,7 @@
       ]
     },
     {
-      "Sid": "TheOneMemory",
+      "Sid": "TheOpsMemory",
       "Effect": "Allow",
       "Action": [
         "bedrock-agentcore:ListMemoryRecords",
@@ -20,6 +20,18 @@
         "bedrock-agentcore:CreateEvent"
       ],
       "Resource": "<MEMORY_ARN>"
+    },
+    {
+      "Sid": "TheTeamMemoryAndItsNotes",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock-agentcore:ListMemoryRecords",
+        "bedrock-agentcore:GetMemoryRecord",
+        "bedrock-agentcore:RetrieveMemoryRecords",
+        "bedrock-agentcore:BatchCreateMemoryRecords",
+        "bedrock-agentcore:BatchUpdateMemoryRecords"
+      ],
+      "Resource": "<TEAM_MEMORY_ARN>"
     },
     {
       "Sid": "TheOneGateway",

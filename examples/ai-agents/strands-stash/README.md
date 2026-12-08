@@ -14,8 +14,8 @@ cd sample-eks-nitro-sandbox/examples/ai-agents/strands-stash
 For this blueprint you also need Docker with BuildKit (the image is built for `linux/amd64`),
 `jq`, and the AWS CLI v2. Model calls go to Amazon Bedrock, so your account needs access to
 the Claude model named in the versions table. A run costs Amazon Bedrock tokens (the
-comparison in step 15 is most of it), one small Amazon Bedrock AgentCore Memory, one Amazon Bedrock
-AgentCore Gateway with a web-search target (searches beyond the free monthly allowance are billed, see
+comparison in step 15 is most of it), one small Amazon Bedrock AgentCore Memory, a second memory, a managed Amazon Bedrock knowledge base with its S3 bucket, one Amazon Bedrock
+AgentCore Gateway with a web-search and a knowledge-base target (searches beyond the free monthly allowance are billed, see
 [Amazon Bedrock AgentCore pricing](https://aws.amazon.com/bedrock/agentcore/pricing/)) and an
 Amazon ECR repository, beyond the cluster. The [clean up](#clean-up) removes all of them.
 
@@ -47,6 +47,14 @@ applies there.
 - **The comparison is measured.** Step 15 runs the same tasks, with the same model and data,
   with and without Stash, and reports the cases where Stash does not help.
 
+**How this maps to Amazon Bedrock AgentCore Runtime.** The Stash documentation runs Stash next to
+an agent in an Amazon Bedrock AgentCore Runtime session. In this blueprint the Nitro sandbox pod is
+that unit: one pod is one sandbox with its own kernel, Stash's own storage and mount, and, through
+EKS Pod Identity, the role the agent signs its requests with, as the execution role is on Runtime. The
+difference is storage. The Stash documentation mounts durable session storage into a Runtime
+container, and this pod keeps its mount on an `emptyDir`, so step 14 shows what a container
+restart keeps and what a deleted pod loses.
+
 *Figure 1: One Nitro sandbox pod holds the agent, Stash and the two local sources. The agent
 reads and searches the mount through Stash, calls Amazon Bedrock, and Stash writes each turn
 to AgentCore Memory with the pod's Pod Identity role.*
@@ -60,6 +68,7 @@ This folder was built against these releases:
 | [Strands Stash](https://github.com/strands-agents/stash) (`strands-stash` on PyPI), a preview release | 0.1.0 |
 | [strands-stash-memory-manager](https://pypi.org/project/strands-stash-memory-manager/) | 0.1.1 |
 | [strands-stash-plugin](https://pypi.org/project/strands-stash-plugin/) | 0.1.1 |
+| [Claude Code](https://github.com/anthropics/claude-code), in step 23 | 2.1.337 |
 | [Strands Box](https://github.com/strands-agents/box) Core, in step 17 | `v0.4.0`, Linux x86-64, checked against its SHA-256 in the [`Dockerfile`](Dockerfile) |
 | [Strands Agents](https://pypi.org/project/strands-agents/) | 1.65.0, the same pin as the [Strands Box blueprint](../../subagent-security/strands-box/README.md) |
 | [MCP Python SDK](https://pypi.org/project/mcp/) | 2.3.0 |
@@ -80,6 +89,9 @@ The files:
 | [`deploy/ops.toml`](deploy/ops.toml) | The Stash config: MCP source, plugin source, memory source and notes |
 | [`deploy/web.toml`](deploy/web.toml), [`deploy/gateway-role-policy.json`](deploy/gateway-role-policy.json), [`deploy/gateway-trust.json`](deploy/gateway-trust.json) | The Gateway web-search source and the Gateway's own role, step 16 |
 | [`deploy/box-pod.yaml`](deploy/box-pod.yaml) | The sandbox pod that runs the agent in Strands Box, step 17 |
+| [`deploy/limits.toml`](deploy/limits.toml), [`deploy/remote.toml`](deploy/remote.toml), [`deploy/broken.toml`](deploy/broken.toml), [`deploy/team.toml`](deploy/team.toml), [`deploy/harness.toml`](deploy/harness.toml) | The mount configs of steps 18 to 23 |
+| [`deploy/kb-trust.json`](deploy/kb-trust.json), [`deploy/kb-role-policy.json`](deploy/kb-role-policy.json), [`deploy/kb-data-source.json`](deploy/kb-data-source.json), [`scripts/knowledge-base.sh`](scripts/knowledge-base.sh) | The knowledge base of step 19 |
+| [`src/faq_server.py`](src/faq_server.py) | The small MCP server of step 20, as a local and as a remote source |
 | [`src/box/`](src/box) | The box's configuration and policy, the checks that run inside it, and the agent |
 | [`deploy/bench.toml`](deploy/bench.toml), [`deploy/cache.toml`](deploy/cache.toml) | The configs for the comparison and for the size limit |
 | [`src/agent.py`](src/agent.py) | The Strands agent, with and without Stash |
@@ -90,8 +102,8 @@ The files:
 **Step 1: Build, give the pod a role, and start it.** Set the variables from the home page,
 then run the setup script. It checks the account and that your kube context is the cluster
 you named, creates the namespace (labeled `app.kubernetes.io/managed-by=strands-stash`), pushes the
-image to a new ECR repository, creates the memory with a summary and a facts strategy, creates the Gateway with its web-search target and its role, creates the
-pod's role and its Pod Identity association, and starts the pod. Every AWS resource it creates
+image to a new ECR repository, creates two memories (the agent's, with a summary and a facts strategy, and a team's), a knowledge base over the runbooks, the Gateway with its web-search and knowledge-base targets and its role, the
+pod's role and its Pod Identity association, and the Secret for step 20, and starts the pod. Every AWS resource it creates
 carries the tags `ManagedBy=strands-stash` and `auto-delete=no`, which the script checks at
 the end, and it reuses or deletes only a resource that carries `ManagedBy`.
 
@@ -153,7 +165,7 @@ It is the limit this blueprint enforces, and it grants exactly this:
       ]
     },
     {
-      "Sid": "TheOneMemory",
+      "Sid": "TheOpsMemory",
       "Effect": "Allow",
       "Action": [
         "bedrock-agentcore:ListMemoryRecords",
@@ -162,6 +174,18 @@ It is the limit this blueprint enforces, and it grants exactly this:
         "bedrock-agentcore:CreateEvent"
       ],
       "Resource": "<MEMORY_ARN>"
+    },
+    {
+      "Sid": "TheTeamMemoryAndItsNotes",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock-agentcore:ListMemoryRecords",
+        "bedrock-agentcore:GetMemoryRecord",
+        "bedrock-agentcore:RetrieveMemoryRecords",
+        "bedrock-agentcore:BatchCreateMemoryRecords",
+        "bedrock-agentcore:BatchUpdateMemoryRecords"
+      ],
+      "Resource": "<TEAM_MEMORY_ARN>"
     },
     {
       "Sid": "TheOneGateway",
@@ -174,10 +198,12 @@ It is the limit this blueprint enforces, and it grants exactly this:
 ```
 
 The two resource ARNs on the first statement are the one inference profile and the one
-foundation model behind it. The second statement names the one memory, and its four actions
+foundation model behind it. The second statement names the agent's memory, and its four actions
 are what Stash documents for browsing, searching and writing turns back
 (`ListMemoryRecords`, `GetMemoryRecord`, `RetrieveMemoryRecords`, `CreateEvent`). The third
-names the one Gateway the pod may call, which step 16 uses. The role
+names the team memory, which the pod may also write notes to (`BatchCreateMemoryRecords` and
+`BatchUpdateMemoryRecords`, step 21). The fourth names the one Gateway the pod may call, which steps
+16 and 19 use. The role
 trusts EKS Pod Identity and nothing else:
 
 ```json
@@ -206,6 +232,8 @@ metadata:
   labels:
     app: strands-stash
     app.kubernetes.io/managed-by: strands-stash
+  annotations:
+    kubectl.kubernetes.io/default-container: agent
 spec:
   runtimeClassName: isolated-sandbox   # <-- the Nitro sandbox
   serviceAccountName: strands-stash    # associated with the role through EKS Pod Identity
@@ -245,6 +273,28 @@ spec:
         - {name: stash, mountPath: /stash}
         - {name: tmp, mountPath: /tmp}
         - {name: configs, mountPath: /etc/stash}
+        - {name: faq-token, mountPath: /etc/faq-token, readOnly: true}
+    # A remote MCP server for step 20, in the same pod, so Stash reaches it on 127.0.0.1.
+    - name: faq-mcp
+      image: <IMAGE>
+      command: [python, /opt/sample/src/faq_server.py, --http, "8765"]
+      env:
+        - {name: FAQ_TOKEN_FILE, value: /etc/faq-token/token}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      readinessProbe:
+        tcpSocket: {port: 8765}
+        periodSeconds: 30
+      livenessProbe:
+        tcpSocket: {port: 8765}
+        initialDelaySeconds: 20
+        periodSeconds: 20
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+      volumeMounts:
+        - {name: faq-token, mountPath: /etc/faq-token, readOnly: true}
   volumes:
     - name: stash
       emptyDir: {}
@@ -253,6 +303,10 @@ spec:
     - name: configs
       configMap:
         name: stash-configs
+    - name: faq-token
+      secret:
+        secretName: faq-token
+        defaultMode: 0440
 ```
 
 From here on, `sx` runs a command in the pod:
@@ -914,6 +968,18 @@ next ping: 2026-12-09 06:50 UTC
 usage analytics: off (disabled)
 ```
 
+The environment can turn it off too. A new data root starts with analytics off when `DO_NOT_TRACK`
+or `CI` is set where `stash daemon start` or `stash create` runs. A daemon on a throwaway data root
+shows it:
+
+```bash
+sx sh -c 'mkdir -p /tmp/dnt/ctl && chmod 700 /tmp/dnt/ctl && DO_NOT_TRACK=1 STASH_DATA_ROOT=/tmp/dnt/data STASH_CONTROL_ROOT=/tmp/dnt/ctl sh -c "stash daemon start >/dev/null && stash usage-analytics status; stash daemon stop >/dev/null"'
+```
+
+```text
+TODO: output from the fresh run
+```
+
 **Step 12: Security. What the sandbox adds and what Stash does not protect.** Stash writes
 the files of its sources with mode 444 and keeps its control socket private to the pod's
 user. The write to a source file fails, which protects a file from being overwritten by
@@ -1241,6 +1307,15 @@ description = "Web search through an AgentCore Gateway"
 gateway_url = "<GATEWAY_URL>"
 target = "web-search"
 auth = { sigv4 = {} }
+
+# A managed Amazon Bedrock knowledge base over the runbooks, through the same Gateway.
+# The target is named by its name in the Gateway, as for web search.
+[sources.kb]
+kind = "gateway.bedrock-knowledge-bases"
+description = "The runbooks, in a managed knowledge base"
+gateway_url = "<GATEWAY_URL>"
+target = "managed-kb"
+auth = { sigv4 = {} }
 ```
 
 ```bash
@@ -1368,6 +1443,12 @@ The Gateway's own role is the one that may call the web search tool, and it gran
       "Effect": "Allow",
       "Action": "bedrock-agentcore:InvokeWebSearch",
       "Resource": "arn:aws:bedrock-agentcore:<AWS_REGION>:aws:tool/web-search.v1"
+    },
+    {
+      "Sid": "ReadTheOneKnowledgeBase",
+      "Effect": "Allow",
+      "Action": ["bedrock:GetKnowledgeBase", "bedrock:Retrieve"],
+      "Resource": "<KB_ARN>"
     }
   ]
 }
@@ -1696,6 +1777,213 @@ What stays open, and what to do about it:
 Box is optional for Stash: steps 1 to 16 run without it. Add it when the agent's tools can run
 commands or read files you do not want it to reach, and the agent reads content you do not fully control.
 
+**Step 18: A source that cannot start, and a mount that is deleted.** One source in a mount can
+fail without taking the mount down. This config has the runbooks plugin and a second source
+whose program is not installed:
+
+```bash
+sx stash create broken --config /etc/stash/broken.toml
+sx stash status broken
+sx cat /stash/broken/_sources/missing.md
+```
+
+```text
+TODO: output from the fresh run
+```
+
+The mount reports `degraded`, names the source, and serves the other one. The source's page
+under `_sources/` gives the reason, so an agent that reads it finds out why. Deleting a mount
+removes its files, and a mount that lists more than 25 sources is refused when it is created:
+
+```bash
+sx stash delete broken --yes --remove-data
+sx ls /stash/broken
+sx sh -c 'cd /tmp; { echo "version = 1"; echo "mount_point = \"/stash/many\""; for i in $(seq 1 26); do printf "[sources.s%02d]\nkind = \"plugin\"\ndescription = \"Runbooks copy\"\nplugin = \"runbooks\"\ncommand = [\"python\", \"/opt/sample/src/runbooks_plugin.py\"]\nsettings = { root = \"/opt/sample/runbooks\" }\n" $i; done; } > many.toml; stash create many --config many.toml; echo "exit code: $?"'
+```
+
+```text
+TODO: output from the fresh run
+```
+
+**Step 19: A knowledge base through the same Gateway.** Setup also created a managed Amazon
+Bedrock knowledge base over the `runbooks/` folder (an S3 bucket, a role that reads it, the
+knowledge base and one ingestion job) and a second Gateway target, `managed-kb`, with the
+`Retrieve` tool. The Gateway's role may call `bedrock:Retrieve` on that one knowledge base,
+which step 16 showed. The `web` mount from step 16 has a second source, `kb`, for it:
+
+```bash
+sx stash status web
+sx stash search web "what do I do when a circuit breaker keeps opening" --path '/gateway/bedrock-knowledge-bases/kb/' --top-k 3
+```
+
+```text
+TODO: output from the fresh run
+```
+
+```text
+TODO: output from the fresh run
+```
+
+As with web search, each hit is a file that the search wrote, named after its document. The
+agent opens one only when the preview is not enough, and a follow-up question about the same
+passages is a `grep` over files that are already there.
+
+**Step 20: A remote MCP source with a token in a file, and two limits of an MCP source.** The
+pod's second container runs a small MCP server over Streamable HTTP on `127.0.0.1`. It
+accepts only the bearer token that setup put in a Kubernetes Secret, which the pod mounts as
+a file. The config names the file, never the token. Stash reads a token file on every
+request:
+
+```bash
+sx stash create remote --config /etc/stash/remote.toml
+sx stash status remote
+sx stash tool call remote remote/ping
+sx sh -c 'sed -e "s|/etc/faq-token/token|/tmp/wrong-token|" -e "s|/stash/remote|/stash/remote-bad|" /etc/stash/remote.toml > /tmp/bad.toml; echo wrong > /tmp/wrong-token; stash create remote-bad --config /tmp/bad.toml; stash status remote-bad | tail -3'
+sx stash delete remote-bad --yes --remove-data
+```
+
+```text
+TODO: output from the fresh run
+```
+
+A second mount, `limits`, runs the same server as a local source, with two more tools. One
+waits ten seconds, and one returns a PNG image. Two calls made at the same moment, and what
+Stash keeps of an image:
+
+```bash
+sx stash create limits --config /etc/stash/limits.toml
+sx sh -c 'start=$(date +%s); stash tool call limits faq/slow_lookup --input "{\"seconds\": 10}" & stash tool call limits faq/slow_lookup --input "{\"seconds\": 10}" & wait; echo "seconds for both: $(( $(date +%s) - start ))"'
+sx stash tool call limits faq/status_chart
+```
+
+```text
+TODO: output from the fresh run
+```
+
+TODO: the notes on the two limits from the fresh run
+
+**Step 21: Notes written back, two memories in one mount, and a write that fails.** The
+`team` mount reads two AgentCore memories, the agent's own and a team's, and keeps a copy of
+each note the agent saves in the team memory. The pod's role may write notes to that one
+memory and no other (step 1):
+
+```bash
+sx stash create team --config /etc/stash/team.toml
+sx ls /stash/team/agentcore-memory
+printf '## Key facts\n- Deploys to the checkout service happen on Tuesdays.\n' | sx stash note save team --topic deploy-day
+TEAM_MEMORY=$(aws bedrock-agentcore-control list-memories --query "memories[?starts_with(id,'strands_stash_team')].id | [0]" --output text)
+aws bedrock-agentcore list-memory-records --memory-id "$TEAM_MEMORY" --namespace /team/notes/ --query 'memoryRecordSummaries[].content.text' --output text
+```
+
+```text
+TODO: output from the fresh run
+```
+
+Deleting a mount removes its files and keeps the memory. A new mount from the same config reads
+the note back from the team memory:
+
+```bash
+sx stash delete team --yes --remove-data
+sx stash create team --config /etc/stash/team.toml
+sx sh -c 'sleep 10; grep -r "Tuesdays" /stash/team --include=*.md -l'
+```
+
+```text
+TODO: output from the fresh run
+```
+
+A write that the store refuses does not vanish. With the notes permission taken off the role,
+the next note waits in the writer's queue; with it back, `stash redrive` sends it:
+
+```bash
+jq '(.Statement[] | select(.Sid=="TheTeamMemoryAndItsNotes") | .Action) -= ["bedrock-agentcore:BatchCreateMemoryRecords", "bedrock-agentcore:BatchUpdateMemoryRecords"]' ../../../tmp/strands-stash/role-policy.json > ../../../tmp/strands-stash/role-policy-no-notes.json
+aws iam put-role-policy --role-name strands-stash-pod --policy-name strands-stash --policy-document file://../../../tmp/strands-stash/role-policy-no-notes.json
+sleep 20
+printf '## Key facts\n- The rollback window is 15 minutes.\n' | sx stash note save team --topic rollback-window
+sx stash status team
+aws iam put-role-policy --role-name strands-stash-pod --policy-name strands-stash --policy-document file://../../../tmp/strands-stash/role-policy.json
+sleep 20
+sx stash redrive team
+aws bedrock-agentcore list-memory-records --memory-id "$TEAM_MEMORY" --namespace /team/notes/ --query 'memoryRecordSummaries[].content.text' --output text
+```
+
+```text
+TODO: output from the fresh run
+```
+
+The memory's records expire after the event expiry that setup set when it created the memory,
+and nothing in Stash changes that:
+
+```bash
+aws bedrock-agentcore-control get-memory --memory-id "$TEAM_MEMORY" --query 'memory.eventExpiryDuration'
+```
+
+```text
+TODO: output from the fresh run
+```
+
+**Step 22: Two agents on one mount.** Two agents that work on one problem should not each pay
+for the same export. Here two separate agent processes, each with its own model context and
+session, use the `ops` mount. The first fetches the incident export. The second answers a
+question about it from the saved file, and the call log of the ticketing server counts the
+calls (the Stash docs say the Strands harness's own `subagent` gets no mount, so this uses two
+processes, as two harness sessions would):
+
+```bash
+sx sh -c ': > /stash/results/calls.log; echo "calls in the log: $(wc -l < /stash/results/calls.log)"'
+sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml --mount-name ops --session-id agent-a --call-log /stash/results/calls.log --ask "Using the incident export, which service had the most P1 incidents? Give the service name and its number of P1 incidents." | jq -r '.questions[] | .answer, "source calls: \(.source_calls)"'
+sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml --mount-name ops --session-id agent-b --call-log /stash/results/calls.log --ask "Using the incident export, what is the id of the most recent P1 incident of the ledger service? Look for a saved export in the Stash mount before you call the source." | jq -r '.questions[] | .answer, "source calls: \(.source_calls)"'
+sx sh -c 'echo "calls in the log: $(wc -l < /stash/results/calls.log)"'
+```
+
+```text
+TODO: output from the fresh run
+```
+
+**Step 23: Attach a coding harness.** `stash attach` connects a coding agent in a project
+folder to a mount: hooks that send each turn to Stash, a steering block, and the `stash` MCP
+server, kept apart from whatever the folder already holds. The image has Claude Code, which
+uses Amazon Bedrock with the pod's role. A mount config lists the harnesses it may attach to:
+
+```toml
+version = 1
+mount_point = "/stash/harness"
+
+# The harnesses that `stash attach` may install into. Claude Code runs in this image.
+harnesses = ["claude"]
+
+[sources.runbooks]
+kind = "plugin"
+description = "Runbooks for the root causes of incidents"
+plugin = "runbooks"
+command = ["python", "/opt/sample/src/runbooks_plugin.py"]
+settings = { root = "/opt/sample/runbooks" }
+```
+
+```bash
+sx stash create harness --config /etc/stash/harness.toml
+sx sh -c 'mkdir -p /stash/work/checkout && cd /stash/work/checkout && echo "# checkout service" > CLAUDE.md && cp -a . /tmp/checkout-before && stash attach harness && ls -a && diff -r /tmp/checkout-before . | head -12'
+```
+
+```text
+TODO: output from the fresh run
+```
+
+```bash
+sx sh -c 'cd /stash/work/checkout && CLAUDE_CODE_USE_BEDROCK=1 ANTHROPIC_MODEL=$BEDROCK_MODEL_ID ANTHROPIC_SMALL_FAST_MODEL=$BEDROCK_MODEL_ID DISABLE_TELEMETRY=1 claude -p "What do I do when an upstream dependency timed out? Use the Stash mount." --allowedTools "mcp__stash" --output-format text'
+sx sh -c 'stash status harness | tail -6; cd /stash/work/checkout && stash detach && ls -a && diff -r /tmp/checkout-before . && echo "the folder is as it was"'
+```
+
+```text
+TODO: output from the fresh run
+```
+
+Codex and Kiro CLI attach the same way, with `codex` or `kiro` in `harnesses`. This blueprint did not
+run them. Kiro CLI works only with its v3 engine, and both need their own sign-in. The Stash repository
+also has agent skills for setting Stash up, importing the MCP servers a harness already uses, finding why Stash
+does not work in a folder (`/stash-diagnose`) and measuring Stash against native tools on your own work
+(`/stash-run-eval`); step 15 does its own comparison.
+
 ## Good to know
 
 - **Stash is a preview release.** The page reports what version 0.1.0 did on this cluster.
@@ -1704,11 +1992,32 @@ commands or read files you do not want it to reach, and the agent reads content 
 - **The pod's size is a choice of this blueprint.** The sandbox is sized from the pod's
   requests; this pod asks for one CPU and 2 GiB because the agent, the daemon and the two
   source processes did not fit in the default size.
-- **The Gateway source is web search only.** Stash has Gateway sources for web search, a knowledge base and AWS
-  Context. This blueprint creates the web-search target. The knowledge base and AWS Context connectors need
-  a knowledge base or a context graph that the blueprint does not create.
+- **AWS Context is not shown.** The `gateway.aws-context` source needs a context graph, which this
+  account does not have, and the AWS CLI used here has no command to create one. A Gateway target for the
+  `aws-context` connector was accepted, and the service refused the placeholder graph ID with a validation
+  error on `agentContextId`. Where you have a graph, the source takes its ID in `context_graph_id`.
+- **A memory behind a Gateway, and a memory in another account, are not shown.** The Stash documentation
+  gives an `agentcore-memory` source an `endpoint` for a Gateway target, with a bearer token, and a memory in
+  another account is reached that way. The AgentCore list of built-in Gateway connectors has no memory
+  connector, so this blueprint reads both memories directly, in step 21.
 - **Web search is billed past its free allowance, and results keep their URLs.** Keep the source URLs
   in what the agent shows to people.
+- **Setup creates the resources Stash reads.** Stash itself creates no AWS resource, and each source it reads
+  has to exist. In this blueprint `setup.sh` creates the memories, the Gateway, the knowledge base and its
+  bucket, and `clean.sh` removes them. Data that lives in Amazon S3 comes in through the knowledge base (step 19)
+  or an MCP server.
+- **Stash does not do OAuth.** Per the Stash documentation, an MCP server that needs it takes a bearer token in a
+  file (step 20), and Stash serves MCP over Streamable HTTP and standard input and output. This was not tested
+  with an OAuth server.
+- **Durable storage.** On Amazon Bedrock AgentCore Runtime a session's storage is durable. In this blueprint the
+  mount is on an `emptyDir`, and the memories keep what the agent learned (step 14). Putting `/stash` on a
+  persistent volume is a choice of the reader and is not shown.
+- **Other harnesses and plugins.** Codex and Kiro CLI attach like Claude Code (step 23) and were not run here. The
+  Stash launch blog names a Hindsight AI plugin from a third party, which this blueprint does not use.
+- **From the Stash documentation and the AgentCore FAQ, not tested here:** Stash is open source under the Apache
+  License 2.0 and a developer preview, with no separate charge (you pay for the services it reads); it runs on Linux
+  (x86-64 and arm64, glibc 2.17 or later) and macOS on Apple silicon; its Regions follow those of the AgentCore services it
+  reads; and it is not an AWS service covered by AWS compliance programs.
 - **Write-back sends tool results.** The memory holds the text of what the agent read,
   including the incident data in this blueprint. Write back only to a memory that may hold it.
 - **A summary strategy takes about a minute.** The records of a session appear in the

@@ -6,6 +6,8 @@ metadata:
   labels:
     app: strands-stash
     app.kubernetes.io/managed-by: strands-stash
+  annotations:
+    kubectl.kubernetes.io/default-container: agent
 spec:
   runtimeClassName: isolated-sandbox   # <-- the Nitro sandbox
   serviceAccountName: strands-stash    # associated with the role through EKS Pod Identity
@@ -45,6 +47,28 @@ spec:
         - {name: stash, mountPath: /stash}
         - {name: tmp, mountPath: /tmp}
         - {name: configs, mountPath: /etc/stash}
+        - {name: faq-token, mountPath: /etc/faq-token, readOnly: true}
+    # A remote MCP server for step 20, in the same pod, so Stash reaches it on 127.0.0.1.
+    - name: faq-mcp
+      image: <IMAGE>
+      command: [python, /opt/sample/src/faq_server.py, --http, "8765"]
+      env:
+        - {name: FAQ_TOKEN_FILE, value: /etc/faq-token/token}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      readinessProbe:
+        tcpSocket: {port: 8765}
+        periodSeconds: 30
+      livenessProbe:
+        tcpSocket: {port: 8765}
+        initialDelaySeconds: 20
+        periodSeconds: 20
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+      volumeMounts:
+        - {name: faq-token, mountPath: /etc/faq-token, readOnly: true}
   volumes:
     - name: stash
       emptyDir: {}
@@ -53,3 +77,7 @@ spec:
     - name: configs
       configMap:
         name: stash-configs
+    - name: faq-token
+      secret:
+        secretName: faq-token  # pragma: allowlist secret
+        defaultMode: 0440

@@ -1,8 +1,11 @@
 # Build for the node architecture: docker build --platform linux/amd64 .
 FROM public.ecr.aws/docker/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl jq procps bc \
+    && apt-get install -y --no-install-recommends ca-certificates curl jq procps bc nodejs npm \
     && apt-get clean
+# Claude Code, pinned, for the step that attaches a coding harness to a mount.
+RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.337 \
+    && npm cache clean --force
 # Strands Box Core, pinned to a release and checked against its published hash.
 ARG BOX_VERSION=v0.4.0
 ARG BOX_SHA256=ae141403e3ec0dfae5c9fdb1b20a0de30da0c4e3bf101f233f0735e2c8c372a6

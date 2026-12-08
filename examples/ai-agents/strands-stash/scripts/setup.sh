@@ -4,12 +4,13 @@
 # with a message when something with the same name is not the sample's.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/knowledge-base.sh"
 load_env
 
-say "1/8 checks"
+say "1/9 checks"
 preflight
 
-say "2/8 namespace"
+say "2/9 namespace"
 label="$(ns_label "$NAMESPACE")"
 if [[ "$label" == ABSENT ]]; then
   render "$SAMPLE_DIR/deploy/namespace.yaml" | kc create -f -
@@ -18,7 +19,7 @@ else
   echo "  reusing namespace $NAMESPACE"
 fi
 
-say "3/8 image"
+say "3/9 image"
 REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
 if aws_exists RepositoryNotFoundException ecr describe-repositories --repository-names "$REPOSITORY" \
     --output json >"$TMP_DIR/repo.json"; then
@@ -48,35 +49,21 @@ else
   echo "  pushed $IMAGE"
 fi
 
-say "4/8 AgentCore Memory"
-MEMORY_ID=""
-ids="$(memory_ids)"
-for id in $ids; do MEMORY_ID="$id"; done
-if [[ -n "$MEMORY_ID" ]]; then
-  MEMORY_ARN="$(aws bedrock-agentcore-control get-memory --memory-id "$MEMORY_ID" --query memory.arn --output text)"
-  require_mark "memory $MEMORY_ID" "$(aws bedrock-agentcore-control list-tags-for-resource \
-    --resource-arn "$MEMORY_ARN" --query 'tags.ManagedBy' --output text)"
-else
-  MEMORY_ID="$(aws bedrock-agentcore-control create-memory --name "$MEMORY_NAME" \
-    --event-expiry-duration 7 --tags ManagedBy=$SAMPLE,auto-delete=no \
-    --memory-strategies '[
-      {"semanticMemoryStrategy": {"name": "facts", "namespaces": ["/actor/{actorId}/facts/"]}},
-      {"summaryMemoryStrategy": {"name": "summaries", "namespaces": ["/actor/{actorId}/summaries/{sessionId}/"]}}]' \
-    --query memory.id --output text)"
-  MEMORY_ARN="$(aws bedrock-agentcore-control get-memory --memory-id "$MEMORY_ID" --query memory.arn --output text)"
-fi
-for _ in $(seq 1 60); do
-  status="$(aws bedrock-agentcore-control get-memory --memory-id "$MEMORY_ID" --query memory.status --output text)"
-  [[ "$status" == ACTIVE ]] && break
-  [[ "$status" == FAILED ]] && die "memory $MEMORY_ID failed"
-  sleep 10
-done
-[[ "$status" == ACTIVE ]] || die "memory $MEMORY_ID is $status after 10 minutes"
-export MEMORY_ARN
+say "4/9 AgentCore Memory, two of them"
+ensure_memory "$MEMORY_NAME" '[
+  {"semanticMemoryStrategy": {"name": "facts", "namespaces": ["/actor/{actorId}/facts/"]}},
+  {"summaryMemoryStrategy": {"name": "summaries", "namespaces": ["/actor/{actorId}/summaries/{sessionId}/"]}}]'
+MEMORY_ID="$MEM_ID"; MEMORY_ARN="$MEM_ARN"
+ensure_memory "$TEAM_MEMORY_NAME" '[{"semanticMemoryStrategy": {"name": "facts", "namespaces": ["/team/facts/"]}}]'
+TEAM_MEMORY_ARN="$MEM_ARN"
+export MEMORY_ARN TEAM_MEMORY_ARN
 state_put MEMORY_ARN "$MEMORY_ARN"
-echo "  memory $MEMORY_ID is ACTIVE"
 
-say "5/8 AgentCore Gateway with a web-search target"
+say "5/9 knowledge base over the runbooks"
+create_kb
+echo "  knowledge base $KB_ID is ready, in bucket $KB_BUCKET"
+
+say "6/9 AgentCore Gateway with a web-search and a knowledge-base target"
 # The Gateway's own role is separate from the pod's role. It lets the Gateway call the AWS web search tool.
 if aws_exists NoSuchEntity iam get-role --role-name "$GATEWAY_ROLE_NAME" --output json >"$TMP_DIR/gwrole.json"; then
   require_mark "role $GATEWAY_ROLE_NAME" "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/gwrole.json")"
@@ -108,26 +95,32 @@ GATEWAY_URL="$(aws bedrock-agentcore-control get-gateway --gateway-identifier "$
 gw_mark="$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$GATEWAY_ARN" --query 'tags.ManagedBy' --output text)" ||
   die "could not read the tags of Gateway $GATEWAY_ID"
 require_mark "Gateway $GATEWAY_ID" "$gw_mark"
-# The connector's configuration name is the tool name with its exact case: WebSearch.
-TARGET_ID="$(aws bedrock-agentcore-control list-gateway-targets --gateway-identifier "$GATEWAY_ID" \
-  --query "items[?name=='web-search'].targetId | [0]" --output text)" || die "could not list the Gateway targets"
-if [[ "$TARGET_ID" == None ]]; then
-  TARGET_ID="$(aws bedrock-agentcore-control create-gateway-target --gateway-identifier "$GATEWAY_ID" --name web-search \
-    --target-configuration '{"mcp":{"connector":{"source":{"connectorId":"web-search"},"configurations":[{"name":"WebSearch","parameterValues":{}}]}}}' \
-    --credential-provider-configurations '[{"credentialProviderType":"GATEWAY_IAM_ROLE"}]' --query targetId --output text)"
-fi
-for _ in $(seq 1 30); do
-  status="$(aws bedrock-agentcore-control get-gateway-target --gateway-identifier "$GATEWAY_ID" --target-id "$TARGET_ID" --query status --output text)"
-  [[ "$status" == READY ]] && break
-  [[ "$status" == FAILED ]] && die "the web-search target failed"
-  sleep 5
-done
-[[ "$status" == READY ]] || die "the web-search target is $status after 150 seconds"
+# ensure_target <name> <target configuration>: creates a connector target unless it exists, and waits for READY.
+ensure_target() {
+  local name="$1" config="$2" id
+  id="$(aws bedrock-agentcore-control list-gateway-targets --gateway-identifier "$GATEWAY_ID" \
+    --query "items[?name=='$name'].targetId | [0]" --output text)" || die "could not list the Gateway targets"
+  if [[ "$id" == None ]]; then
+    id="$(aws bedrock-agentcore-control create-gateway-target --gateway-identifier "$GATEWAY_ID" --name "$name" \
+      --target-configuration "$config" \
+      --credential-provider-configurations '[{"credentialProviderType":"GATEWAY_IAM_ROLE"}]' --query targetId --output text)"
+  fi
+  for _ in $(seq 1 30); do
+    status="$(aws bedrock-agentcore-control get-gateway-target --gateway-identifier "$GATEWAY_ID" --target-id "$id" --query status --output text)"
+    [[ "$status" == READY ]] && return 0
+    [[ "$status" == FAILED ]] && die "the $name target failed"
+    sleep 5
+  done
+  die "the $name target is $status after 150 seconds"
+}
+# The connector's configuration name is the tool name with its exact case: WebSearch, Retrieve.
+ensure_target web-search '{"mcp":{"connector":{"source":{"connectorId":"web-search"},"configurations":[{"name":"WebSearch","parameterValues":{}}]}}}'
+ensure_target managed-kb '{"mcp":{"connector":{"source":{"connectorId":"bedrock-knowledge-bases"},"configurations":[{"name":"Retrieve","parameterValues":{"knowledgeBaseId":"'"$KB_ID"'","retrievalConfiguration":{"managedSearchConfiguration":{"numberOfResults":5}}}}]}}}'
 export GATEWAY_ARN GATEWAY_URL
 state_put GATEWAY_ID "$GATEWAY_ID"
-echo "  Gateway $GATEWAY_ID is READY with the target web-search"
+echo "  Gateway $GATEWAY_ID is READY with the targets web-search and managed-kb"
 
-say "6/8 the role, and Pod Identity"
+say "7/9 the role, and Pod Identity"
 if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
   require_mark "role $ROLE_NAME" "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/role.json")"
 else
@@ -157,13 +150,19 @@ else
   echo "  reusing association $associations"
 fi
 
-say "7/8 the Stash configs"
+say "8/9 the Stash configs, and the token for the remote source"
 mkdir -p "$TMP_DIR/configs"
-for name in ops bench cache web; do render "$SAMPLE_DIR/deploy/$name.toml" >"$TMP_DIR/configs/$name.toml"; done
+for name in ops bench cache web limits remote broken team; do render "$SAMPLE_DIR/deploy/$name.toml" >"$TMP_DIR/configs/$name.toml"; done
 kc -n "$NAMESPACE" create configmap stash-configs --from-file="$TMP_DIR/configs" \
   --dry-run=client -o yaml | kc -n "$NAMESPACE" apply -f - >/dev/null
+# The bearer token of the remote MCP source: random, kept in a file, never on a command line.
+if ! kc_present secret faq-token -n "$NAMESPACE"; then
+  head -c 24 /dev/urandom | base64 >"$TMP_DIR/faq-token"
+  kc -n "$NAMESPACE" create secret generic faq-token --from-file=token="$TMP_DIR/faq-token" >/dev/null
+  rm -f "$TMP_DIR/faq-token"
+fi
 
-say "8/8 the pod, and a check of the tags"
+say "9/9 the pod, and a check of the tags"
 repo_arn="$(aws ecr describe-repositories --repository-names "$REPOSITORY" --query 'repositories[0].repositoryArn' --output text)"
 need_tags "ECR repository" "$(aws ecr list-tags-for-resource --resource-arn "$repo_arn" --query "tags[?Key=='ManagedBy'].Value | [0]" --output text)" \
   "$(aws ecr list-tags-for-resource --resource-arn "$repo_arn" --query "tags[?Key=='auto-delete'].Value | [0]" --output text)"
@@ -171,6 +170,14 @@ need_tags "IAM role" "$(aws iam list-role-tags --role-name "$ROLE_NAME" --query 
   "$(aws iam list-role-tags --role-name "$ROLE_NAME" --query "Tags[?Key=='auto-delete'].Value | [0]" --output text)"
 need_tags "AgentCore memory" "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$MEMORY_ARN" --query 'tags.ManagedBy' --output text)" \
   "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$MEMORY_ARN" --query 'tags."auto-delete"' --output text)"
+need_tags "AgentCore team memory" "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$TEAM_MEMORY_ARN" --query 'tags.ManagedBy' --output text)" \
+  "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$TEAM_MEMORY_ARN" --query 'tags."auto-delete"' --output text)"
+need_tags "Knowledge base" "$(aws bedrock-agent list-tags-for-resource --resource-arn "$KB_ARN" --query 'tags.ManagedBy' --output text)" \
+  "$(aws bedrock-agent list-tags-for-resource --resource-arn "$KB_ARN" --query 'tags."auto-delete"' --output text)"
+need_tags "Knowledge base role" "$(aws iam list-role-tags --role-name "$KB_ROLE_NAME" --query "Tags[?Key=='ManagedBy'].Value | [0]" --output text)" \
+  "$(aws iam list-role-tags --role-name "$KB_ROLE_NAME" --query "Tags[?Key=='auto-delete'].Value | [0]" --output text)"
+need_tags "Knowledge base bucket" "$(aws s3api get-bucket-tagging --bucket "$KB_BUCKET" --query "TagSet[?Key=='ManagedBy'].Value | [0]" --output text)" \
+  "$(aws s3api get-bucket-tagging --bucket "$KB_BUCKET" --query "TagSet[?Key=='auto-delete'].Value | [0]" --output text)"
 need_tags "Gateway role" "$(aws iam list-role-tags --role-name "$GATEWAY_ROLE_NAME" --query "Tags[?Key=='ManagedBy'].Value | [0]" --output text)" \
   "$(aws iam list-role-tags --role-name "$GATEWAY_ROLE_NAME" --query "Tags[?Key=='auto-delete'].Value | [0]" --output text)"
 need_tags "AgentCore Gateway" "$(aws bedrock-agentcore-control list-tags-for-resource --resource-arn "$GATEWAY_ARN" --query 'tags.ManagedBy' --output text)" \

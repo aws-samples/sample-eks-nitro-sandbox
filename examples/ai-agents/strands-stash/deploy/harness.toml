@@ -1,0 +1,12 @@
+version = 1
+mount_point = "/stash/harness"
+
+# The harnesses that `stash attach` may install into. Claude Code runs in this image.
+harnesses = ["claude"]
+
+[sources.runbooks]
+kind = "plugin"
+description = "Runbooks for the root causes of incidents"
+plugin = "runbooks"
+command = ["python", "/opt/sample/src/runbooks_plugin.py"]
+settings = { root = "/opt/sample/runbooks" }
