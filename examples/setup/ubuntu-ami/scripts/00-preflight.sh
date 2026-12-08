@@ -48,6 +48,12 @@ grep -q '^version = 2$' /usr/local/share/eks/containerd-config.toml 2>/dev/null 
   || fail "containerd template is not 'version = 2'"
 snap list kubelet-eks >/dev/null 2>&1 || fail "kubelet-eks snap missing"
 
+# --- 1b. The host's architecture is NODE_ARCH's: the lock blocks, the runtime and the AMI follow it ----
+# HOST_ARCH is a TEST HOOK (empty on a real host); dpkg's name is amd64 or arm64, NODE_ARCH's values.
+host_arch="${HOST_ARCH:-$(dpkg --print-architecture 2>/dev/null || echo unknown)}"
+[ "$host_arch" = "$NODE_ARCH" ] && echo "ok: this host is $host_arch, NODE_ARCH=$NODE_ARCH" \
+  || fail "this host is $host_arch but NODE_ARCH=$NODE_ARCH: the runtime, the guest image and Firecracker pinned for $NODE_ARCH would not run here"
+
 # --- 2. Instance identity (informational; recorded in the run evidence by setup.sh) -------
 # The IMDSv2 session token is a credential: it reaches curl as a config read from standard input
 # (`-K -`, written by the printf builtin), never as an argument any other process could read.

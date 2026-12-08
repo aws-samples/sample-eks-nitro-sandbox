@@ -59,8 +59,10 @@ def P(path):
 
 
 def lock_blocks(path):
-    """Parse sources.lock into {id: {key: first-line value}}, the way scripts/lib/common.sh does."""
-    blocks, cur = {}, None
+    """Parse sources.lock into {id: {key: first-line value}}, the way scripts/lib/common.sh does: a block
+    with arch= is read only when it equals NODE_ARCH (default amd64), a block without it for both."""
+    arch = os.environ.get("NODE_ARCH", "amd64")
+    raw, cur = [], None
     for line in path.read_text().splitlines():
         if not line.strip():
             cur = None
@@ -69,10 +71,11 @@ def lock_blocks(path):
             continue
         key, val = line.split("=", 1)
         if key == "id":
-            cur = blocks.setdefault(val, {})
+            cur = {"id": val}
+            raw.append(cur)
         elif cur is not None:
             cur.setdefault(key, val)
-    return blocks
+    return {b["id"]: b for b in raw if b.get("arch", arch) == arch}
 
 
 def sha256(path):

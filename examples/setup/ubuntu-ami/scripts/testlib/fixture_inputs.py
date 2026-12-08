@@ -135,7 +135,7 @@ def main(fx, lock, case="good"):
         return url("absent-" + name) if case == "check-only" else url(name)
 
     blocks = [
-        dict(id="runtime-release", kind="signed-archive", ref="fixture", arch="x86_64", file="runtime.tar.gz",
+        dict(id="runtime-release", kind="signed-archive", ref="fixture", arch=os.environ.get("NODE_ARCH", "amd64"), file="runtime.tar.gz",
              source=src("runtime.tar.gz") if case != "download-fails" else url("missing.tar.gz"),
              sha256=sha(archive), manifest=url("SHA256SUM"),
              manifest_sha256=sha(manifest) if case != "manifest-pin" else sha(b"other manifest"),

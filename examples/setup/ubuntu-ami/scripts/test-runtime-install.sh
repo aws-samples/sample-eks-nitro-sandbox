@@ -131,7 +131,7 @@ pin() { sed -n "/^id=$2\$/,/^\$/s/^sha256=//p" "$1"; }
 echo "== 1/3 the install: scripts/30-runtime-install.sh against a fixture root (review MUST-FIX 3) =="
 rc=0; inst good || rc=$?
 check "ACCEPT the full install from verified inputs" 0 "$rc" "$WORK/good.log" \
-  'runtime release fixture \(x86_64\), guest image fixture/amd64, Firecracker vfixture installed from their public sources; containerd 2\.2\.1'
+  'runtime release fixture \(amd64\), guest image fixture/amd64, Firecracker vfixture installed from their public sources; containerd 2\.2\.1'
 G="$WORK/good/root"
 "$PY" - "$GOOD_LOCK" "$G" <<'PY'; check "  ... the five files at their sources.lock paths, with their modes and pinned SHA-256s" 0 $? "$WORK/good.log"
 import hashlib, os, re, stat, sys

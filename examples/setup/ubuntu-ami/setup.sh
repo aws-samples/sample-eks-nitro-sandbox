@@ -131,6 +131,8 @@ if [ "$MODE" = join ]; then
   printf '%s' "$ami_json" | json_pick 'd["Images"][0].get("Tags", []) if d.get("Images") else []' | tags_match \
     || die "AMI $AMI_ID does not carry ${TAGS_OWNER_KEY}=${TAGS_OWNER_VALUE} and ${TAGS_RUN_KEY}=${RUN_ID}; --join refuses an AMI this run did not build. Nothing was changed."
   btf=$(printf '%s' "$ami_json" | json_get 'next((t["Value"] for t in (d["Images"][0].get("Tags", []) if d.get("Images") else []) if t["Key"] == "BtfValidated"), "")')
+  ami_arch=$(printf '%s' "$ami_json" | json_get 'd["Images"][0].get("Architecture", "") if d.get("Images") else ""')
+  ami_arch_matches "$ami_arch" || die "AMI $AMI_ID is '${ami_arch:-unknown}' but NODE_ARCH=$NODE_ARCH; --join refuses it. Nothing was changed."
   [ "$btf" = true ] || die "AMI $AMI_ID does not carry BtfValidated=true: no fresh instance from it has passed verification, so --join will not join it. Nothing was changed."
   require_kube_context
   open_evidence append
@@ -206,7 +208,7 @@ log "using INSTANCE_PROFILE=$INSTANCE_PROFILE, NODE_ROLE_ARN=$NODE_ROLE_ARN"
 # Never hard-coded: Canonical republishes "current" under new serials (the image name ends in
 # the serial), so the run records which one it got, and the build host checks that serial's
 # containerd before building anything (scripts/00-preflight.sh).
-BASE_AMI_PARAM="/aws/service/canonical/ubuntu/eks/24.04/${BASE_AMI_K8S_VERSION:-1.36}/stable/current/amd64/hvm/ebs-gp3/ami-id"
+BASE_AMI_PARAM="/aws/service/canonical/ubuntu/eks/24.04/${BASE_AMI_K8S_VERSION:-1.36}/stable/current/${NODE_ARCH}/hvm/ebs-gp3/ami-id"
 log "Step 3/10: resolve the Ubuntu 24.04 EKS base AMI for Kubernetes ${BASE_AMI_K8S_VERSION:-1.36} in $AWS_REGION"
 BASE_AMI_ID=$(aws ssm get-parameter --region "$AWS_REGION" --name "$BASE_AMI_PARAM" --query 'Parameter.Value' --output text)
 [[ "$BASE_AMI_ID" =~ ^ami-[0-9a-f]+$ ]] || die "SSM parameter $BASE_AMI_PARAM did not resolve to an AMI id"
@@ -258,9 +260,9 @@ inbound=$(aws ec2 describe-security-groups --region "$AWS_REGION" --group-ids "$
   --query 'length(SecurityGroups[0].IpPermissions)' --output text)
 [[ "$inbound" == 0 ]] || die "build security group $SECURITY_GROUP_ID has $inbound inbound rule(s); this sample needs none"
 
-log "launching build host $BUILD_NAME from $BASE_AMI_ID (type ${BUILD_INSTANCE_TYPE:-m8i.4xlarge}, ${BUILD_ROOT_VOLUME_GB:-120} GiB root)"
+log "launching build host $BUILD_NAME from $BASE_AMI_ID (type $BUILD_INSTANCE_TYPE, ${BUILD_ROOT_VOLUME_GB:-120} GiB root)"
 BUILD_SPEC="$RUN_STATE_DIR/build-host-launch.json"
-launch_spec render-instance --name "$BUILD_NAME" --image-id "$BASE_AMI_ID" --instance-type "${BUILD_INSTANCE_TYPE:-m8i.4xlarge}" \
+launch_spec render-instance --name "$BUILD_NAME" --image-id "$BASE_AMI_ID" --instance-type "$BUILD_INSTANCE_TYPE" \
   --profile "$INSTANCE_PROFILE" --security-group "$SECURITY_GROUP_ID" --subnet "$BUILD_SUBNET_ID" \
   --root-gb "${BUILD_ROOT_VOLUME_GB:-120}" > "$BUILD_SPEC"
 launch_spec check-instance "$BUILD_SPEC" || die "the build host launch spec $BUILD_SPEC failed its check"
@@ -343,7 +345,7 @@ bash "$SAMPLE_DIR/scripts/00b-stage-bucket.sh" revoke "$STAGE_BUCKET" "$(basenam
 
 # --- Step 7: run the numbered build stages on the build host, in order ---------------------
 log "Step 7/10: run the build stages on $build_id in order (00 -> 10 -> reboot -> 00 -> 20 -> 30 -> 31 -> 35 -> 36 -> 40 -> verify-image)"
-STAGE_ENV="sudo ISSUE10_RUN_DIR=$HOST_BASE/run RUNTIME_ARTIFACTS_DIR=$HOST_BASE/run/runtime SHIM_DEBUG=${SHIM_DEBUG} STAGE_DIR=$HOST_STAGE bash $REMOTE_DIR/scripts"
+STAGE_ENV="sudo NODE_ARCH=$NODE_ARCH ISSUE10_RUN_DIR=$HOST_BASE/run RUNTIME_ARTIFACTS_DIR=$HOST_BASE/run/runtime SHIM_DEBUG=${SHIM_DEBUG} STAGE_DIR=$HOST_STAGE bash $REMOTE_DIR/scripts"
 run_ssm "$build_id" 1800 "$STAGE_ENV/00-preflight.sh" | tee "$EVIDENCE/build-host-preflight-1.txt"
 build_containerd=$(sed -n 's/^  \[build\] CONTAINERD_VERDICT=//p' "$EVIDENCE/build-host-preflight-1.txt" | head -n 1)
 record BUILD_HOST_CONTAINERD "${build_containerd:-<not read>}"
@@ -366,7 +368,7 @@ run_ssm "$build_id" 600  "$STAGE_ENV/31-wire-containerd.sh"
 run_ssm "$build_id" 600  "$STAGE_ENV/35-apparmor.sh"
 run_ssm "$build_id" 600  "$STAGE_ENV/36-hold-packages.sh"
 run_ssm "$build_id" 900  "$STAGE_ENV/40-smoke.sh" | tee "$EVIDENCE/build-host-smoke.txt"
-run_ssm "$build_id" 600  "sudo SHIM_DEBUG=${SHIM_DEBUG} python3 $REMOTE_DIR/scripts/verify-image.py" | tee "$EVIDENCE/build-host-verify-image.txt"
+run_ssm "$build_id" 600  "sudo NODE_ARCH=$NODE_ARCH SHIM_DEBUG=${SHIM_DEBUG} python3 $REMOTE_DIR/scripts/verify-image.py" | tee "$EVIDENCE/build-host-verify-image.txt"
 
 # --- Step 8: bake-prep, then register an AMI from the build host ---------------------------
 log "Step 8/10: sanitize (scripts/50-bake-prep.sh) and register an AMI from $build_id"
@@ -381,6 +383,9 @@ record AMI_ID "$AMI_ID"
 log "AMI $AMI_ID registering; waiting until available (up to AMI_WAIT_SECONDS=${AMI_WAIT_SECONDS})"
 wait_image_available "$AMI_ID" || die "AMI $AMI_ID did not become available (see the warning above); the build host $build_id is still running: ./clean.sh --dry-run lists both"
 log "AMI available: $AMI_ID"
+ami_arch=$(aws ec2 describe-images --region "$AWS_REGION" --image-ids "$AMI_ID" --query 'Images[0].Architecture' --output text) \
+  || die "could not read AMI $AMI_ID's architecture; the build host $build_id is still running: ./clean.sh --dry-run lists both"
+ami_arch_matches "$ami_arch" || die "AMI $AMI_ID is $ami_arch but NODE_ARCH=$NODE_ARCH; the build host $build_id is still running: ./clean.sh --dry-run lists both"
 log "terminating the build host $build_id (the AMI carries the image now)"
 aws ec2 terminate-instances --region "$AWS_REGION" --instance-ids "$build_id" >/dev/null
 aws ec2 wait instance-terminated --region "$AWS_REGION" --instance-ids "$build_id"

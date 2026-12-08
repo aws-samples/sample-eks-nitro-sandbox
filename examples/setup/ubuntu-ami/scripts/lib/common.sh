@@ -54,6 +54,11 @@ fi
 : "${CLUSTER_NAME:=sandbox-demo}"   # the home page's default; the shell's own value wins
 : "${RESOURCE_PREFIX:=ubuntu-ami-sample}"
 : "${TAGS_OWNER_KEY:=ManagedBy}"
+# An optional extra tag on every resource a run creates, for an account whose own policy needs one
+# (for example one that removes untagged resources). Both or neither; unset by default.
+: "${EXTRA_TAG_KEY:=}"; : "${EXTRA_TAG_VALUE:=}"
+{ [ -z "$EXTRA_TAG_KEY" ] && [ -z "$EXTRA_TAG_VALUE" ]; } || { [ -n "$EXTRA_TAG_KEY" ] && [ -n "$EXTRA_TAG_VALUE" ]; } \
+  || die "set EXTRA_TAG_KEY and EXTRA_TAG_VALUE together, or neither"
 : "${TAGS_OWNER_VALUE:=$RESOURCE_PREFIX}"
 : "${NAMESPACE:=ubuntu-ami-sample}"
 : "${KERNEL_VERSION:=6.18.56}"
@@ -62,6 +67,25 @@ fi
 : "${KERNEL_LOCALVERSION:=-nitro-ga}"
 : "${EROFS_UTILS_VERSION:=1.8.10}"
 : "${RUNTIME_ARTIFACTS_DIR:=$ISSUE10_RUN_DIR/runtime}"
+
+# Architecture: amd64 (x86_64) by default, or arm64 (Graviton). It picks the base AMI, the
+# sources.lock blocks (runtime release, guest image, Firecracker) and the instance types. The AMI's
+# architecture is the build host's, so a type of the other architecture is refused, before any call.
+: "${NODE_ARCH:=amd64}"
+case "$NODE_ARCH" in amd64|arm64) ;; *) die "NODE_ARCH must be amd64 or arm64, got '$NODE_ARCH'" ;; esac
+export NODE_ARCH
+case "$NODE_ARCH" in
+  amd64) : "${BUILD_INSTANCE_TYPE:=m8i.4xlarge}"; : "${VERIFY_INSTANCE_TYPE:=m8i.xlarge}"; : "${NODE_INSTANCE_TYPE:=m8i.xlarge}" ;;
+  arm64) : "${BUILD_INSTANCE_TYPE:=m8g.4xlarge}"; : "${VERIFY_INSTANCE_TYPE:=m8g.xlarge}"; : "${NODE_INSTANCE_TYPE:=m8g.xlarge}" ;;
+esac
+arch_matches_type() { # arch_matches_type <instance type>: Graviton families have a 'g' after the generation (m8g, c7gn)
+  local graviton=0; [[ "$1" =~ ^[a-z]+[0-9]+g[a-z]*\.[a-z0-9]+$ ]] && graviton=1
+  { [ "$NODE_ARCH" = arm64 ] && [ "$graviton" = 1 ]; } || { [ "$NODE_ARCH" = amd64 ] && [ "$graviton" = 0 ]; }
+}
+for __t in BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE; do
+  arch_matches_type "${!__t}" || die "$__t '${!__t}' is not a $NODE_ARCH instance type; set NODE_ARCH to match, or pick a matching type"
+done
+unset __t
 
 # Every local runtime directory must sit where nothing is one `git add` from publication
 # (AGENTS.md: "Keep local files in the repository's tmp/ ... Never put them in a sample folder
@@ -209,7 +233,9 @@ reserve_run_dir() {
 # equal this run's values (a missing line is a mismatch, so a record written before the cluster
 # and Region were recorded is refused too). Otherwise it stops, naming the field and both values,
 # before any call is made.
-RUN_RECORD_KEYS="RUN_ID RESOURCE_PREFIX NODEGROUP_NAME NAMESPACE CLUSTER_NAME AWS_REGION"
+RUN_RECORD_KEYS="RUN_ID RESOURCE_PREFIX NODEGROUP_NAME NAMESPACE CLUSTER_NAME AWS_REGION NODE_ARCH"
+# ami_arch_matches <EC2 architecture>: 0 when it is NODE_ARCH's (x86_64 for amd64, arm64 for arm64).
+ami_arch_matches() { case "$NODE_ARCH:$1" in amd64:x86_64|arm64:arm64) return 0 ;; *) return 1 ;; esac; }
 write_run_record() { # write_run_record: the record setup.sh writes when it reserves the run
   local k
   for k in $RUN_RECORD_KEYS; do printf '%s=%s\n' "$k" "${!k}"; done > "$RUN_STATE_DIR/run-state.env"
@@ -319,7 +345,8 @@ sys.exit(0 if json.dumps(doc, sort_keys=True) == json.dumps(json.loads(sys.argv[
 ' "$1"
 }
 # run_tags_cli: both tags, as the items a shorthand TagSpecifications Tags=[...] list takes.
-run_tags_cli() { printf '{Key=%s,Value=%s},{Key=%s,Value=%s}' "$TAGS_OWNER_KEY" "$TAGS_OWNER_VALUE" "$TAGS_RUN_KEY" "$RUN_ID"; }
+run_tags_cli() { printf '{Key=%s,Value=%s},{Key=%s,Value=%s}' "$TAGS_OWNER_KEY" "$TAGS_OWNER_VALUE" "$TAGS_RUN_KEY" "$RUN_ID"
+  [ -z "$EXTRA_TAG_KEY" ] || printf ',{Key=%s,Value=%s}' "$EXTRA_TAG_KEY" "$EXTRA_TAG_VALUE"; }
 # tags_match: read an AWS tag list ([{"Key":..,"Value":..}] or a {key: value} map) as JSON on
 # stdin; 0 only when it carries ManagedBy=<RESOURCE_PREFIX> AND RunId=<RUN_ID>.
 tags_match() {
@@ -356,7 +383,8 @@ json_pick() {
 launch_spec() {
   local cmd="$1"; shift
   python3 "$SAMPLE_DIR/scripts/lib/launch_spec.py" "$cmd" "$@" \
-    --owner-key "$TAGS_OWNER_KEY" --owner-value "$TAGS_OWNER_VALUE" --run-key "$TAGS_RUN_KEY" --run-id "$RUN_ID"
+    --owner-key "$TAGS_OWNER_KEY" --owner-value "$TAGS_OWNER_VALUE" --run-key "$TAGS_RUN_KEY" --run-id "$RUN_ID" \
+    ${EXTRA_TAG_KEY:+--extra-key "$EXTRA_TAG_KEY" --extra-value "$EXTRA_TAG_VALUE"}
 }
 # --- The cluster kubectl talks to ----------------------------------------------------------------
 # Every kubectl call goes through kc, which always passes --context "$KUBE_CONTEXT". KUBE_CONTEXT
@@ -421,25 +449,30 @@ aws_err_is() {
 # nothing when the id or field is not found, so callers can fail closed rather than build
 # with an empty pin.
 lock_field() { # lock_field <id> <field>
-  local id="$1" field="$2" in_block=0 val=""
-  while IFS='=' read -r k v; do
-    case "$k" in
-      id) if [[ "$v" == "$id" ]]; then in_block=1; else in_block=0; fi ;;
-      "") in_block=0 ;;
-      "$field") [[ "$in_block" == 1 ]] && { val="$v"; } ;;
-    esac
-  done < "$LOCK_FILE"
+  local val
+  val="$(awk -F= -v id="$1" -v field="$2" -v arch="$NODE_ARCH" '
+    function flush() { if (bid == id && (barch == "" || barch == arch) && bval != "") val = bval; bid = ""; barch = ""; bval = "" }
+    /^$/ { flush(); next }
+    $1 == "id" { bid = substr($0, 4) }
+    $1 == "arch" { barch = substr($0, 6) }
+    $1 == field { bval = substr($0, length(field) + 2) }
+    END { flush(); print val }
+  ' "$LOCK_FILE")"
   [[ -n "$val" ]] || return 1
   printf '%s\n' "$val"
 }
 
-# lock_ids_where <field> <value> : print, in file order, the id of every LOCK_FILE block whose
-# <field> line is exactly <field>=<value> (for example `lock_ids_where kind signed-archive`).
+# lock_ids_where <field> <value> : print, in file order, the id of every LOCK_FILE block for NODE_ARCH
+# (a block with no arch= counts for both) whose <field> line is exactly <field>=<value> (for example
+# `lock_ids_where kind signed-archive`). A block with arch= is read only when it equals NODE_ARCH.
 lock_ids_where() { # lock_ids_where <field> <value>
-  awk -F= -v f="$1" -v want="$2" '
-    /^id=/ { id = substr($0, 4) }
-    /^$/   { id = "" }
-    index($0, f "=") == 1 && substr($0, length(f) + 2) == want && id != "" { print id }
+  awk -F= -v f="$1" -v want="$2" -v arch="$NODE_ARCH" '
+    function flush() { if (bid != "" && hit && (barch == "" || barch == arch)) print bid; bid = ""; barch = ""; hit = 0 }
+    /^$/ { flush(); next }
+    $1 == "id" { bid = substr($0, 4) }
+    $1 == "arch" { barch = substr($0, 6) }
+    index($0, f "=") == 1 && substr($0, length(f) + 2) == want { hit = 1 }
+    END { flush() }
   ' "$LOCK_FILE"
 }
 

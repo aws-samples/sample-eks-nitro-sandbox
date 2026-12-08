@@ -381,7 +381,7 @@ def eif(release):
     head += struct.pack(">32Q", *(offs + [0] * (32 - len(offs)))) + struct.pack(">32Q", *(sizes + [0] * (32 - len(sizes))))
     return head + struct.pack(">II", 0, 0) + body
 open(f"{work}/eif-host.eif", "wb").write(eif("6.18.56-nitro-ga"))
-blocks = open(lock).read().split("\n\n")
+blocks = [b for b in open(lock).read().split("\n\n") if re.search(r"^arch=(.*)$", b, re.M) is None or re.search(r"^arch=(.*)$", b, re.M)[1] == os.environ.get("NODE_ARCH", "amd64")]
 field = lambda b, k: (re.search(rf"^{k}=(.*)$", b, re.M) or [None, None])[1]
 pins, signed = {}, None
 for i, b in enumerate(blocks):

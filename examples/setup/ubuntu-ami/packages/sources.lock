@@ -24,7 +24,10 @@
 # Extra keys some blocks carry:
 #   file=      the file name the input is fetched under
 #   subject=   (kernel patch) the commit subject the applied patch must carry
-#   arch=      the architecture the input is for (x86_64 or amd64, as its publisher names it)
+#   arch=      the architecture the block is for: amd64 or arm64 (NODE_ARCH's values). A block with
+#              arch= is read only when it equals NODE_ARCH, so two blocks may share one id, one per
+#              architecture; a block with no arch= (the kernel, the patch, erofs-utils) is read for both.
+#              The publishers' own spellings (x86_64, aarch64) stay in the URLs and member names.
 #   install=   "<absolute path> <octal mode>" on the node, or "none"
 #   guest_kernel= (guest boot image) the guest kernel release inside it: what uname -r prints in
 #              a sandbox pod; scripts/verify-image.py reads it out of the staged EIF and requires
@@ -45,7 +48,21 @@
 id=base-ami-ubuntu-2404
 kind=ssm-ami
 ref=k8s-1.36
+arch=amd64
 source=/aws/service/canonical/ubuntu/eks/24.04/1.36/stable/current/amd64/hvm/ebs-gp3/ami-id
+sha256=n/a
+verify=Resolved via `aws ssm get-parameter --name <source>` for the build Region. The AMI is
+  signed by Canonical/AWS; there is no separate SHA-256 to pin. setup.sh records the
+  resolved image name, serial and AMI ID it actually used in the run's private evidence
+  (under the repository's tmp/), not on the image; this lock file pins the Kubernetes
+  version, not a Region-specific AMI ID.
+status=available
+
+id=base-ami-ubuntu-2404
+kind=ssm-ami
+ref=k8s-1.36
+arch=arm64
+source=/aws/service/canonical/ubuntu/eks/24.04/1.36/stable/current/arm64/hvm/ebs-gp3/ami-id
 sha256=n/a
 verify=Resolved via `aws ssm get-parameter --name <source>` for the build Region. The AMI is
   signed by Canonical/AWS; there is no separate SHA-256 to pin. setup.sh records the
@@ -113,7 +130,7 @@ status=available
 id=runtime-release
 kind=signed-archive
 ref=0.1.4274.0
-arch=x86_64
+arch=amd64
 file=nitro-sandboxes-runtime.tar.gz
 source=https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/x86_64/nitro-sandboxes-runtime.tar.gz
 sha256=abc1d0032014f763715c2829ef1a104d768c3e0a76fa91cd2668d87678db3c57
@@ -129,14 +146,48 @@ verify=The downloaded SHA256SUM (not the copy inside the archive) is the file AW
   the same key is still refused. Pinned to the version, never `latest`.
 status=available
 
+id=runtime-release
+kind=signed-archive
+ref=0.1.4274.0
+arch=arm64
+file=nitro-sandboxes-runtime.tar.gz
+source=https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/nitro-sandboxes-runtime.tar.gz
+sha256=b1b5d62260b0a56ab6c8d04a3fd92d97a44e74781f56d87bf6eec26d013c7907
+manifest=https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/SHA256SUM
+manifest_sha256=5619221756c14cf90444bbabe9fa6546ac6b849f585dbbcbb59ebcf207cf7920
+signature=https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/SHA256SUM.sig
+public_key=nitro-sandboxes-runtime-v1.pub
+public_key_sha256=8b61298c0cb361b352063eb4ae8c89d38270d6f8e96131ef93f238aba6137256
+verify=The downloaded SHA256SUM (not the copy inside the archive) is the file AWS signs: its
+  ECDSA P-384 signature SHA256SUM.sig verifies with `openssl dgst -sha384 -verify` against the
+  public key the User Guide prints, committed beside this file. The manifest's own SHA-256,
+  the archive's and the shim's are pinned here as well, so a different release signed with
+  the same key is still refused. Pinned to the version, never `latest`.
+status=available
+
 id=runtime-shim
 kind=archive-member
 archive=runtime-release
 ref=0.1.4274.0
+arch=amd64
 file=containerd-shim-nitro-sandbox-v2
 member=containerd-shim-nitro-sandbox-v2
 source=member of runtime-release
 sha256=fe86bb80bdd69443135300105ce20bc2d1e6f24ef97591f9a5da7ab56a3c67c3
+install=/usr/sbin/containerd-shim-nitro-sandbox-v2 0755
+verify=Its line in the signed SHA256SUM and this pin must agree. The shim also serves the CRI
+  proxy (cri-proxy subcommand).
+status=available
+
+id=runtime-shim
+kind=archive-member
+archive=runtime-release
+ref=0.1.4274.0
+arch=arm64
+file=containerd-shim-nitro-sandbox-v2
+member=containerd-shim-nitro-sandbox-v2
+source=member of runtime-release
+sha256=1350961e87657f6519d91e581d8cf3f8e09f58b673a9608cca61c930ac084df9
 install=/usr/sbin/containerd-shim-nitro-sandbox-v2 0755
 verify=Its line in the signed SHA256SUM and this pin must agree. The shim also serves the CRI
   proxy (cri-proxy subcommand).
@@ -163,6 +214,21 @@ verify=The Enclave Image File: the guest kernel, its command line and the Nitro 
   2026-11-13); scripts/verify-image.py reads it again from the staged copy.
 status=available
 
+id=guest-image-eif
+kind=sidecar-file
+ref=1.36.5/2026-11-06
+arch=arm64
+file=nitro-sandbox-guest.eif
+source=https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest.eif
+sidecar=https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest.eif.sha256
+sha256=ce4cf5a276c2378e8d5111f7b7eab29a3e3d129d8e5be720ef34915d375be3fe
+guest_kernel=6.18.56
+install=/var/lib/nitro-sandbox-images/latest.eif 0644
+verify=The Enclave Image File: the guest kernel, its command line and the Nitro Sandbox agent.
+  guest_kernel is the release its bzImage setup header names (read offline from this file on
+  2026-11-13); scripts/verify-image.py reads it again from the staged copy.
+status=available
+
 id=guest-image-disk
 kind=sidecar-file
 ref=1.36.5/2026-11-06
@@ -175,10 +241,23 @@ install=/var/lib/nitro-sandbox-images/latest-disk.img 0644
 verify=The guest root disk (2 GiB); rootfs.ext4 is a symlink to it, beside the EIF.
 status=available
 
+id=guest-image-disk
+kind=sidecar-file
+ref=1.36.5/2026-11-06
+arch=arm64
+file=nitro-sandbox-guest-disk.img
+source=https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest-disk.img
+sidecar=https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest-disk.img.sha256
+sha256=1ba6fe4ca9448df99fc528c56b40fa48291bb88ac5a35dbf1a984b90bf86f9a2
+install=/var/lib/nitro-sandbox-images/latest-disk.img 0644
+verify=The guest root disk (2 GiB); rootfs.ext4 is a symlink to it, beside the EIF.
+status=available
+
 # --- 7. Firecracker and jailer (the open source Firecracker project, GitHub release) ---------
 id=firecracker-release
 kind=sidecar-file
 ref=v1.18.0
+arch=amd64
 file=firecracker-v1.18.0-x86_64.tgz
 source=https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz
 sidecar=https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz.sha256.txt
@@ -188,10 +267,24 @@ verify=The release's .sha256.txt and this pin must agree. The User Guide asks fo
   later; this sample pins v1.18.0.
 status=available
 
+id=firecracker-release
+kind=sidecar-file
+ref=v1.18.0
+arch=arm64
+file=firecracker-v1.18.0-aarch64.tgz
+source=https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-aarch64.tgz
+sidecar=https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-aarch64.tgz.sha256.txt
+sha256=2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2
+install=none
+verify=The release's .sha256.txt and this pin must agree. The User Guide asks for v1.18.0 or
+  later; this sample pins v1.18.0.
+status=available
+
 id=firecracker
 kind=archive-member
 archive=firecracker-release
 ref=v1.18.0
+arch=amd64
 file=firecracker
 member=release-v1.18.0-x86_64/firecracker-v1.18.0-x86_64
 source=member of firecracker-release
@@ -200,14 +293,41 @@ install=/usr/bin/firecracker 0755
 verify=The value the release tarball's own SHA256SUMS lists for this member.
 status=available
 
+id=firecracker
+kind=archive-member
+archive=firecracker-release
+ref=v1.18.0
+arch=arm64
+file=firecracker
+member=release-v1.18.0-aarch64/firecracker-v1.18.0-aarch64
+source=member of firecracker-release
+sha256=6f9e08df0a0072e3e7086c51ff434c034d705845e349175a01beb3f9cc025ce3
+install=/usr/bin/firecracker 0755
+verify=The value the release tarball's own SHA256SUMS lists for this member.
+status=available
+
 id=jailer
 kind=archive-member
 archive=firecracker-release
 ref=v1.18.0
+arch=amd64
 file=jailer
 member=release-v1.18.0-x86_64/jailer-v1.18.0-x86_64
 source=member of firecracker-release
 sha256=ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460
+install=/usr/bin/jailer 0755
+verify=The value the release tarball's own SHA256SUMS lists for this member.
+status=available
+
+id=jailer
+kind=archive-member
+archive=firecracker-release
+ref=v1.18.0
+arch=arm64
+file=jailer
+member=release-v1.18.0-aarch64/jailer-v1.18.0-aarch64
+source=member of firecracker-release
+sha256=7ea8f46abdc6f1d1a0b58ce89ce6ca38be8a292a43d7e61cf88275318263c540
 install=/usr/bin/jailer 0755
 verify=The value the release tarball's own SHA256SUMS lists for this member.
 status=available

@@ -331,7 +331,8 @@ def handle(state, service, op, sub, opts):
             n = len(e["images"]) + 1
             img = {"ImageId": f"ami-0fa{n:03d}", "Name": one(opts, "name"), "State": "pending", "Reads": 0,
                    "PendingReads": state.get("image", {}).get("pending_reads", 0),
-                   "Final": state.get("image", {}).get("final", "available"), "Tags": []}
+                   "Final": state.get("image", {}).get("final", "available"), "Tags": [],
+                   "Architecture": os.environ.get("FAKE_AWS_IMAGE_ARCH", "x86_64")}
             snap = {"SnapshotId": f"snap-fakerun{n:03d}", "VolumeSize": 120, "Tags": []}
             for ts in opts.get("tag-specifications", []):
                 if ts.startswith("ResourceType=image,"):

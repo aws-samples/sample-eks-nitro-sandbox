@@ -46,6 +46,7 @@ NODE_MANAGED=(
   arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
 )
 TAGS=("Key=${TAGS_OWNER_KEY},Value=${TAGS_OWNER_VALUE}" "Key=${TAGS_RUN_KEY},Value=${RUN_ID}")
+[ -z "$EXTRA_TAG_KEY" ] || TAGS+=("Key=${EXTRA_TAG_KEY},Value=${EXTRA_TAG_VALUE}")
 ERR=$(mktemp); trap 'rm -f "$ERR"' EXIT
 
 # The trust policy as IAM is given it: the file without the human-readable "Comment" key.

@@ -192,7 +192,7 @@ read -r -a NODE_SUBNET_ARR <<< "$NODE_SUBNET_IDS"
 [[ "${#NODE_SUBNET_ARR[@]}" -gt 0 ]] || die "NODE_SUBNET_IDS is empty; set it in config.env"
 
 LT_DATA="$RUN_STATE_DIR/nodegroup-launch-template.json"
-launch_spec render-lt --name "$NODEGROUP_NAME" --image-id "$AMI_ID" --instance-type "${NODE_INSTANCE_TYPE:-m8i.xlarge}" \
+launch_spec render-lt --name "$NODEGROUP_NAME" --image-id "$AMI_ID" --instance-type "$NODE_INSTANCE_TYPE" \
   --user-data-file "$USER_DATA_FILE" > "$LT_DATA"
 launch_spec check-lt "$LT_DATA" || die "the launch template data $LT_DATA failed its check"
 
@@ -216,7 +216,7 @@ aws eks create-nodegroup \
   --scaling-config "minSize=${NODE_COUNT:-1},maxSize=${NODE_COUNT:-1},desiredSize=${NODE_COUNT:-1}" \
   --launch-template "id=$lt_id" \
   --taints "key=${TAINT_KEY},value=${TAINT_VALUE},effect=NO_SCHEDULE" \
-  --tags "${TAGS_OWNER_KEY}=${TAGS_OWNER_VALUE},${TAGS_RUN_KEY}=${RUN_ID}" \
+  --tags "${TAGS_OWNER_KEY}=${TAGS_OWNER_VALUE},${TAGS_RUN_KEY}=${RUN_ID}${EXTRA_TAG_KEY:+,${EXTRA_TAG_KEY}=${EXTRA_TAG_VALUE}}" \
   --output json >/dev/null
 
 log "waiting for node group to become ACTIVE (this can take several minutes)"

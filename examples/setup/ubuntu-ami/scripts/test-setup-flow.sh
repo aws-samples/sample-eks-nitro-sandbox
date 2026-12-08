@@ -286,6 +286,38 @@ assert len(pre) == 2, len(pre)
 assert "--after-reboot" not in pre[0] and "00-preflight.sh --after-reboot" in pre[1], pre
 PY
 cp "$FAKE_AWS_STATE" "$WORK/after-ami.json"; cp -a "$ISSUE10_RUN_DIR/out" "$WORK/after-ami-out"
+# --- NODE_ARCH=arm64, in the real setup.sh --------------------------------------------------------
+# ACCEPT: the arm64 base AMI parameter is read, the build host is a Graviton type, the AMI is arm64.
+# REJECT: an amd64 AMI under NODE_ARCH=arm64 stops the run; an x86_64 build type under arm64 stops it
+# before any AWS call; an arm64 AMI under the default amd64 stops it too.
+NODE_ARCH=arm64 python3 "$HERE/testlib/fixture_inputs.py" "$FX" "$WORK/fixture-arm64.lock"
+ARM_RESULTS="${BUILD_RESULTS//current\/amd64/current\/arm64}"
+st ami-arm64 "${ARM_RESULTS/@KERNEL@/Success}"
+SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" FAKE_AWS_IMAGE_ARCH=arm64)
+rc=0; su ami-arm64 --ami-only || rc=$?
+check "ACCEPT NODE_ARCH=arm64: steps 1 to 9 complete on an arm64 AMI" 0 "$rc" "$WORK/ami-arm64.log" '--ami-only: done\. AMI ami-0fa002 is verified'
+grep -q 'current/arm64/hvm/ebs-gp3/ami-id' "$WORK/ami-arm64.calls.jsonl" && ! grep -q 'current/amd64/hvm' "$WORK/ami-arm64.calls.jsonl"
+ok "  ... the arm64 Ubuntu base AMI parameter was read, not the amd64 one" $?
+grep -q 'm8g.4xlarge' "$WORK/ami-arm64.calls.jsonl" && grep -q 'm8g.xlarge' "$WORK/ami-arm64.calls.jsonl" && ! grep -q 'm8i' "$WORK/ami-arm64.calls.jsonl"
+ok "  ... the build host and the verification instance are Graviton types" $?
+grep -q 'NODE_ARCH=arm64' "$WORK/ami-arm64.calls.jsonl"; ok "  ... every build-host stage was sent with NODE_ARCH=arm64" $?
+st ami-arm64-wrongami "${ARM_RESULTS/@KERNEL@/Success}"
+SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" FAKE_AWS_IMAGE_ARCH=x86_64)
+rc=0; su ami-arm64-wrongami --ami-only || rc=$?
+check "REJECT NODE_ARCH=arm64 when the registered AMI is x86_64" 1 "$rc" "$WORK/ami-arm64-wrongami.log" 'is x86_64 but NODE_ARCH=arm64'
+st ami-arm64-badtype "${ARM_RESULTS/@KERNEL@/Success}"
+SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" BUILD_INSTANCE_TYPE=m8i.4xlarge)
+rc=0; su ami-arm64-badtype --ami-only || rc=$?
+check "REJECT NODE_ARCH=arm64 with the x86_64 build type m8i.4xlarge, before any AWS call" 1 "$rc" "$WORK/ami-arm64-badtype.log" "BUILD_INSTANCE_TYPE 'm8i.4xlarge' is not a arm64 instance type"
+[ ! -s "$WORK/ami-arm64-badtype.calls.jsonl" ]; ok "  ... no AWS call was made" $?
+# The fixture files are regenerated with a new signing key each time: put the amd64 set back, which
+# every later case in this file reads.
+python3 "$HERE/testlib/fixture_inputs.py" "$FX" "$WORK/fixture.lock"
+st ami-amd64-wrongami "${BUILD_RESULTS/@KERNEL@/Success}"
+SU_ENV=(FAKE_AWS_IMAGE_ARCH=arm64)
+rc=0; su ami-amd64-wrongami --ami-only || rc=$?
+check "REJECT the default NODE_ARCH=amd64 when the registered AMI is arm64" 1 "$rc" "$WORK/ami-amd64-wrongami.log" 'is arm64 but NODE_ARCH=amd64'
+SU_ENV=()
 st ami-kfail "${BUILD_RESULTS/@KERNEL@/Failed}"
 rc=0; su ami-kfail --ami-only || rc=$?
 check "REJECT --ami-only when the kernel stage ends Failed after polling: it stops" 1 "$rc" "$WORK/ami-kfail.log" 'SSM AWS-RunShellScript failed on i-fakerun001 \(status Failed\)'
@@ -415,7 +447,7 @@ if [ -n "${REAL_RUN_STATE:-}" ]; then
     export REAL_ID REAL_AMI
     join_state j-real 'e = __import__("os").environ
 s["ec2"]["images"].append({"ImageId": e["REAL_AMI"], "Name": "real-run", "State": "available",
-    "Tags": [{"Key": "ManagedBy", "Value": "ubuntu-ami-sample"}, {"Key": "RunId", "Value": e["REAL_ID"]}, {"Key": "BtfValidated", "Value": "true"}]})'
+    "Tags": [{"Key": "ManagedBy", "Value": "ubuntu-ami-sample"}, {"Key": "RunId", "Value": e["REAL_ID"]}, {"Key": "BtfValidated", "Value": "true"}], "Architecture": "x86_64"})'
     RD="$ISSUE10_RUN_DIR/out/runs/$REAL_ID"; mkdir -p "$RD"
     cp "$REAL_RUN_STATE" "$RD/run-state.env"
     sed "s/$RUNID/$REAL_ID/g" "$ISSUE10_RUN_DIR/out/runs/$RUNID/iam.env" > "$RD/iam.env"   # synthetic: the fake's account
@@ -429,6 +461,7 @@ s["ec2"]["images"].append({"ImageId": e["REAL_AMI"], "Name": "real-run", "State"
       check "REJECT the REAL record as it was written before F1: it has no CLUSTER_NAME line" 1 "$rc" "$WORK/j-real-old.log" \
         'has no CLUSTER_NAME line, but this run has CLUSTER_NAME=example-cluster'
       printf 'CLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\n' >> "$RD/run-state.env"
+      printf 'NODE_ARCH=amd64\n' >> "$RD/run-state.env"
     fi
     rc=0; su j-real --join || rc=$?
     grep -q -- "--join: run $REAL_ID, AMI " "$WORK/j-real.log" && grep -q 'Step 10/10: join' "$WORK/j-real.log"
