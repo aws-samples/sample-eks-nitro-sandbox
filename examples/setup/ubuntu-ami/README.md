@@ -385,9 +385,33 @@ $ aws ec2 describe-images --image-ids ami-0d40910e8bd96a95b --query 'Images[0].[
 ```
 
 `./test.sh` ran against this node and passed all 53 of its checks: the host requirements, the
-AppArmor profile, and the guest boundary (the sandbox pod ran guest kernel `6.18.56`, the
-ordinary pod the host's `6.18.56-nitro-ga`). The
-[Evidence](#evidence) section below shows each of those checks from the x86_64 run.
+AppArmor profile, and the guest boundary. The sandbox pod boots its own guest kernel and sees
+virtio disks, where the ordinary pod shows the host's kernel and NVMe device (excerpt of the
+run's `./test.sh` output):
+
+```text
+== 5/7 guest boundary: kernel and block devices, ordinary pod vs isolated-sandbox pod =====
+  ordinary pod kernel:         6.18.56-nitro-ga
+  ordinary pod /sys/block:     loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 loop8 loop9 nvme0n1
+  isolated-sandbox kernel:     6.18.56
+  isolated-sandbox /sys/block: dm-0 vda vdb vdc
+  PASS  the sandbox pod runs the guest kernel 6.18.56, not the host's
+  PASS  the sandbox pod's kernel is the AMI's GuestKernelRelease tag (6.18.56)
+  PASS  the sandbox pod sees virtio vd* devices and no nvme*
+```
+
+The validation sandbox carries `sandbox.amazonaws.com/network-isolated: "true"` and has only
+loopback and no route (excerpt):
+
+```text
+== 7/7 the validation sandbox has no network ============================================
+  sandbox interfaces (/sys/class/net, operstate): dummy0 down, lo unknown
+  sandbox IPv4 routes (/proc/net/route): none (header line only)
+  sandbox TCP connect to that ClusterIP on 443: errno=ENETUNREACH (Network is unreachable)
+  ordinary pod TCP connect to that ClusterIP on 443: connected
+```
+
+The [Evidence](#evidence) section below shows the same checks from the x86_64 run.
 
 The architecture checks run with no AWS account, both ways, and are part of the
 [Clusterless checks](#clusterless-checks):
