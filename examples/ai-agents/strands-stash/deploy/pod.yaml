@@ -8,6 +8,9 @@ metadata:
     app.kubernetes.io/managed-by: strands-stash
   annotations:
     kubectl.kubernetes.io/default-container: agent
+    # The mounts live on this pod's disk and nothing recreates a bare pod, so node
+    # consolidation must not evict it (EKS Auto Mode evicted it as "Underutilized" once).
+    karpenter.sh/do-not-disrupt: "true"
 spec:
   runtimeClassName: isolated-sandbox   # <-- the Nitro sandbox
   serviceAccountName: strands-stash    # associated with the role through EKS Pod Identity

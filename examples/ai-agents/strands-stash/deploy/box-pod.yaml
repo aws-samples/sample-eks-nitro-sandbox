@@ -8,6 +8,8 @@ metadata:
   labels:
     app: strands-stash-box
     app.kubernetes.io/managed-by: strands-stash
+  annotations:
+    karpenter.sh/do-not-disrupt: "true"   # a bare pod; see pod.yaml
 spec:
   runtimeClassName: isolated-sandbox
   serviceAccountName: strands-stash
