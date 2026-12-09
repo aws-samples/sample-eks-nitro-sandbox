@@ -114,31 +114,42 @@ cp .env.example .env     # edit it if your cluster, Region or namespace differ
 ```
 
 ```text
-== 1/8 checks
+== 1/9 checks
 account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context sandbox-demo, namespace strands-stash
 
-== 2/8 namespace
+== 2/9 namespace
 namespace/strands-stash created
 
-== 3/8 image
+== 3/9 image
 
-  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:13a4752d79891063
+  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:d78198dc400f76f8
 
-== 4/8 AgentCore Memory
+== 4/9 AgentCore Memory, two of them
   memory strands_stash_memory-<ID> is ACTIVE
+  memory strands_stash_team-SJIQZi9tqZ is ACTIVE
 
-== 5/8 AgentCore Gateway with a web-search target
-  Gateway strands-stash-gw-<ID> is READY with the target web-search
+== 5/9 knowledge base over the runbooks
+  knowledge base TTGU2RPO0I is ACTIVE
+  data source CXFHXHQ5X3 is AVAILABLE
+  ingestion job LCO1UVYGCG is COMPLETE
+  knowledge base TTGU2RPO0I is ready, in bucket strands-stash-kb-<ACCOUNT_ID>-us-west-2
 
-== 6/8 the role, and Pod Identity
+== 6/9 AgentCore Gateway with a web-search and a knowledge-base target
+  Gateway strands-stash-gw-<ID> is READY with the targets web-search and managed-kb
+
+== 7/9 the role, and Pod Identity
 <ASSOCIATION_ID>
 
-== 7/8 the Stash configs
+== 8/9 the Stash configs, and the token for the remote source
 
-== 8/8 the pod, and a check of the tags
+== 9/9 the pod, and a check of the tags
   ECR repository: ManagedBy=strands-stash, auto-delete=no
   IAM role: ManagedBy=strands-stash, auto-delete=no
   AgentCore memory: ManagedBy=strands-stash, auto-delete=no
+  AgentCore team memory: ManagedBy=strands-stash, auto-delete=no
+  Knowledge base: ManagedBy=strands-stash, auto-delete=no
+  Knowledge base role: ManagedBy=strands-stash, auto-delete=no
+  Knowledge base bucket: ManagedBy=strands-stash, auto-delete=no
   Gateway role: ManagedBy=strands-stash, auto-delete=no
   AgentCore Gateway: ManagedBy=strands-stash, auto-delete=no
   Pod Identity association <ASSOCIATION_ID>: ManagedBy=strands-stash, auto-delete=no
@@ -234,6 +245,9 @@ metadata:
     app.kubernetes.io/managed-by: strands-stash
   annotations:
     kubectl.kubernetes.io/default-container: agent
+    # The mounts live on this pod's disk and nothing recreates a bare pod, so node
+    # consolidation must not evict it (EKS Auto Mode evicted it as "Underutilized" once).
+    karpenter.sh/do-not-disrupt: "true"
 spec:
   runtimeClassName: isolated-sandbox   # <-- the Nitro sandbox
   serviceAccountName: strands-stash    # associated with the role through EKS Pod Identity
@@ -334,16 +348,16 @@ kubectl -n $NAMESPACE delete pod ordinary
 ```text
 == strands-stash
 kernel:  6.18.62 #1 SMP PREEMPT_DYNAMIC Fri Nov 13 22:09:34 UTC 2026
-uptime:  48.25 s
+uptime:  44.82 s
 product: m8a.enclave
 disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc
-age: 2026-12-08T22:26:30Z
+age: 2026-12-09T00:56:40Z
 == ordinary
 kernel:  6.18.62 #2 SMP PREEMPT_DYNAMIC Fri Nov 13 22:13:38 UTC 2026
-uptime:  64.16 s
+uptime:  62.24 s
 product: m8a.large
 disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 nvme0n1 nvme1n1 zram0
-age: 2026-12-08T22:27:19Z
+age: 2026-12-09T00:57:27Z
 ```
 
 The sandbox pod reports its own kernel build (`#1`, where the ordinary pod on the node
@@ -526,7 +540,7 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 **Service with most P1 incidents:** **ledger** (7 P1 incidents)
 
 **Latest P1 incident:** **INC-0208**
-- Opened: 2026-11-19T19:27:00Z
+- Opened: 2026-11-19 at 19:27 UTC
 - Root cause: **upstream dependency timed out**
 - State: mitigated
 - Region: us-east-1
@@ -536,16 +550,16 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 2. Open the circuit breaker so callers fail fast, then raise the timeout only if the dependency is healthy
 3. Page the dependency's on-call team with the failing request ids
 
-I've saved a note with all this information for future reference.
+I've saved a note with all these details at `/stash/ops/local/memories/oncall-1/ledger-p1-incidents.md`.
 
-turns: 7  input tokens: 64855  seconds: 17.4
+turns: 7  input tokens: 64855  seconds: 17.8
 tool calls:
   ticketing__export_incidents  {}
   shell  {"command": "jq '[.[] | select(.severity == \"P1\")] | group_by(.service) | map({service: .[0].service, count:
   shell  {"command": "jq '[.[] | select(.severity == \"P1\" and .service == \"ledger\")] | sort_by(.opened_at) | revers
   shell  {"command": "ls -la /stash/ops/plugin/runbooks/"}
   read  {"path": "/stash/ops/plugin/runbooks/upstream-dependency-timed-out.md"}
-  save_note  {"topic": "ledger-p1-incidents", "body": "# Ledger service had most P1 incidents (7 total), latest was INC-020
+  save_note  {"topic": "ledger-p1-incidents", "body": "# Ledger service had most P1 incidents (7 total); latest was INC-020
 ```
 
 Abridged: the line with the number of source calls is left out. The tool calls are the
@@ -562,7 +576,7 @@ sx stash tool call ops ticketing/export_incidents | head -14 | cut -c1-200
 ```
 
 ```text
-  /stash/ops/mcp/ticketing/_tools_results/export_incidents/20261208T222827763Z-39dd2d05/
+  /stash/ops/mcp/ticketing/_tools_results/export_incidents/20261209T005836447Z-39dd2d05/
   call_metadata.json  content/1.json
 [partial view, the whole answer is in the folder above:
   content/1.json: 7% of 182.7 KiB; search it with jq]
@@ -587,7 +601,7 @@ sx sh -c 'f=$(ls -t /stash/ops/mcp/ticketing/_tools_results/export_incidents/*/c
 ```
 
 ```text
--r--r--r--. 1 stash stash 187114 Dec  8 22:28 /stash/ops/mcp/ticketing/_tools_results/export_incidents/20261208T222810924Z-39dd2d05/content/1.json
+-r--r--r--. 1 stash stash 187114 Dec  9 00:58 /stash/ops/mcp/ticketing/_tools_results/export_incidents/20261209T005819340Z-39dd2d05/content/1.json
 ledger 7
 inventory 5
 pricing 5
@@ -631,14 +645,14 @@ sx cat /stash/ops/local/memories/oncall-1/ledger-p1-incidents.md
 ```text
 /stash/ops/local/memories/oncall-1/ledger-p1-incidents.md
 
-# Ledger service had most P1 incidents (7 total), latest was INC-0208 with upstream dependency timeout
+# Ledger service had most P1 incidents (7 total); latest was INC-0208 with upstream dependency timeout
 
 ## Key facts
 - ledger service had 7 P1 incidents, the most of any service
 - Latest P1 incident: INC-0208 opened 2026-11-19T19:27:00Z
 - Root cause: upstream dependency timed out
 - Incident state: mitigated
-- Region: us-east-1, Owner: team-d
+- Region: us-east-1, owner: team-d
 
 ## Workflows
 - For "upstream dependency timed out" root cause:
@@ -660,9 +674,9 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```text
 I can see from the earlier session notes that:
 
-**The Ledger service had the most P1 incidents with 7 total.** The latest was INC-0208, which involved an upstream dependency timeout.
+**The ledger service had the most P1 incidents with 7 total.** The latest was INC-0208, which involved an upstream dependency timeout.
 
-This conclusion is documented in the note titled "ledger-p1-incidents" from a previous session.
+This conclusion is from the note titled "ledger-p1-incidents" in the memory from previous sessions.
 
 turns: 1  input tokens: 4012  seconds: 1.9
 tool calls:
@@ -696,12 +710,12 @@ Based on earlier analysis, here's what we learned about the ledger service:
 - The incident was mitigated
 - Region: us-east-1, owned by team-d
 
-**Workflow for handling upstream dependency timeouts:**
+**Workflow for "upstream dependency timed out" issues:**
 1. Check the dependency's own status page and dashboards
 2. Open the circuit breaker so callers fail fast, then raise the timeout only if the dependency is healthy
 3. Page the dependency's on-call team with the failing request ids
 
-This indicates the ledger service has been experiencing reliability issues, particularly related to upstream dependencies timing out.
+This suggests the ledger service has had recurring issues with upstream dependencies, making it a service to watch closely.
 
   tool calls: read, shell, shell, read
 ```
@@ -759,7 +773,7 @@ The variable names this process was started with:
 - PATH
 
 ````yaml
-stash-fetched-at: "2026-12-08T22:27:56Z"
+stash-fetched-at: "2026-12-09T00:58:04Z"
 ````
 ```
 
@@ -833,9 +847,9 @@ sx ls /stash/cache/mcp/ticketing/_tools_results/export_archive
 
 ```text
   directory consumption: 0% (0 B of 9.5 MiB)
-2026-12-08T22:31:24.939159Z stash_core::index::expiry: expired 2 files
-2026-12-08T22:31:25.014276Z stash_core::index::expiry: expired 2 files
-2026-12-08T22:31:25.110485Z stash_core::index::expiry: expired 2 files
+2026-12-09T01:01:33.556535Z stash_core::index::expiry: expired 2 files
+2026-12-09T01:01:33.632826Z stash_core::index::expiry: expired 2 files
+2026-12-09T01:01:33.728976Z stash_core::index::expiry: expired 2 files
 ```
 
 ```text
@@ -887,15 +901,17 @@ sx python /opt/sample/src/agent.py --arm stash-cli --config /etc/stash/ops.toml 
 ```text
 Based on the incident export:
 
-- **Total open incidents: 113**
-- **Service with most open incidents: identity (15 open incidents)**
+- **113 incidents are open**
+- **identity service has the most open incidents with 15**
 
-The top 3 services by open incident count are:
+The top 5 services by open incident count are:
 1. identity: 15
 2. notifications: 12
 3. search: 11
+4. payments: 10
+5. recommendations: 10
 
-turns: 5  input tokens: 36754  seconds: 10.2
+turns: 5  input tokens: 36754  seconds: 10.3
 tool calls:
   shell  {"command": "cat /stash/ops/mcp/ticketing/_tools/export_incidents.json"}
   shell  {"command": "stash tool call ops ticketing/export_incidents --input '{}'"}
@@ -921,7 +937,7 @@ Mount
   name: ops
   state: ready
   health: ok
-  uptime: 4m18s
+  uptime: 4m19s
   version: 0.1.0
   mount_point: /stash/ops
   directory consumption: 0.1% (553.5 KiB of 1 GiB)
@@ -944,10 +960,10 @@ mounts: 2
 ```
 
 ```text
-2026-12-08T22:31:24.939159Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
-2026-12-08T22:31:25.014276Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
-2026-12-08T22:31:25.110485Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
-2026-12-08T22:32:07.586191Z INFO mount{stash.mount="ops"}:operation{stash.operation="tool_call"}: stash_daemon::tools: mcp/ticketing: tool export_incidents: 187114 bytes in 3 ms, is_error false
+2026-12-09T01:01:33.556535Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
+2026-12-09T01:01:33.632826Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
+2026-12-09T01:01:33.728976Z INFO mount{stash.mount="cache"}: stash_core::index::expiry: expired 2 files
+2026-12-09T01:02:17.408096Z INFO mount{stash.mount="ops"}:operation{stash.operation="tool_call"}: stash_daemon::tools: mcp/ticketing: tool export_incidents: 187114 bytes in 4 ms, is_error false
 ```
 
 Abridged to the last lines of the log. Stash sends an anonymous usage ping, which its
@@ -996,12 +1012,12 @@ sx sh -c 'stat -c "%a %U %n" /stash/ops/_sources/ticketing.md /stash/data /tmp/s
 ```
 
 ```text
-sh: 1: cannot create /stash/ops/_sources/ticketing.md: Permission denied
 444 stash /stash/ops/_sources/ticketing.md
 2755 stash /stash/data
 700 stash /tmp/stash-control
 600 stash /tmp/stash-control/control.sock
 write attempt: exit 2
+sh: 1: cannot create /stash/ops/_sources/ticketing.md: Permission denied
 ```
 
 Credentials come from Pod Identity as a URI and a token file, not as an access key, and
@@ -1020,11 +1036,11 @@ sx id
 ```text
     PID USER     COMMAND
       1 stash    sleep infinity
-      9 stash    /usr/local/bin/stash daemon run
-     66 stash    python /opt/sample/src/ticketing_server.py
-     67 stash    python /opt/sample/src/runbooks_plugin.py
-    376 stash    python /opt/sample/src/ticketing_server.py
-    826 stash    ps -eo pid,user,args
+      8 stash    /usr/local/bin/stash daemon run
+     65 stash    python /opt/sample/src/ticketing_server.py
+     66 stash    python /opt/sample/src/runbooks_plugin.py
+    381 stash    python /opt/sample/src/ticketing_server.py
+    843 stash    ps -eo pid,user,args
 ```
 
 ```text
@@ -1083,7 +1099,9 @@ Abridged, and the counts differ from run to run, because the memory's strategies
 
 **Step 14: What persists.** The mount is on the pod's disk, an `emptyDir`. Stop the
 daemon: the pod's liveness probe notices, kubelet restarts the container, and the entrypoint
-starts the daemon again, which restores the mounts from the data root.
+starts the daemon again, which restores the mounts from the data root. The pod carries the
+annotation `karpenter.sh/do-not-disrupt: "true"`, because nothing recreates a bare pod if node
+consolidation removes the node under it, and its mounts would go with it.
 
 ```bash
 sx stash daemon stop
@@ -1092,7 +1110,7 @@ kubectl -n $NAMESPACE get pod strands-stash --watch
 
 ```text
 strands-stash   2/2   Running   0     6m23s
-strands-stash   2/2   Running   0     7m17s
+strands-stash   2/2   Running   1 (2s ago)   7m17s
 ```
 
 Abridged to two lines: the container restarted (`RESTARTS 1`), and the mounts and the note
@@ -1106,8 +1124,8 @@ kubectl -n $NAMESPACE get pod strands-stash -o jsonpath='{.status.containerStatu
 
 ```text
 NAME   MOUNT POINT   STATE  UPTIME
-cache  /stash/cache  ready  4m30s
-ops    /stash/ops    ready  4m30s
+cache  /stash/cache  ready  4m33s
+ops    /stash/ops    ready  4m32s
 ```
 
 ```text
@@ -1144,7 +1162,7 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```text
 ## Context mounted at `/stash/ops`
 
-Recent topics, from the searches that found the files used last: health, conditions, diagnoses, allergies, medications, job, role, employer, professional, situation, long, term, strong, preferences, dislikes.
+Recent topics, from the searches that found the files used last: health, conditions, diagnoses, allergies, medications, job, role, employer, professional, situation, long, term, goals, plans, commitments.
 
 What each source holds now:
 
@@ -1152,7 +1170,7 @@ What each source holds now:
     (top) (11)
 - `/stash/ops/agentcore-memory/memory/` — 14 file(s)
     actor/ops-agent/ (14)
-      summaries/ (11): strong, preferences, dislikes, bad, past
+      summaries/ (11): dislikes, bad, past, experiences
       facts/ (3)
 ```
 
@@ -1169,36 +1187,43 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```
 
 ```text
-Based on the existing context from previous sessions, here's what I know about the service with the most P1 incidents:
+Based on the existing context, here's what I already know about the service with the most P1 incidents:
 
-## **Ledger Service** - 7 P1 incidents (most of any service)
+## **Ledger Service** (7 P1 incidents - the most of any service)
 
-### Latest P1 Incident Details:
-- **Incident ID**: INC-0208
-- **State**: Mitigated
-- **Opened**: 2026-11-19T19:27:00Z
-- **Owner**: team-d
-- **Region**: us-east-1
-- **Title**: "ledger latency above threshold in two cells"
-- **Root Cause**: "upstream dependency timed out"
+### Latest P1 Incident: **INC-0208**
+- **Title:** "ledger latency above threshold in two cells"
+- **Opened:** 2026-11-19T19:27:00Z
+- **State:** mitigated
+- **Owner:** team-d
+- **Region:** us-east-1
+- **Root cause:** "upstream dependency timed out"
 
 ### Timeline of INC-0208:
-- 19:27 - Rollback considered
-- 19:34 - Rollback considered
-- 19:41 - Metrics back to normal
-- 19:48 - Mitigation applied
-- 19:55 - Metrics back to normal
-- 20:02 - Dashboards checked
+- 19:27: rollback considered
+- 19:34: rollback considered
+- 19:41: metrics back to normal
+- 19:48: mitigation applied
+- 19:55: metrics back to normal
+- 20:02: dashboards checked
+
+### Runbook Steps for "upstream dependency timed out":
+1. Check the dependency's own status page and dashboards
+2. Open the circuit breaker so callers fail fast, then raise the timeout only if the dependency is healthy
+3. Page the dependency's on-call team with the failing request IDs
 
 ### Context:
-Out of 400 total incidents analyzed, there were 40 P1 incidents across 12 services. The ledger service had the highest count at 7 P1s, followed by pricing and inventory (5 each), and payments (4).
+- Out of 400 total incidents across 12 services, there were 40 P1 incidents
+- Other services with high P1 counts: pricing (5), inventory (5), payments (4)
+- A note was previously saved on this topic at `/stash/ops/local/memories/oncall-1/ledger-p1-incidents.md` (though it's not currently in this session's memory folder)
 
-turns: 4  input tokens: 24184  seconds: 9.5
+turns: 5  input tokens: 31397  seconds: 10.8
 tool calls:
   shell  {"command": "grep -ri \"P1\" /stash/ops/agentcore-memory/memory/ 2>/dev/null | head -20"}
   shell  {"command": "ls -la /stash/ops/agentcore-memory/memory/actor/ops-agent/"}
-  shell  {"command": "ls -la /stash/ops/local/memories/"}
-  read  {"path": "/stash/ops/agentcore-memory/memory/actor/ops-agent/summaries/oncall-1/2026-12-08__9b06e90115e2f487f6
+  shell  {"command": "cat /stash/ops/local/memories/oncall-1/ledger-p1-incidents.md 2>/dev/null"}
+  shell  {"command": "ls -la /stash/ops/local/memories/ 2>/dev/null"}
+  read  {"path": "/stash/ops/agentcore-memory/memory/actor/ops-agent/summaries/oncall-1/2026-12-09__39436a885244d40731
 ```
 
 The new pod did not call the ticketing server, and the first pod's note is not on this
@@ -1228,20 +1253,20 @@ sx python /opt/sample/src/summarize.py /stash/results
 task: big
   question 1
   arm        runs  correct  input tok output tok  turns  seconds source calls
-  baseline     10   10/10      161943       3373    3.7     28.8          1.0
-  stash-mcp     5    5/5        21681        240    3.0      6.2          1.0
-  stash-cli     5    5/5        29737        441    5.0      9.8          1.0
+  baseline     10   10/10      156445       3788    3.6     31.3          1.0
+  stash-mcp     5    5/5        21677        236    3.0      6.1          1.0
+  stash-cli     5    5/5        29851        445    5.0      9.7          1.0
   question 2
   arm        runs  correct  input tok output tok  turns  seconds source calls
-  baseline     10    6/10      160264        697    2.6      8.9          0.6
-  stash-mcp     5    5/5        18726        177    2.0      3.4          0.0
-  stash-cli     5    5/5        21008        196    2.0      3.5          0.0
+  baseline     10    8/10      155168        831    2.5      9.5          0.5
+  stash-mcp     5    5/5        18718        174    2.0      3.4          0.0
+  stash-cli     5    5/5        21218        183    2.0      3.4          0.0
 task: small
   question 1
   arm        runs  correct  input tok output tok  turns  seconds source calls
-  baseline      5    5/5         2576        101    2.0      2.5          1.0
+  baseline      5    5/5         2576        101    2.0      2.4          1.0
   stash-mcp     5    5/5         7843        160    2.0      3.1          1.0
-  stash-cli     5    5/5        13221        367    4.0      6.4          1.0
+  stash-cli     5    5/5        13221        368    4.0      6.4          1.0
 ```
 
 `src/tasks.py` grades each answer: it must name the right values and none of the near misses
@@ -1256,21 +1281,21 @@ question, and "source calls" is how many times the MCP server was called.
 | Task | Without Stash | Stash, MCP mode | Stash, CLI mode |
 |---|---|---|---|
 | `big`, question 1: correct answers | 10 of 10 | 5 of 5 | 5 of 5 |
-| `big`, question 1: input tokens | 161,943 | 21,681 | 29,737 |
-| `big`, question 1: turns, seconds | 3.7, 28.8 | 3.0, 6.2 | 5.0, 9.8 |
-| `big`, question 2: correct answers | 6 of 10 | 5 of 5 | 5 of 5 |
-| `big`, question 2: input tokens | 160,264 | 18,726 | 21,008 |
-| `big`, question 2: source calls | 0.6 | 0 | 0 |
+| `big`, question 1: input tokens | 156,445 | 21,677 | 29,851 |
+| `big`, question 1: turns, seconds | 3.6, 31.3 | 3.0, 6.1 | 5.0, 9.7 |
+| `big`, question 2: correct answers | 8 of 10 | 5 of 5 | 5 of 5 |
+| `big`, question 2: input tokens | 155,168 | 18,718 | 21,218 |
+| `big`, question 2: source calls | 0.5 | 0 | 0 |
 | `small`: correct answers | 5 of 5 | 5 of 5 | 5 of 5 |
 | `small`: input tokens | 2,576 | 7,843 | 13,221 |
-| `small`: turns, seconds | 2.0, 2.5 | 2.0, 3.1 | 4.0, 6.4 |
+| `small`: turns, seconds | 2.0, 2.4 | 2.0, 3.1 | 4.0, 6.4 |
 
-- **With a large result, Stash kept the agent right and cut the tokens by about 7 to 8 times.**
+- **With a large result, Stash kept the agent right and cut the tokens by about 7 times.**
   The 183 KiB export went into the context in full without Stash, and each of the following
-  model calls carried it again: 161,943 input tokens for the first question against 21,681
-  with Stash in MCP mode (156,445 and 167,441 in the two batches, so 7.2 to 7.7 times). For the second question, which needs the same data again, the
-  agent without Stash answered correctly in 6 of 10 runs, 4 of 5 in one batch and 2 of 5 in
-  the other. In the four that failed it
+  model calls carried it again: 156,445 input tokens for the first question against 21,677
+  with Stash in MCP mode, 7.2 times (167,441 and 145,448 in the two batches, so 6.7 to 7.7 times). For the second question, which needs the same data again, the
+  agent without Stash answered correctly in 8 of 10 runs, 5 of 5 in one batch and 3 of 5 in
+  the other, so this answer changes from run to run. In the two that failed it
   looked up one record with `get_incident` and named `INC-0393` as the latest P1 incident
   of the `ledger` service, where the correct answer is `INC-0208`. With Stash, the same
   question was answered from the file already on disk, with no call to the source, in 5 of 5
@@ -1384,11 +1409,13 @@ Based on my search results, here are the answers to your questions:
 
 > "Pods in Nitro Sandboxes access AWS credentials through EKS Pod Identity the same way as pods on standard nodes. The credential endpoint (`169.254.170.23:80`, or `[fd00:ec2::23]:80` on IPv6 clusters) is available inside the sandbox and returns temporary credentials for the IAM role associated with the pod's service account."
 
-The documentation also states: "EKS Pod Identity works unchanged with isolated and confidential pods that run in Nitro Sandboxes. The credential endpoint is available inside the sandbox, and your existing Pod Identity associations apply the same way as for standard pods."
+The documentation also states:
+
+> "EKS Pod Identity works unchanged with isolated and confidential pods that run in Nitro Sandboxes. The credential endpoint is available inside the sandbox, and your existing Pod Identity associations apply the same way as for standard pods."
 
 **Source:** https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-metadata-credentials.html
 
-**Note:** Pod Identity is unavailable when `sandbox.amazonaws.com/network-isolated` is set to `"true"`, as the sandbox has no network access in that configuration.
+**Note:** Pod Identity credentials are not available when `sandbox.amazonaws.com/network-isolated` is set to `"true"`, as the sandbox has no network access in that configuration.
 
 turns: 3
 tool calls:
@@ -1537,7 +1564,7 @@ Mount
   uptime: 3s
   version: 0.1.0
   mount_point: /stash/ops
-  directory consumption: 0% (25.3 KiB of 1 GiB)
+  directory consumption: 0% (27.2 KiB of 1 GiB)
 Sources
   ticketing (mcp): started
   runbooks (plugin): started
@@ -1839,7 +1866,7 @@ sx sh -c 'cd /tmp; { echo "version = 1"; echo "mount_point = \"/stash/many\""; f
      Deleted "broken"
 ls: cannot access '/stash/broken': No such file or directory
 command terminated with exit code 2
-2026-12-08T22:54:59.925607Z ERROR stash::commands: create: config validation failed:
+2026-12-09T01:25:46.707074Z ERROR stash::commands: create: config validation failed:
   - sources must contain at most 25 sources, got 26
 exit code: 1
 ```
@@ -1860,10 +1887,10 @@ Mount
   name: web
   state: ready
   health: ok
-  uptime: 2m18s
+  uptime: 2m41s
   version: 0.1.0
   mount_point: /stash/web
-  directory consumption: 0% (297.8 KiB of 1 GiB)
+  directory consumption: 0% (301.8 KiB of 1 GiB)
 Sources
   web (gateway.web-search): started
   kb (gateway.bedrock-knowledge-bases): started
@@ -1871,13 +1898,13 @@ Sources
 
 ```text
 /gateway/bedrock-knowledge-bases/kb/ — 3 result(s):
-  /stash/web/gateway/bedrock-knowledge-bases/kb/2026-12-08__upstream-dependency-timed-out-md.md
+  /stash/web/gateway/bedrock-knowledge-bases/kb/2026-12-09__upstream-dependency-timed-out-md.md
     # Runbook: upstream dependency timed out Use this runbook when an incident has the root cause "upstream dependency timed out". ## Steps 1. Check the dependency's own status page and dashboards. 2. Open the circuit breaker so callers fail fast, then raise the timeout only if the dependency is healthy. 3. Page the dependency's on-call team with the failing request ids.
 
-  /stash/web/gateway/bedrock-knowledge-bases/kb/2026-12-08__cache-stampede-after-a-cold-restart-md.md
+  /stash/web/gateway/bedrock-knowledge-bases/kb/2026-12-09__cache-stampede-after-a-cold-restart-md.md
     # Runbook: cache stampede after a cold restart Use this runbook when an incident has the root cause "cache stampede after a cold restart". ## Steps 1. Confirm the cache hit rate dropped to zero. 2. Enable request coalescing, then warm the hottest keys before taking traffic. 3. Restart nodes in small batches, never all at once.
 
-  /stash/web/gateway/bedrock-knowledge-bases/kb/2026-12-08__memory-leak-in-a-long-running-worker-md.md
+  /stash/web/gateway/bedrock-knowledge-bases/kb/2026-12-09__memory-leak-in-a-long-running-worker-md.md
     # Runbook: memory leak in a long running worker Use this runbook when an incident has the root cause "memory leak in a long running worker". ## Steps 1. Graph worker memory over the last day. 2. Restart the workers in rolling batches. 3. Capture a heap profile before the restart.
 
 Each search result above is a file path followed by its preview. Read the file if the preview is not sufficient.
@@ -1933,12 +1960,12 @@ sx stash tool call limits faq/status_chart
 
 ```text
      Created "limits" at /stash/limits, starting
-waited 10 s, started at 1796770513.28
-waited 10 s, started at 1796770513.28
+waited 10 s, started at 1796779560.02
+waited 10 s, started at 1796779560.02
 seconds for both: 10
-  /stash/limits/mcp/faq/_tools_results/status_chart/20261208T225524444Z-c1a331ff/
+  /stash/limits/mcp/faq/_tools_results/status_chart/20261209T012611414Z-c1a331ff/
   call_metadata.json  content/1.png
-[image/png, 70 B: open /stash/limits/mcp/faq/_tools_results/status_chart/20261208T225524444Z-c1a331ff/content/1.png to see it]
+[image/png, 70 B: open /stash/limits/mcp/faq/_tools_results/status_chart/20261209T012611414Z-c1a331ff/content/1.png to see it]
 ```
 
 Both calls started in the same second and both finished ten seconds later, so two calls to one
@@ -1980,7 +2007,7 @@ sx sh -c 'sleep 10; grep -r "Tuesdays" /stash/team --include=*.md -l'
 ```text
      Deleted "team"
      Created "team" at /stash/team, starting
-/stash/team/agentcore-memory/team/team/notes/2026-12-08__key-facts-deploys-to-the-checkout-service-happen-on-tuesday.md
+/stash/team/agentcore-memory/team/team/notes/2026-12-09__key-facts-deploys-to-the-checkout-service-happen-on-tuesday.md
 ```
 
 A write that the store refuses does not vanish. With the notes permission taken off the role, the
@@ -2050,7 +2077,7 @@ calls in the log: 0
 **ledger** had the most P1 incidents with **7 P1 incidents**.
 
 source calls: 1
-The most recent P1 incident for the ledger service is **INC-0208**, which was opened on 2026-11-19 at 19:27 UTC. The incident involved ledger latency above threshold in two cells, with the root cause being an upstream dependency timeout.
+The most recent P1 incident for the ledger service is **INC-0208**, which was opened on 2026-11-19 at 19:27 UTC. The incident involved ledger latency above threshold in two cells, with the root cause being an upstream dependency timeout. It's currently in a mitigated state.
 
 source calls: 0
 calls in the log: 1
@@ -2112,17 +2139,13 @@ sx sh -c 'stash status harness | tail -6; cd /stash/work/checkout && stash detac
 ```
 
 ```text
-Found it! Here's what to do when an upstream dependency times out:
-
-## Steps to follow:
+When an upstream dependency times out, follow these steps from the runbook:
 
 1. **Check the dependency's own status page and dashboards** - Verify if the issue is on their end
+2. **Open the circuit breaker** so callers fail fast, then raise the timeout only if the dependency is healthy
+3. **Page the dependency's on-call team** with the failing request ids
 
-2. **Open the circuit breaker** so callers fail fast, then raise the timeout **only if the dependency is healthy**
-
-3. **Page the dependency's on-call team** with the failing request IDs
-
-The key insight here is to open the circuit breaker first to prevent cascading failures, and only increase timeouts if you've confirmed the dependency itself is actually healthy.
+The key insight is to open the circuit breaker first to prevent cascading failures, and only increase timeouts if you've confirmed the dependency itself is healthy.
   mount_point: /stash/harness
   directory consumption: 0% (3.9 KiB of 1 GiB)
 Sources
@@ -2218,6 +2241,8 @@ serviceaccount "strands-stash" deleted from strands-stash namespace
 
 == role strands-stash-gw
 
+== knowledge base
+
 == AgentCore Memory
 
 == ECR repository strands-stash
@@ -2228,8 +2253,9 @@ clean up complete
 ```
 
 The script deletes the pods (including `strands-stash-box`), the Pod Identity association, the role, the Gateway
-with its target and its role, the memory (and waits
-until its name is free again), the ECR repository and the namespace, each only when it
+with its two targets and its role, the knowledge base with its data source, its role and its
+bucket, both memories (and waits until their names are free again), the ECR repository and
+the namespace with its Secret, each only when it
 carries the `ManagedBy=strands-stash` mark or label, and exits non-zero when it skipped or
 could not check something. It removes nothing else: the cluster, its runtime classes and any
 shared install stay as they were. If this is the last blueprint you ran, follow the
