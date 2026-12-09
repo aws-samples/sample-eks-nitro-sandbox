@@ -180,6 +180,22 @@ global_settings:
       reason: 'Network-isolated: no network to restrict (AGENTS.md, Security rules)'
       expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
+      path: 'examples/policy/pcr17-from-annotation/deploy/pod.yaml'
+      reason: 'Network-isolated: no network to restrict (AGENTS.md, Security rules)'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_21
+      path: 'examples/policy/pcr17-from-annotation/deploy/pod.yaml'
+      reason: 'setup.sh renders .metadata.namespace from $NAMESPACE before apply'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_8
+      path: 'examples/policy/pcr17-from-annotation/deploy/pod.yaml'
+      reason: 'Prints one reading and idles for verify.sh to read its logs; a probe gates nothing'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_9
+      path: 'examples/policy/pcr17-from-annotation/deploy/pod.yaml'
+      reason: 'Prints one reading and idles for verify.sh to read its logs; a probe gates nothing'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
       path: 'examples/storage/ebs/deploy/statefulset-ebs.yaml'
       reason: 'Replicas are network-isolated: no network to restrict (AGENTS.md, Security rules)'
       expiration: '2027-12-31'

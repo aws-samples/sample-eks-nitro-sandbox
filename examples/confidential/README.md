@@ -77,6 +77,8 @@ is what the key policy is set to expect. The Amazon EKS User Guide names two reg
 | `PCR17` | The policy. The agent hashes the uncompressed envelope JSON with SHA-384 and extends the result into `PCR17`, so the generator can predict it before any pod runs. Change any pinned value in the pod spec and the policy changes, and so does this. |
 | `PCR8` | The certificate that signed the sandbox environment image. Always condition on `kms:RecipientAttestation:PCR8:ServiceName`, never a raw `PCR8` value: AWS rotates the signing certificate, which changes the raw value, while the service-name condition stays valid across rotations. |
 
+The [PCR17 from the annotation](../policy/pcr17-from-annotation/README.md) blueprint computes `PCR17` from the annotation alone and checks it against live pods.
+
 Source for both, and for the generator's predicted value: Amazon EKS User Guide, *Cedar
 policies*, and *Security model and parent instance trust assumptions*.
 

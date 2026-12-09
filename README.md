@@ -27,6 +27,7 @@ Node and cluster preparation the other blueprints treat as a prerequisite.
 ## Policy
 
 - [Cedar policy](examples/policy/cedar-policy/README.md): a Cedar policy generated from a workload's pod spec and enforced inside a confidential sandbox guest, which admits the expected container and refuses an operator's exec.
+- [PCR17 from the annotation](examples/policy/pcr17-from-annotation/README.md): the `PCR17` a sandbox attests, computed from the policy annotation alone with an offline script and checked against live isolated and confidential pods.
 
 ## AI agents
 

@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pcr17-sample
+  labels:
+    # The mark that makes this namespace the blueprint's own. clean.sh checks for this
+    # label before it deletes anything inside the namespace.
+    app.kubernetes.io/managed-by: pcr17-from-annotation
