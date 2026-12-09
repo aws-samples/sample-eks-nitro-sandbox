@@ -34,10 +34,15 @@ for pod in "${pods[@]}"; do
   logs="$(kc logs "$pod" -n "$NAMESPACE")" || die "could not read the logs of $pod"
   live[$pod]="$(sed -n 's/^PCR17: *//p' <<<"$logs")"
   [[ "${live[$pod]}" =~ ^[0-9a-f]{96}$ ]] || die "$pod printed no PCR17: $(grep '^PCR17' <<<"$logs" || echo 'no PCR17 line')"
+  # Only iso-none is meant to carry no annotation; a missing one anywhere else is a failed setup.
+  [[ -n "$ann" || "$pod" == iso-none ]] || die "pod $pod has no policy annotation"
   computed="$(pcr17_of "$ann")"
   printf '%-17s %-11s %s\n' "$pod" attested "${live[$pod]:0:24}"
   printf '%-17s %-11s %s\n' "" annotation "${computed:0:24}"
   [[ "$computed" == "${live[$pod]}" ]] || { echo "  MISMATCH: $pod attested PCR17 differs from the value computed from its annotation"; failed=1; }
+  case "$pod" in iso-generated|iso-changed|conf-generated)
+    [[ -s "$TMP_DIR/$pod.predicted" ]] || die "no generator prediction for $pod in $TMP_DIR; run setup.sh first" ;;
+  esac
   if [[ -s "$TMP_DIR/$pod.predicted" ]]; then
     predicted="$(cat "$TMP_DIR/$pod.predicted")"
     printf '%-17s %-11s %s\n' "" generator "${predicted:0:24}"
@@ -50,16 +55,18 @@ echo "== a mismatch is refused =="
 # iso-changed has a different policy, so its attested value must not satisfy the check
 # against iso-generated's annotation.
 ann_a="$(kc get pod iso-generated -n "$NAMESPACE" -o jsonpath='{.metadata.annotations.sandbox\.amazonaws\.com/policy}')"
-if python3 "$PCR17" "$ann_a" --expect "${live[iso-changed]}" >/dev/null 2>&1; then
-  echo "  FAIL: the check accepted another policy's PCR17"; failed=1
-else
+rc=0
+python3 "$PCR17" "$ann_a" --expect "${live[iso-changed]}" >/dev/null 2>&1 || rc=$?
+if (( rc == 1 )); then
   echo "  refused: iso-changed's attested PCR17 is not the value iso-generated's annotation gives"
+else
+  echo "  FAIL: expected the check to refuse with exit 1, got exit $rc"; failed=1
 fi
 
 echo
 echo "== which pods share a PCR17 =="
-for pod in "${pods[@]}"; do printf '%s %s\n' "${live[$pod]:0:24}" "$pod"; done | sort | \
-  awk '{group[$1]=group[$1] (group[$1] ? ", " : "") $2} END {for (k in group) print k "  " group[k]}' | sort -k2
+for pod in "${pods[@]}"; do printf '%s %s\n' "${live[$pod]}" "$pod"; done | sort | \
+  awk '{group[$1]=group[$1] (group[$1] ? ", " : "") $2} END {for (k in group) print substr(k, 1, 24) "  " group[k]}' | sort -k2
 
 echo
 echo "== where each pod ran =="

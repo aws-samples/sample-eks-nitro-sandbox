@@ -10,9 +10,9 @@ metadata:
     app.kubernetes.io/name: pcr17-reader
     app.kubernetes.io/managed-by: pcr17-from-annotation
   annotations:
-    # The workload makes no network connections, so the guest boots with no network
-    # interface besides loopback. kubectl logs still works (it uses the VM's internal
-    # control channel).
+    # The workload needs no network, so the guest boots with no network device that has an
+    # address or a route (loopback only, plus an unaddressed dummy0). kubectl logs still
+    # works (it uses the VM's internal control channel).
     sandbox.amazonaws.com/network-isolated: "true"
     # Pin the node while the pods run: Auto Mode's consolidation would otherwise remove
     # it, and nothing recreates a bare pod.

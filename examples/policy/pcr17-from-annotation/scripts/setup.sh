@@ -50,7 +50,7 @@ if ! ns_out="$(kc get namespace "$NAMESPACE" --ignore-not-found \
   die "could not determine whether namespace $NAMESPACE exists; created nothing"
 fi
 if [[ -z "$ns_out" ]]; then
-  kubectl create --dry-run=client --validate=false -o json -f "$SAMPLE_DIR/deploy/namespace.yaml" \
+  kc create --dry-run=client --validate=false -o json -f "$SAMPLE_DIR/deploy/namespace.yaml" \
     | jq --arg n "$NAMESPACE" '.metadata.name = $n' | kc create -f -
 elif [[ "${ns_out#*|}" != "$MARK" ]]; then
   die "namespace $NAMESPACE exists and is not this blueprint's; created nothing. Set NAMESPACE to an unused name."
@@ -63,7 +63,7 @@ render() {
   local rc_filter='.spec.runtimeClassName = $rc'
   [[ "$2" == ordinary ]] && rc_filter='del(.spec.runtimeClassName) | del(.metadata.annotations["sandbox.amazonaws.com/network-isolated"])'
   [[ -n "${3:-}" ]] && rc_filter="$rc_filter | $3"
-  kubectl create --dry-run=client --validate=false -o json -f "$SAMPLE_DIR/deploy/pod.yaml" \
+  kc create --dry-run=client --validate=false -o json -f "$SAMPLE_DIR/deploy/pod.yaml" \
     | jq --arg n "$1" --arg ns "$NAMESPACE" --arg rc "$2" --rawfile reader "$SAMPLE_DIR/src/read_pcr17.py" \
       ".metadata.name = \$n | .metadata.namespace = \$ns | .spec.containers[0].command[2] = \$reader | $rc_filter" \
     > "$TMP_DIR/$1.json"

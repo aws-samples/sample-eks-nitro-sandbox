@@ -85,6 +85,43 @@ class Pcr17Test(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("MISMATCH", err)
 
+    def test_empty_annotation_is_the_permit_all_envelope(self) -> None:
+        want = openssl_pcr17(pcr17.PERMIT_ALL.encode())
+        for label, value in {"empty": "", "gzip of nothing": base64.b64encode(gzip.compress(b"")).decode()}.items():
+            with self.subTest(label):
+                self.assertEqual(pcr17.pcr17_from_annotation(value), want)
+
+    def test_refuses_what_the_runtime_parser_refuses(self) -> None:
+        def b64(text: str) -> str:
+            return base64.b64encode(text.encode()).decode()
+
+        # An envelope whose length leaves two spare bits in the last base64 group.
+        padded = ENVELOPE
+        while len(padded.encode()) % 3 != 1:
+            padded += " "
+        good = b64(padded)
+        self.assertEqual(pcr17.pcr17_from_annotation(good), openssl_pcr17(padded.encode()))
+        stem = good.rstrip("=")
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        dirty = stem[:-1] + alphabet[alphabet.index(stem[-1]) + 1] + good[len(stem):]
+        refused = {
+            "non-zero trailing base64 bits": dirty,
+            "truncated gzip": base64.b64encode(gzip.compress(ENVELOPE.encode())[:-8]).decode(),
+            "version true": b64(ENVELOPE.replace('"version":1', '"version":true')),
+            "version -1": b64(ENVELOPE.replace('"version":1', '"version":-1')),
+            "version 2^32": b64(ENVELOPE.replace('"version":1', '"version":4294967296')),
+            "duplicate key": b64(ENVELOPE.replace('"version":1', '"version":1,"version":1')),
+            "NaN in an extra field": b64(ENVELOPE.replace('"version":1', '"version":1,"x":NaN')),
+            "lone surrogate": b64(ENVELOPE.replace("permit(", "\\ud800permit(", 1)),
+        }
+        for label, value in refused.items():
+            with self.subTest(label):
+                self.assertEqual(run_cli(value)[0], 2)
+        self.assertEqual(run_cli(b64(ENVELOPE.replace('"version":1', '"version":4294967295')))[0], 0)
+
+    def test_unreadable_file_exits_2_not_1(self) -> None:
+        self.assertEqual(run_cli("--file", "/nonexistent/annotation.b64")[0], 2)
+
     def test_refuses_what_the_sandbox_refuses(self) -> None:
         refused = {
             "not base64": "not*base64",

@@ -12,12 +12,15 @@ Needs no cluster and no AWS access: Python 3 and its standard library only.
 What it reproduces, step by step, from the Nitro sandbox runtime source:
 
 1. The shim base64-decodes the annotation (standard alphabet, padding required, no
-   whitespace), and gunzips the result when it starts with the gzip magic bytes 1f 8b.
-   Otherwise it uses the decoded bytes as they are. The result must be valid UTF-8.
-2. The guest agent parses that text as the policy envelope (a version, an admission_policy
-   and a runtime_policy), and refuses the pod when it does not parse. The agent also checks
+   whitespace, no stray trailing bits), and gunzips the result when it starts with the gzip
+   magic bytes 1f 8b (the gzip stream must be complete). Otherwise it uses the decoded bytes
+   as they are. The result must be valid UTF-8. An empty result is the permit-all envelope.
+2. The guest agent parses that text as the policy envelope (a version that is an unsigned
+   32-bit integer, an admission_policy and a runtime_policy, without duplicate keys), and
+   refuses the pod when it does not parse. The agent also checks
    that both policies are valid Cedar; this script does not, so it can print a value for an
-   envelope the agent would refuse. It measures the text exactly as received: it does not re-serialize it.
+   envelope the agent would refuse.
+   It measures the text exactly as received: it does not re-serialize it.
 3. The extend data is SHA-384 of those bytes. The register's contents before the extend
    are 48 bytes of 0x00, and an extend sets register = SHA-384(register || extend data).
 
@@ -34,7 +37,6 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
-import gzip
 import hashlib
 import json
 import sys
@@ -56,31 +58,50 @@ class PolicyError(ValueError):
     """The annotation is one the sandbox would refuse, so no PCR17 is measured."""
 
 
+def _no_duplicates(pairs: list[tuple[str, object]]) -> dict:
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise PolicyError("policy envelope has a duplicate key")
+    return dict(pairs)
+
+
+def _no_constant(name: str) -> None:
+    raise PolicyError(f"policy envelope has {name}, which is not JSON")
+
+
 def envelope_from_annotation(annotation: str) -> str:
     """The exact envelope text the agent measures for an annotation value."""
     try:
         raw = base64.b64decode(annotation, validate=True)
     except (binascii.Error, ValueError) as err:
         raise PolicyError(f"annotation is not valid base64: {err}") from err
+    if base64.b64encode(raw).decode("ascii") != annotation:
+        raise PolicyError("annotation is not canonical base64 (non-zero trailing bits)")
     if raw.startswith(b"\x1f\x8b"):
         decoder = zlib.decompressobj(wbits=31)
         try:
             raw = decoder.decompress(raw, MAX_DECOMPRESSED + 1)
         except zlib.error as err:
             raise PolicyError(f"annotation is not valid gzip: {err}") from err
+        if not decoder.eof:
+            raise PolicyError("annotation is a truncated gzip stream")
         if len(raw) > MAX_DECOMPRESSED:
             raise PolicyError(f"policy is larger than {MAX_DECOMPRESSED} bytes once decompressed")
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as err:
         raise PolicyError(f"policy envelope is not valid UTF-8: {err}") from err
+    if text == "":
+        return PERMIT_ALL
     try:
-        envelope = json.loads(text)
-    except json.JSONDecodeError as err:
+        envelope = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
+        json.dumps(envelope, ensure_ascii=False).encode("utf-8")  # refuses a lone surrogate escape
+    except (json.JSONDecodeError, UnicodeEncodeError, RecursionError) as err:
         raise PolicyError(f"policy envelope is not valid JSON: {err}") from err
     if not (
         isinstance(envelope, dict)
-        and isinstance(envelope.get("version"), int)
+        and type(envelope.get("version")) is int
+        and 0 <= envelope["version"] <= 0xFFFFFFFF
         and isinstance(envelope.get("admission_policy"), str)
         and isinstance(envelope.get("runtime_policy"), str)
     ):
@@ -117,10 +138,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             value = args.annotation
             if args.file:
-                value = sys.stdin.read() if args.file == "-" else open(args.file).read()
-            # A file or a pipe ends in a newline the annotation does not carry.
-            envelope = envelope_from_annotation((value or "").strip("\r\n"))
-    except PolicyError as err:
+                value = sys.stdin.read() if args.file == "-" else open(args.file, encoding="utf-8").read()
+                # A file or a pipe ends in a newline the annotation does not carry.
+                value = value.strip("\r\n")
+            envelope = envelope_from_annotation(value or "")
+    except (PolicyError, OSError, UnicodeDecodeError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
 

@@ -6,13 +6,13 @@ when the attested `PCR17` equals a value you set in the key policy. The Amazon E
 policy generator, before any pod runs. This blueprint answers the question a reader asks next:
 does the `sandbox.amazonaws.com/policy` annotation fully determine `PCR17`, and can you compute
 it from the annotation alone? It does, and you can. A small script does it with no cluster and no
-AWS account, and nine live pods show the value it prints is the value the sandbox attests.
+AWS account, and eight live sandbox pods show the value it prints is the value the sandbox attests.
 
 The workload is a few lines of Python that ask the pod's own Nitro Secure Module for an
 attestation document and print the `PCR17` in it. Eight pods run it in an `isolated-sandbox` or a
 `confidential-sandbox`, each with a policy annotation chosen to show one thing, and an ordinary pod
 runs it for comparison. Every sandbox pod boots network-isolated
-(`sandbox.amazonaws.com/network-isolated: "true"`), because the workload connects nowhere.
+(`sandbox.amazonaws.com/network-isolated: "true"`), because the workload needs no network.
 
 Before you start, review the [prerequisites and shared setup](../../README.md#prerequisites) on the
 home page, and run the [hello sandbox](../../getting-started/hello-sandbox/README.md) blueprint first so
@@ -31,18 +31,18 @@ the Amazon EKS User Guide names, `eks-nitro-sandbox-genpolicy`, on your `PATH`. 
 *Cedar policies* page for the generator and how to obtain it; set `GENPOLICY` if your copy is named
 differently. The generator reports no version string of its own. The only pinned artifact is the
 workload image, `public.ecr.aws/docker/library/python:3.12-slim`, which the generator resolves to a
-digest. A run creates no AWS resources and no Pod Identity association: nine small pods run for a
-few minutes.
+digest. A run creates no AWS resources and no Pod Identity association: nine small pods run until you clean
+up (each sleeps for an hour after it prints).
 
 ## Overview
 
-![A pod manifest with the sandbox.amazonaws.com/policy annotation sits on the left, outside the AWS Cloud frame. An arrow labelled apply carries it into a Nitro sandbox pod, which runs as isolated-sandbox or confidential-sandbox inside an EKS node, the parent instance, inside the AWS Cloud. In the pod, the shim does step 1, base64 decode and gunzip if the bytes start with 1f 8b. An arrow leads to the guest agent, which does step 2, SHA-384 of the bytes, and step 3, extend the register once. An arrow leads to the Nitro Secure Module, which holds PCR17. An arrow labelled attestation document leads from the Nitro Secure Module to the workload, which reads PCR17. A second arrow labelled same annotation value leaves the pod manifest and goes down to a box at the bottom left, pcr17.py on your machine, which needs no cluster. In that box, pcr17.py decodes, computes SHA-384 and extends once, and produces PCR17. A two-way arrow labelled same value joins that PCR17 to the PCR17 in the Nitro Secure Module.](images/figure-1-pcr17-from-annotation.png)
+![A pod manifest with the sandbox.amazonaws.com/policy annotation sits on the left, outside the AWS Cloud frame. An arrow labelled apply carries it into an EKS node, the parent instance, inside the AWS Cloud, where the shim does step 1, base64 decode and gunzip if the bytes start with 1f 8b. An arrow leads from the shim into a Nitro sandbox pod frame, labelled isolated-sandbox or confidential-sandbox, to the guest agent, which does step 2, SHA-384 of the bytes, and step 3, extend the register once. An arrow leads to the Nitro Secure Module, which holds PCR17. An arrow labelled attestation document leads from the Nitro Secure Module to the workload, which reads PCR17. A second arrow labelled same annotation value leaves the pod manifest and goes down to a box at the bottom left, pcr17.py on your machine, which needs no cluster. In that box, pcr17.py decodes, computes SHA-384 and extends once, and produces PCR17. A two-way arrow labelled same value joins that PCR17 to the PCR17 in the Nitro Secure Module.](images/figure-1-pcr17-from-annotation.png)
 
 *Figure 1: The annotation reaches the sandbox, which hashes it into `PCR17`. The script on your machine hashes the same annotation the same way.*
 
-- **The annotation is the only input you need.** In every case the run varied (the policy, how it
-  is encoded, no annotation, the runtime class, other fields of the pod spec), `PCR17` followed the
-  annotation and nothing else.
+- **The annotation is the only input you need.** In every case the run varied (the policy,
+  gzip or none, whitespace, no annotation, the runtime class, the pod's name, hostname and one
+  environment variable), the attested `PCR17` equalled the value computed from the annotation.
 - **The computation is three steps.** Decode the annotation, hash the bytes, extend the register
   once. [`scripts/pcr17.py`](scripts/pcr17.py) does it offline.
 - **It matches the generator.** Where the generator made the annotation, its predicted value is
@@ -89,7 +89,7 @@ base64 -d annotation.b64 | gunzip | wc -c
 SHA2-384(stdin)= 8055931db78dcd50a9540085c35c393c0e501fd89f725ea591cc8b7a114cbd5a2818c1509b8cd2eb3f225bc8be8ca2c6
 ```
 
-Abridged: the annotation is 1296 characters and begins `H4sIAAAA`, which is gzip in base64. The
+Abridged: the first line, `1f8b`, is the gzip signature. The
 last line is `PCR17` for this annotation, computed with `openssl` alone. The script does the same
 and can show each step:
 
@@ -105,8 +105,7 @@ PCR17:            8055931db78dcd50a9540085c35c393c0e501fd89f725ea591cc8b7a114cbd
 ```
 
 **Step 2: Check the script on your machine.** No cluster is involved. The checks compare the
-script with `openssl`, hand it a matching value and a mismatched one, and hand it annotations the
-sandbox would refuse:
+script with `openssl`, hand it a matching value and a mismatched one, and hand it annotations that the shim's decoder or the agent's parser refuses:
 
 ```bash
 python3 -m unittest -v scripts/test_pcr17.py
@@ -115,15 +114,18 @@ python3 -m unittest -v scripts/test_pcr17.py
 ```text
 test_changed_policy_changes_pcr17 (scripts.test_pcr17.Pcr17Test.test_changed_policy_changes_pcr17) ... ok
 test_compression_is_transport_only (scripts.test_pcr17.Pcr17Test.test_compression_is_transport_only) ... ok
+test_empty_annotation_is_the_permit_all_envelope (scripts.test_pcr17.Pcr17Test.test_empty_annotation_is_the_permit_all_envelope) ... ok
 test_expect_accepts_a_match_and_refuses_a_mismatch (scripts.test_pcr17.Pcr17Test.test_expect_accepts_a_match_and_refuses_a_mismatch) ... ok
 test_file_input_ignores_the_trailing_newline (scripts.test_pcr17.Pcr17Test.test_file_input_ignores_the_trailing_newline) ... ok
 test_matches_openssl (scripts.test_pcr17.Pcr17Test.test_matches_openssl) ... ok
 test_no_annotation_is_the_permit_all_envelope (scripts.test_pcr17.Pcr17Test.test_no_annotation_is_the_permit_all_envelope) ... ok
+test_refuses_what_the_runtime_parser_refuses (scripts.test_pcr17.Pcr17Test.test_refuses_what_the_runtime_parser_refuses) ... ok
 test_refuses_what_the_sandbox_refuses (scripts.test_pcr17.Pcr17Test.test_refuses_what_the_sandbox_refuses) ... ok
 test_same_policy_with_other_bytes_changes_pcr17 (scripts.test_pcr17.Pcr17Test.test_same_policy_with_other_bytes_changes_pcr17) ... ok
+test_unreadable_file_exits_2_not_1 (scripts.test_pcr17.Pcr17Test.test_unreadable_file_exits_2_not_1) ... ok
 
 ----------------------------------------------------------------------
-Ran 8 tests in 0.039s
+Ran 11 tests in 0.055s
 
 OK
 ```
@@ -308,7 +310,7 @@ exit 0
 
 **Step 5: Read what the run shows.** Each line below is what the table above shows, no more.
 
-- **The same annotation gives the same `PCR17`, however it is encoded.** `iso-generated` and
+- **The same envelope gives the same `PCR17`, with or without gzip.** `iso-generated` and
   `iso-uncompressed` carry the same envelope, with and without gzip, and attest the same value.
   Compression is transport only.
 - **The sandbox measures the bytes it receives, not their meaning.** `iso-spaced` carries the same
@@ -323,11 +325,11 @@ exit 0
 - **An isolated pod with no annotation is measured too.** `iso-none` attests the value
   `pcr17.py --no-annotation` prints, which is the value for the permit-all envelope. Setting that
   envelope as the annotation, as `iso-permit-all` does, gives the same value.
-- **The runtime class and the rest of the pod spec did not change the value.** `iso-none`,
+- **The runtime class, the pod's name, hostname and an environment variable did not change the value.** `iso-none`,
   `iso-permit-all` and `conf-permit-all` attest the same `PCR17`. They differ in runtime class,
-  name, hostname and environment, and they started at different times.
+  name, hostname and environment.
 - **A confidential pod needs the annotation.** With the annotation removed from `conf-generated`
-  (the same pod, rendered by `setup.sh`, applied without it), the pod never starts, and its events say,
+  (the same pod, rendered by `setup.sh`, applied without it), the pod does not start, and its events say,
   abridged to the end of the message:
 
   ```bash
@@ -344,36 +346,36 @@ exit 0
 
 **Step 6: Prove the pods ran in a sandbox.** The workload also prints what it sees of its machine.
 The sandbox pods show the guest's own kernel build, virtio disks and, because they are
-network-isolated, only loopback. The ordinary pod runs on the node and shows the node's:
+network-isolated, no address other than loopback. The ordinary pod runs on the node and shows the node's:
 
 ```text
 -- iso-generated
 kernel:  6.18.62 #1 SMP PREEMPT_DYNAMIC Fri Nov 13 22:09:34 UTC 2026
 disks:   dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc
 ifaces:  dummy0 lo
-addrs:  
+addrs:
 routes:  0
 dns:     no answer
 -- conf-generated
 kernel:  6.18.62 #1 SMP PREEMPT_DYNAMIC Fri Nov 13 22:09:34 UTC 2026
 disks:   dm-0 dm-1 dm-2 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc
 ifaces:  dummy0 lo
-addrs:  
+addrs:
 routes:  0
 dns:     no answer
 -- ordinary
 kernel:  6.18.62 #2 SMP PREEMPT_DYNAMIC Fri Nov 13 22:13:38 UTC 2026
 disks:   dm-0 nvme0n1 nvme1n1 zram0
 ifaces:  eth0 lo
-addrs:   169.254.1.1 192.168.182.100
+addrs:   169.254.1.1 192.168.182.99
 routes:  2
 dns:     answer
 ```
 
 The guest kernel build (`#1`, built at 22:09) differs from the node's (`#2`, built at 22:13), the
 sandbox's disks are `vda`, `vdb` and `vdc` where the ordinary pod's are NVMe, and the sandbox pods
-have no address, no route and no answer to a name lookup. `dummy0` has no address and nothing
-routes through it. For why the network-isolated guest shows `dummy0`, see the
+have no address other than loopback, no route and no answer to a name lookup. `dummy0` has no
+address and nothing routes through it. For why the network-isolated guest shows `dummy0`, see the
 [cedar policy](../cedar-policy/README.md#good-to-know) blueprint. To restrict where a pod that does
 have a network can connect, see the [network policy](../../isolation/network-policy/README.md)
 blueprint.
@@ -410,11 +412,12 @@ The first two lines are the sizes, the next two the generator's prediction, and 
   generator prints the same value for the annotation it prints.
 - **What the run covered.** One runtime build and the pods above. The run varied the policy, its
   encoding, the absence of an annotation, the runtime class, and the pod's name, hostname,
-  environment and start time. It did not vary the cluster, the node or the Region.
+  environment variable. It did not vary the cluster, the node or the Region.
 - **Use `PCR8:ServiceName` beside `PCR17`.** The key policy conditions in the Amazon EKS User Guide
   pair `kms:RecipientAttestation:PCR17` with `kms:RecipientAttestation:PCR8:ServiceName` set to
   `eks.amazonaws.com`. The Confidential sandboxes page shows the full key policy.
-- **The script does not check the Cedar.** It refuses what the sandbox refuses before it parses a policy (bad base64, bad gzip, text that is not a policy envelope), but it does not check that the two policies are valid Cedar, which the guest agent does. Apply the annotation the generator printed, or one you checked with it.
+- **Another namespace.** The commands on this page use `pcr17-sample`. Set `NAMESPACE` before the
+  scripts to use another one, and replace it in the commands.
 - **The reader does not check a signature.** The script reads its own pod's document. A party that
   receives a document from someone else, such as KMS, verifies the signature first.
 - **The pods run an hour.** Each pod sleeps after it prints, so `verify.sh` can read its logs.
