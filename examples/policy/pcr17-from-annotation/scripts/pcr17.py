@@ -14,8 +14,10 @@ What it reproduces, step by step, from the Nitro sandbox runtime source:
 1. The shim base64-decodes the annotation (standard alphabet, padding required, no
    whitespace), and gunzips the result when it starts with the gzip magic bytes 1f 8b.
    Otherwise it uses the decoded bytes as they are. The result must be valid UTF-8.
-2. The guest agent parses that text as the policy envelope, and refuses the pod when it
-   does not parse. It measures the text exactly as received: it does not re-serialize it.
+2. The guest agent parses that text as the policy envelope (a version, an admission_policy
+   and a runtime_policy), and refuses the pod when it does not parse. The agent also checks
+   that both policies are valid Cedar; this script does not, so it can print a value for an
+   envelope the agent would refuse. It measures the text exactly as received: it does not re-serialize it.
 3. The extend data is SHA-384 of those bytes. The register's contents before the extend
    are 48 bytes of 0x00, and an extend sets register = SHA-384(register || extend data).
 
@@ -76,8 +78,13 @@ def envelope_from_annotation(annotation: str) -> str:
         envelope = json.loads(text)
     except json.JSONDecodeError as err:
         raise PolicyError(f"policy envelope is not valid JSON: {err}") from err
-    if not isinstance(envelope, dict):
-        raise PolicyError("policy envelope is not a JSON object")
+    if not (
+        isinstance(envelope, dict)
+        and isinstance(envelope.get("version"), int)
+        and isinstance(envelope.get("admission_policy"), str)
+        and isinstance(envelope.get("runtime_policy"), str)
+    ):
+        raise PolicyError("policy envelope needs a numeric version and string admission_policy and runtime_policy")
     return text
 
 

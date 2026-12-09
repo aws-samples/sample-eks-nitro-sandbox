@@ -91,6 +91,7 @@ class Pcr17Test(unittest.TestCase):
             "whitespace in base64": annotation(ENVELOPE)[:8] + " " + annotation(ENVELOPE)[8:],
             "base64 of text that is not JSON": base64.b64encode(b"permit(principal, action, resource);").decode(),
             "base64 of a JSON array": base64.b64encode(b"[]").decode(),
+            "base64 of an envelope with no runtime_policy": base64.b64encode(b'{"version":1,"admission_policy":"x"}').decode(),
             "base64 of invalid UTF-8": base64.b64encode(b"\xff\xfe").decode(),
             "gzip magic, broken stream": base64.b64encode(b"\x1f\x8bnot gzip").decode(),
         }

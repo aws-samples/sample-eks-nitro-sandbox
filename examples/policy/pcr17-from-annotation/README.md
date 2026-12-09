@@ -414,6 +414,7 @@ The first two lines are the sizes, the next two the generator's prediction, and 
 - **Use `PCR8:ServiceName` beside `PCR17`.** The key policy conditions in the Amazon EKS User Guide
   pair `kms:RecipientAttestation:PCR17` with `kms:RecipientAttestation:PCR8:ServiceName` set to
   `eks.amazonaws.com`. The Confidential sandboxes page shows the full key policy.
+- **The script does not check the Cedar.** It refuses what the sandbox refuses before it parses a policy (bad base64, bad gzip, text that is not a policy envelope), but it does not check that the two policies are valid Cedar, which the guest agent does. Apply the annotation the generator printed, or one you checked with it.
 - **The reader does not check a signature.** The script reads its own pod's document. A party that
   receives a document from someone else, such as KMS, verifies the signature first.
 - **The pods run an hour.** Each pod sleeps after it prints, so `verify.sh` can read its logs.
