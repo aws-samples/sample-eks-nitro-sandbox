@@ -93,6 +93,21 @@ if [ "${1:-}" = --check-initramfs ]; then
   [ -n "${2:-}" ] && [ -n "${3:-}" ] || die "usage: 10-kernel.sh --check-initramfs <config-file> <initramfs-listing>"
   if check_initramfs_root_fs "$2" "$3"; then echo "INITRAMFS OK: $3"; exit 0; else echo "INITRAMFS REFUSED: $3" >&2; exit 1; fi
 fi
+# arch_config_flags <uname -m>: extra scripts/config flags for one architecture, one per line.
+# arm64: Canonical's config sets CONFIG_EFI_ZBOOT=y, and its vmlinuz.efi step failed on the
+# 6.18.56 tree (Makefile.zboot: arch/arm64/boot/vmlinux.bin). Off, `make install` installs the
+# plain Image, which GRUB loads as the EFI stub. x86_64 gets no extra flag.
+arch_config_flags() {
+  case "$1" in
+    aarch64) echo "--disable"; echo "EFI_ZBOOT" ;;
+    x86_64) ;;
+    *) echo "FAIL: unsupported machine '$1'" >&2; return 1 ;;
+  esac
+}
+if [ "${1:-}" = --arch-config-flags ]; then
+  [ -n "${2:-}" ] || die "usage: 10-kernel.sh --arch-config-flags <uname -m>"
+  arch_config_flags "$2"; exit $?
+fi
 if [ "${1:-}" = --assert-config ]; then
   [ -n "${2:-}" ] || die "usage: 10-kernel.sh --assert-config <config-file>"
   if assert_kernel_config "$2"; then
@@ -165,6 +180,8 @@ cp "/boot/config-$(uname -r)" .config || die "no /boot/config-$(uname -r): this 
                  --enable DEBUG_INFO_DWARF4 --disable DEBUG_INFO_DWARF5 \
                  --disable DEBUG_INFO_REDUCED --disable DEBUG_INFO_SPLIT \
                  --enable DEBUG_INFO_BTF --enable DEBUG_INFO_BTF_MODULES
+mapfile -t archflags < <(arch_config_flags "$(uname -m)")
+[ "${#archflags[@]}" -eq 0 ] || ./scripts/config "${archflags[@]}"
 make olddefconfig
 cp .config "$LOG_DIR/kernel-${KREL}.config"
 assert_kernel_config .config || die "the kernel config after olddefconfig is missing a required symbol (FAIL lines above); pahole version: $(grep -x 'CONFIG_PAHOLE_VERSION=[0-9]*' .config || echo 'no CONFIG_PAHOLE_VERSION')"

@@ -163,6 +163,15 @@ t "REJECT an extra tag key without a value" 1 'set EXTRA_TAG_KEY and EXTRA_TAG_V
   common EXTRA_TAG_KEY=auto-delete -- 'echo reached'
 
 echo
+echo "== 7/7 kernel config: EFI_ZBOOT is turned off on arm64 only ============================"
+t "ACCEPT aarch64: --disable EFI_ZBOOT" 0 '^--disable EFI_ZBOOT$' \
+  bash -c 'bash "$1/10-kernel.sh" --arch-config-flags aarch64 | paste -sd" "' _ "$HERE"
+t "ACCEPT x86_64: no extra flag" 0 '^$' \
+  bash -c 'bash "$1/10-kernel.sh" --arch-config-flags x86_64' _ "$HERE"
+t "REJECT any other machine" 1 "unsupported machine 'riscv64'" \
+  bash "$HERE/10-kernel.sh" --arch-config-flags riscv64
+
+echo
 echo "passed $pass, failed $fail"
 [ "$fail" = 0 ] && echo "NODE_ARCH, the per-architecture sources.lock blocks, the arm64 guest kernel read and the host architecture check proven both ways in the real code."
 exit "$fail"
