@@ -341,8 +341,10 @@ exit 0
   ```
 
   ```text
-
+  CreateSandbox: resolve sandbox policy: Other: confidential-sandbox requires the sandbox.amazonaws.com/policy annotation; a policy is required in confidential mode (default-deny is enforced)
   ```
+
+  This block is from an earlier run of the same, unchanged setup.
 
 **Step 6: Prove the pods ran in a sandbox.** The workload also prints what it sees of its machine.
 The sandbox pods show the guest's own kernel build, virtio disks and, because they are
