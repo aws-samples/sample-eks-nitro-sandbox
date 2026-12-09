@@ -143,7 +143,9 @@ you named, creates the namespace (labeled `app.kubernetes.io/managed-by=strands-
 image to a new ECR repository, creates two memories (the agent's, with a summary and a facts strategy, and a team's), a knowledge base over the runbooks, the Gateway with its web-search and knowledge-base targets and its role, the
 pod's role and its Pod Identity association, and the Secret for step 20, and starts the pod. Every AWS resource it creates
 carries the tags `ManagedBy=strands-stash` and `auto-delete=no`, which the script checks at
-the end, and it reuses or deletes only a resource that carries `ManagedBy`.
+the end, and it reuses or deletes only a resource that carries `ManagedBy`. On a first run the
+S3 Files mount targets took about five minutes to become available, and the script waits for them
+after it prints that the file system is available.
 
 ```bash
 export CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2 NAMESPACE=strands-stash
@@ -1072,7 +1074,7 @@ sx sh -c 'stat -c "%a %U %n" /stash/ops/_sources/ticketing.md /stash/data /tmp/s
 
 ```text
 444 stash /stash/ops/_sources/ticketing.md
-2755 stash /stash/data
+755 stash /stash/data
 700 stash /tmp/stash-control
 600 stash /tmp/stash-control/control.sock
 write attempt: exit 2
