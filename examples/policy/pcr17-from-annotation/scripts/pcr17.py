@@ -16,7 +16,8 @@ What it reproduces, step by step, from the Nitro sandbox runtime source:
    magic bytes 1f 8b (the gzip stream must be complete). Otherwise it uses the decoded bytes
    as they are. The result must be valid UTF-8. An empty result is the permit-all envelope.
 2. The guest agent parses that text as the policy envelope (a version that is an unsigned
-   32-bit integer, an admission_policy and a runtime_policy, without duplicate keys), and
+   32-bit integer, an admission_policy and a runtime_policy, without a duplicate of those
+   keys), and
    refuses the pod when it does not parse. The agent also checks
    that both policies are valid Cedar; this script does not, so it can print a value for an
    envelope the agent would refuse.
@@ -27,6 +28,9 @@ What it reproduces, step by step, from the Nitro sandbox runtime source:
 An isolated pod with no annotation is measured as one fixed envelope (PERMIT_ALL below).
 A confidential pod with no annotation is refused, so it has no PCR17 to compute.
 
+shortcut: this script is stricter than the agent in a few corners (an envelope in array form,
+a duplicate key or lone surrogate inside an unknown field); it refuses those, so it never
+prints a value for a pod that cannot start. Loosen it if you need to compute those.
 shortcut: this reproduces the measurement of one extend. Nothing in the runtime extends
 PCR17 a second time, so the value read from an attestation document is this value; if a
 future runtime extends more, this script's output stops matching and the test below says so.
@@ -69,6 +73,12 @@ def _no_constant(name: str) -> None:
     raise PolicyError(f"policy envelope has {name}, which is not JSON")
 
 
+def _parse_int(token: str) -> int | float:
+    # serde_json reads "-0" as a float, which a u32 refuses; 11 or more characters is past a u32
+    # anyway, and int() refuses more than 4300 digits. A float is never a valid version.
+    return -0.0 if token == "-0" or len(token) > 10 else int(token)
+
+
 def envelope_from_annotation(annotation: str) -> str:
     """The exact envelope text the agent measures for an annotation value."""
     try:
@@ -94,7 +104,7 @@ def envelope_from_annotation(annotation: str) -> str:
     if text == "":
         return PERMIT_ALL
     try:
-        envelope = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
+        envelope = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant, parse_int=_parse_int)
         json.dumps(envelope, ensure_ascii=False).encode("utf-8")  # refuses a lone surrogate escape
     except (json.JSONDecodeError, UnicodeEncodeError, RecursionError) as err:
         raise PolicyError(f"policy envelope is not valid JSON: {err}") from err
@@ -137,12 +147,12 @@ def main(argv: list[str] | None = None) -> int:
             envelope = PERMIT_ALL
         else:
             value = args.annotation
-            if args.file:
+            if args.file is not None:
                 value = sys.stdin.read() if args.file == "-" else open(args.file, encoding="utf-8").read()
                 # A file or a pipe ends in a newline the annotation does not carry.
                 value = value.strip("\r\n")
             envelope = envelope_from_annotation(value or "")
-    except (PolicyError, OSError, UnicodeDecodeError) as err:
+    except (ValueError, OSError) as err:  # PolicyError and UnicodeDecodeError are ValueErrors
         print(f"error: {err}", file=sys.stderr)
         return 2
 

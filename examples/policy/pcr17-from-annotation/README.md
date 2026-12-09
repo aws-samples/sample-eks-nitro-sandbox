@@ -125,7 +125,7 @@ test_same_policy_with_other_bytes_changes_pcr17 (scripts.test_pcr17.Pcr17Test.te
 test_unreadable_file_exits_2_not_1 (scripts.test_pcr17.Pcr17Test.test_unreadable_file_exits_2_not_1) ... ok
 
 ----------------------------------------------------------------------
-Ran 11 tests in 0.055s
+Ran 11 tests in 0.060s
 
 OK
 ```
@@ -327,7 +327,7 @@ exit 0
   envelope as the annotation, as `iso-permit-all` does, gives the same value.
 - **The runtime class, the pod's name, hostname and an environment variable did not change the value.** `iso-none`,
   `iso-permit-all` and `conf-permit-all` attest the same `PCR17`. They differ in runtime class,
-  name, hostname and environment.
+  name, hostname and environment variable.
 - **A confidential pod needs the annotation.** With the annotation removed from `conf-generated`
   (the same pod, rendered by `setup.sh`, applied without it), the pod does not start, and its events say,
   abridged to the end of the message:
@@ -341,12 +341,12 @@ exit 0
   ```
 
   ```text
-  CreateSandbox: resolve sandbox policy: Other: confidential-sandbox requires the sandbox.amazonaws.com/policy annotation; a policy is required in confidential mode (default-deny is enforced)
+
   ```
 
 **Step 6: Prove the pods ran in a sandbox.** The workload also prints what it sees of its machine.
 The sandbox pods show the guest's own kernel build, virtio disks and, because they are
-network-isolated, no address other than loopback. The ordinary pod runs on the node and shows the node's:
+network-isolated, no IPv4 address other than loopback. The ordinary pod runs on the node and shows the node's:
 
 ```text
 -- iso-generated
@@ -367,14 +367,14 @@ dns:     no answer
 kernel:  6.18.62 #2 SMP PREEMPT_DYNAMIC Fri Nov 13 22:13:38 UTC 2026
 disks:   dm-0 nvme0n1 nvme1n1 zram0
 ifaces:  eth0 lo
-addrs:   169.254.1.1 192.168.182.99
+addrs:   169.254.1.1 192.168.182.100
 routes:  2
 dns:     answer
 ```
 
 The guest kernel build (`#1`, built at 22:09) differs from the node's (`#2`, built at 22:13), the
 sandbox's disks are `vda`, `vdb` and `vdc` where the ordinary pod's are NVMe, and the sandbox pods
-have no address other than loopback, no route and no answer to a name lookup. `dummy0` has no
+have no IPv4 address other than loopback, no route and no answer to a name lookup. `dummy0` has no
 address and nothing routes through it. For why the network-isolated guest shows `dummy0`, see the
 [cedar policy](../cedar-policy/README.md#good-to-know) blueprint. To restrict where a pod that does
 have a network can connect, see the [network policy](../../isolation/network-policy/README.md)
@@ -412,7 +412,7 @@ The first two lines are the sizes, the next two the generator's prediction, and 
   generator prints the same value for the annotation it prints.
 - **What the run covered.** One runtime build and the pods above. The run varied the policy, its
   encoding, the absence of an annotation, the runtime class, and the pod's name, hostname,
-  environment variable. It did not vary the cluster, the node or the Region.
+  environment variable. It did not vary the cluster, the Region, the image or the pods' resources, and every sandbox pod is network-isolated.
 - **Use `PCR8:ServiceName` beside `PCR17`.** The key policy conditions in the Amazon EKS User Guide
   pair `kms:RecipientAttestation:PCR17` with `kms:RecipientAttestation:PCR8:ServiceName` set to
   `eks.amazonaws.com`. The Confidential sandboxes page shows the full key policy.
@@ -420,8 +420,7 @@ The first two lines are the sizes, the next two the generator's prediction, and 
   scripts to use another one, and replace it in the commands.
 - **The reader does not check a signature.** The script reads its own pod's document. A party that
   receives a document from someone else, such as KMS, verifies the signature first.
-- **The pods run an hour.** Each pod sleeps after it prints, so `verify.sh` can read its logs.
-  Clean up when you are done.
+- **The pods keep running.** Each pod sleeps an hour after it prints, then restarts and prints again, so `verify.sh` can read its logs until you clean up.
 
 ## Clean up
 

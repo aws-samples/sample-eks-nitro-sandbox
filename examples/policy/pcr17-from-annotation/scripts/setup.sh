@@ -100,8 +100,9 @@ render iso-spaced isolated-sandbox
 jq . "$TMP_DIR/envelope.json" | gzip -9n | base64 -w0 > "$TMP_DIR/iso-spaced.annotation"
 render iso-none isolated-sandbox
 render ordinary ordinary
-# The permit-all envelope as an explicit annotation, on two pods whose specs differ from
-# iso-none's and from each other's runtime class.
+# The permit-all envelope as an explicit annotation, on two pods: iso-permit-all, whose spec
+# differs from iso-none's (a hostname, an environment variable), and conf-permit-all, which
+# differs in runtime class.
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pcr17; sys.stdout.write(pcr17.PERMIT_ALL)' \
   "$SAMPLE_DIR/scripts" | base64 -w0 > "$TMP_DIR/permit-all.annotation"
 render iso-permit-all isolated-sandbox '.spec.hostname = "another-host" | .spec.containers[0].env = [{name: "EXAMPLE_SETTING", value: "different"}]'

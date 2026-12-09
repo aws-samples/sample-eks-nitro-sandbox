@@ -11,7 +11,7 @@ metadata:
     app.kubernetes.io/managed-by: pcr17-from-annotation
   annotations:
     # The workload needs no network, so the guest boots with no network device that has an
-    # address or a route (loopback only, plus an unaddressed dummy0). kubectl logs still
+    # IPv4 address or a route (loopback only, plus an unaddressed dummy0). kubectl logs still
     # works (it uses the VM's internal control channel).
     sandbox.amazonaws.com/network-isolated: "true"
     # Pin the node while the pods run: Auto Mode's consolidation would otherwise remove

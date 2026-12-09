@@ -36,6 +36,7 @@ for pod in "${pods[@]}"; do
   [[ "${live[$pod]}" =~ ^[0-9a-f]{96}$ ]] || die "$pod printed no PCR17: $(grep '^PCR17' <<<"$logs" || echo 'no PCR17 line')"
   # Only iso-none is meant to carry no annotation; a missing one anywhere else is a failed setup.
   [[ -n "$ann" || "$pod" == iso-none ]] || die "pod $pod has no policy annotation"
+  [[ "$pod" != iso-none || -z "$ann" ]] || die "iso-none must carry no annotation"
   computed="$(pcr17_of "$ann")"
   printf '%-17s %-11s %s\n' "$pod" attested "${live[$pod]:0:24}"
   printf '%-17s %-11s %s\n' "" annotation "${computed:0:24}"
@@ -56,8 +57,8 @@ echo "== a mismatch is refused =="
 # against iso-generated's annotation.
 ann_a="$(kc get pod iso-generated -n "$NAMESPACE" -o jsonpath='{.metadata.annotations.sandbox\.amazonaws\.com/policy}')"
 rc=0
-python3 "$PCR17" "$ann_a" --expect "${live[iso-changed]}" >/dev/null 2>&1 || rc=$?
-if (( rc == 1 )); then
+err="$(python3 "$PCR17" "$ann_a" --expect "${live[iso-changed]}" 2>&1 >/dev/null)" || rc=$?
+if (( rc == 1 )) && [[ "$err" == MISMATCH* ]]; then
   echo "  refused: iso-changed's attested PCR17 is not the value iso-generated's annotation gives"
 else
   echo "  FAIL: expected the check to refuse with exit 1, got exit $rc"; failed=1

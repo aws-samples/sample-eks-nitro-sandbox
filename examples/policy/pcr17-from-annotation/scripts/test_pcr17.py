@@ -95,7 +95,7 @@ class Pcr17Test(unittest.TestCase):
         def b64(text: str) -> str:
             return base64.b64encode(text.encode()).decode()
 
-        # An envelope whose length leaves two spare bits in the last base64 group.
+        # An envelope whose length leaves four spare bits in the last base64 group.
         padded = ENVELOPE
         while len(padded.encode()) % 3 != 1:
             padded += " "
@@ -109,6 +109,8 @@ class Pcr17Test(unittest.TestCase):
             "truncated gzip": base64.b64encode(gzip.compress(ENVELOPE.encode())[:-8]).decode(),
             "version true": b64(ENVELOPE.replace('"version":1', '"version":true')),
             "version -1": b64(ENVELOPE.replace('"version":1', '"version":-1')),
+            "version -0": b64(ENVELOPE.replace('"version":1', '"version":-0')),
+            "version 5000 digits": b64(ENVELOPE.replace('"version":1', '"version":' + "9" * 5000)),
             "version 2^32": b64(ENVELOPE.replace('"version":1', '"version":4294967296')),
             "duplicate key": b64(ENVELOPE.replace('"version":1', '"version":1,"version":1')),
             "NaN in an extra field": b64(ENVELOPE.replace('"version":1', '"version":1,"x":NaN')),
@@ -118,6 +120,8 @@ class Pcr17Test(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(run_cli(value)[0], 2)
         self.assertEqual(run_cli(b64(ENVELOPE.replace('"version":1', '"version":4294967295')))[0], 0)
+        # An extra field is ignored by the agent, so a huge number in one is not a refusal.
+        self.assertEqual(run_cli(b64(ENVELOPE.replace('"version":1', '"version":1,"x":' + "9" * 5000 + ',"y":-0')))[0], 0)
 
     def test_unreadable_file_exits_2_not_1(self) -> None:
         self.assertEqual(run_cli("--file", "/nonexistent/annotation.b64")[0], 2)
