@@ -28,14 +28,28 @@ for the node service account (use `aws eks create-addon ... --addon-version v3.6
 cluster has no driver at all). This is a change to a shared install, so the blueprint leaves it to you and does not run it:
 
 ```bash
-eksctl create podidentityassociation --cluster $CLUSTER_NAME --region $AWS_REGION \
-  --namespace kube-system --service-account-name efs-csi-node-sa \
-  --role-name AmazonEKS_EFS_CSI_NodeRole \
-  --permission-policy-arns arn:aws:iam::aws:policy/AmazonS3FilesClientFullAccess,arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess,arn:aws:iam::aws:policy/AmazonElasticFileSystemsUtils
+NODE_ROLE_ARN="$(aws iam create-role --role-name strands-stash-efs-csi-node \
+  --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"pods.eks.amazonaws.com"},"Action":["sts:AssumeRole","sts:TagSession"]}]}' \
+  --tags Key=ManagedBy,Value=strands-stash-efs-driver-access Key=auto-delete,Value=no \
+  --query Role.Arn --output text)"
+aws eks create-pod-identity-association --cluster-name $CLUSTER_NAME --region $AWS_REGION \
+  --namespace kube-system --service-account efs-csi-node-sa --role-arn "$NODE_ROLE_ARN" \
+  --tags ManagedBy=strands-stash-efs-driver-access,auto-delete=no
 ```
 
-On a cluster in an account where that role already exists, create only the association with
-`aws eks create-pod-identity-association` and that role's ARN. The setup script's stop message is shown in
+The role has no permission policy on purpose. This blueprint authorizes the mount from the file system's own
+policy, one access point at a time, so the node role needs no S3 Files grant of its own. (The Amazon EKS User Guide
+shows broader managed policies; they are not needed here.) A Pod Identity association reaches only pods created
+after it, so restart the two driver pods that already run, one at a time, by name
+(`kubectl -n kube-system delete pod <efs-csi-node-pod>`), and wait for the DaemonSet to be ready between them. Do
+this on a cluster where nothing is mounting through the driver at that moment.
+
+This role and association are the cluster's, not the blueprint's: `clean.sh` never removes them, because other
+mounts on the cluster use the same driver. To remove them when nothing else needs them, delete the association
+(`aws eks delete-pod-identity-association --cluster-name $CLUSTER_NAME --association-id <id>`, the id is in
+`aws eks list-pod-identity-associations --cluster-name $CLUSTER_NAME --namespace kube-system`) and then the role
+`strands-stash-efs-csi-node`. If your cluster already has an association on `efs-csi-node-sa`, skip all of this.
+The setup script's stop message is shown in
 step 1. The
 [S3 Files blueprint](../../storage/s3-files/README.md#install-the-efs-csi-driver-for-s3-files) explains the driver in more depth.
 
@@ -140,26 +154,33 @@ cp .env.example .env     # edit it if your cluster, Region or namespace differ
 ```text
 == 1/9 checks
 account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context sandbox-demo, namespace strands-stash
+  driver 3.6.0, node role arn:aws:iam::<ACCOUNT_ID>:role/strands-stash-efs-csi-node (read, not changed)
 
-== 2/9 namespace
+== 2/9 namespace and durable storage
 namespace/strands-stash created
+  file system fs-0686bba5bb8c71739 is available
+  S3 Files file system fs-0686bba5bb8c71739 is available, with its policy
+  access point strands-stash-session-a is available
+persistentvolume/strands-stash-strands-stash-session-a created
+persistentvolumeclaim/stash-session-a created
+  session session-a: access point fsap-009489d00453eae63, claim stash-session-a
 
 == 3/9 image
 
   pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:d78198dc400f76f8
 
 == 4/9 AgentCore Memory, two of them
-  memory strands_stash_memory-<ID> is ACTIVE
-  memory strands_stash_team-SJIQZi9tqZ is ACTIVE
+  memory strands_stash_memory-Hz3VGfAy6H is ACTIVE
+  memory strands_stash_team-nKMl1J4fUm is ACTIVE
 
 == 5/9 knowledge base over the runbooks
-  knowledge base TTGU2RPO0I is ACTIVE
-  data source CXFHXHQ5X3 is AVAILABLE
-  ingestion job LCO1UVYGCG is COMPLETE
-  knowledge base TTGU2RPO0I is ready, in bucket strands-stash-kb-<ACCOUNT_ID>-us-west-2
+  knowledge base SAPF94PIBR is ACTIVE
+  data source FLOYJI1WUJ is AVAILABLE
+  ingestion job FGKU2ZYA84 is COMPLETE
+  knowledge base SAPF94PIBR is ready, in bucket strands-stash-kb-<ACCOUNT_ID>-us-west-2
 
 == 6/9 AgentCore Gateway with a web-search and a knowledge-base target
-  Gateway strands-stash-gw-<ID> is READY with the targets web-search and managed-kb
+  Gateway strands-stash-gw-26r2yzyeul is READY with the targets web-search and managed-kb
 
 == 7/9 the role, and Pod Identity
 <ASSOCIATION_ID>
@@ -1197,11 +1218,17 @@ sx sh -c 'echo written-before-the-pod-was-deleted > /stash/results/marker.txt; l
 ```
 
 ```text
-TODO: output from the fresh run
+NAME              STATUS   VOLUME                                  CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+stash-session-a   Bound    strands-stash-strands-stash-session-a   5Gi        RWX                           <unset>                 9m40s
+127.0.0.1:/ /stash nfs4 rw,relatime,vers=4.2,rsize=1048576,wsize=1048576,namlen=255,hard,noresvport,fatal_neterrors=none,proto=tcp,port=43079,timeo=600,retrans=2,sec=sys,clientaddr=127.0.0.1,local_lock=none,addr=127.0.0.1 0 0
 ```
 
 ```text
-TODO: output from the fresh run
+data
+home
+ops
+results
+-rw-r--r--. 1 stash stash 35 Dec  9 18:52 /stash/results/marker.txt
 ```
 
 The Stash documentation sets `STASH_STORAGE_PREFIX` on Amazon Bedrock AgentCore Runtime and Stash
@@ -1217,11 +1244,16 @@ kubectl -n $NAMESPACE get pod strands-stash --watch
 ```
 
 ```text
-TODO: output from the fresh run
+     Stopped daemon
+strands-stash   2/2   Running   0     5m36s
+strands-stash   2/2   Running   0     5m47s
+strands-stash   2/2   Running   1 (1s ago)   5m58s
+strands-stash   2/2   Running   1 (12s ago)   6m9s
+strands-stash   2/2   Running   1 (23s ago)   6m20s
 ```
 
-Abridged to two lines: the container restarted (`RESTARTS 1`), and the mounts and the note
-are back:
+The container restarted (the watch output is cut to the lines around the restart, `RESTARTS 1`), and
+the mount and the note are back:
 
 ```bash
 sx stash ls
@@ -1230,11 +1262,13 @@ kubectl -n $NAMESPACE get pod strands-stash -o jsonpath='{.status.containerStatu
 ```
 
 ```text
-TODO: output from the fresh run
+NAME  MOUNT POINT  STATE  UPTIME
+ops   /stash/ops   ready  4m29s
 ```
 
 ```text
-TODO: output from the fresh run
+oncall-1
+1
 ```
 
 Now delete the pod. Nothing on the pod survives, and the volume is not part of the pod. Run the setup
@@ -1249,12 +1283,74 @@ kubectl -n $NAMESPACE delete pod strands-stash
 ```
 
 ```text
-TODO: output from the fresh run
+pod "strands-stash" deleted from strands-stash namespace
+
+== 1/9 checks
+account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context sandbox-demo, namespace strands-stash
+  driver 3.6.0, node role arn:aws:iam::<ACCOUNT_ID>:role/strands-stash-efs-csi-node (read, not changed)
+
+== 2/9 namespace and durable storage
+  reusing namespace strands-stash
+  file system fs-0686bba5bb8c71739 is available
+  S3 Files file system fs-0686bba5bb8c71739 is available, with its policy
+  access point strands-stash-session-a is available
+  session session-a: access point fsap-009489d00453eae63, claim stash-session-a
+
+== 3/9 image
+  reusing <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/strands-stash:d78198dc400f76f8
+
+== 4/9 AgentCore Memory, two of them
+  memory strands_stash_memory-Hz3VGfAy6H is ACTIVE
+  memory strands_stash_team-nKMl1J4fUm is ACTIVE
+
+== 5/9 knowledge base over the runbooks
+  knowledge base SAPF94PIBR is ACTIVE
+  data source FLOYJI1WUJ is AVAILABLE
+  ingestion job TI9W5Z9YRU is COMPLETE
+  knowledge base SAPF94PIBR is ready, in bucket strands-stash-kb-<ACCOUNT_ID>-us-west-2
+
+== 6/9 AgentCore Gateway with a web-search and a knowledge-base target
+  Gateway strands-stash-gw-26r2yzyeul is READY with the targets web-search and managed-kb
+
+== 7/9 the role, and Pod Identity
+  reusing association <ASSOCIATION_ID>
+
+== 8/9 the Stash configs, and the token for the remote source
+
+== 9/9 the pod, and a check of the tags
+  ECR repository: ManagedBy=strands-stash, auto-delete=no
+  IAM role: ManagedBy=strands-stash, auto-delete=no
+  AgentCore memory: ManagedBy=strands-stash, auto-delete=no
+  AgentCore team memory: ManagedBy=strands-stash, auto-delete=no
+  Knowledge base: ManagedBy=strands-stash, auto-delete=no
+  Knowledge base role: ManagedBy=strands-stash, auto-delete=no
+  Knowledge base bucket: ManagedBy=strands-stash, auto-delete=no
+  Gateway role: ManagedBy=strands-stash, auto-delete=no
+  AgentCore Gateway: ManagedBy=strands-stash, auto-delete=no
+  Pod Identity association <ASSOCIATION_ID>: ManagedBy=strands-stash, auto-delete=no
+pod/strands-stash created
+pod/strands-stash condition met
+done: kubectl --context sandbox-demo -n strands-stash exec strands-stash -- stash status
 ```
 
 The new pod's mounts are `ready` without a `stash create`, the first pod's note is there, and so is the
 file written before the pod was deleted. The digest is built from the restored mount, and the new agent
-answers from what the first pod's sessions saved:
+answers from what the first pod's sessions saved. First the mounts, the note and the file:
+
+```bash
+sx stash ls
+sx sh -c 'ls /stash/ops/local/memories; cat /stash/results/marker.txt'
+```
+
+```text
+mounts ready 1 s after the pod was Ready
+NAME  MOUNT POINT  STATE  UPTIME
+ops   /stash/ops   ready  1s
+oncall-1
+written-before-the-pod-was-deleted
+```
+
+Then the digest and a question:
 
 ```bash
 sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml \
@@ -1263,7 +1359,20 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```
 
 ```text
-TODO: output from the fresh run
+## Context mounted at `/stash/ops`
+
+Recent topics, from the searches that found the files used last: health, conditions, diagnoses, allergies, medications, job, role, employer, professional, situation, long, term.
+
+What each source holds now:
+
+- `/stash/ops/plugin/runbooks/` — 11 file(s)
+    (top) (11)
+- `/stash/ops/agentcore-memory/memory/` — 9 file(s)
+    actor/ops-agent/ (9)
+      summaries/ (7)   facts/ (2)
+
+Notes of earlier sessions, oldest first (older ones may be left out): each note's topic and first line.
+- ledger-p1-incidents: # Ledger service had most P1 incidents (7 total), latest was INC-0208 with upstream dependency timeout
 ```
 
 ```bash
@@ -1274,7 +1383,17 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```
 
 ```text
-TODO: output from the fresh run
+Based on the notes from earlier sessions, I already know the following about the service with the most P1 incidents:
+
+**Ledger service** had the most P1 incidents with **7 total P1 incidents**.
+
+The most recent one was **INC-0208**, which involved an **upstream dependency timeout**.
+
+This information comes from the note topic "ledger-p1-incidents" that was saved in a previous session.
+
+
+turns: 1  input tokens: 4072  seconds: 2.1
+tool calls:
 ```
 
 A second session gets its own access point, its own claim and its own pod. It starts with an empty
@@ -1288,7 +1407,16 @@ kubectl -n $NAMESPACE exec strands-stash -- find /stash -name marker.txt
 ```
 
 ```text
-TODO: output from the fresh run
+total 16
+drwx------. 5 stash stash 10240 Dec  9 19:03 .
+drwxr-xr-x. 1 root  root     41 Dec  9 19:03 ..
+drwxr-xr-x. 3 stash stash 10240 Dec  9 19:03 data
+drwxr-xr-x. 2 stash stash 10240 Dec  9 19:03 home
+drwxr-xr-x. 2 stash stash 10240 Dec  9 19:03 results
+ls: cannot access '/stash/ops': No such file or directory
+NAME  MOUNT POINT  STATE  UPTIME
+0
+/stash/results/marker.txt
 ```
 
 Creating the same mount in the new session is a cold start: Stash fetches from every source.
@@ -1298,7 +1426,8 @@ kubectl -n $NAMESPACE exec strands-stash-session-b -- stash create ops --config 
 ```
 
 ```text
-TODO: output from the fresh run
+     Created "ops" at /stash/ops, starting
+new mount ready 3 s after create
 ```
 
 S3 Files copies what a pod writes to the bucket, a few minutes later. Each session is a prefix there:
@@ -1310,10 +1439,17 @@ aws s3 ls s3://$BUCKET/sessions/session-a/results/
 ```
 
 ```text
-TODO: output from the fresh run
+                           PRE session-a/
+                           PRE session-b/
+2026-12-09 18:48:52          0
+2026-12-09 18:49:34          0
+2026-12-09 18:53:09        136 calls.log
+2026-12-09 18:53:24         35 marker.txt
 ```
 
-TODO: the start-time comparison from the fresh run
+Comparing the two starts, from this run: the first pod's mount was `ready` 1 s after the new pod was Ready, because
+the daemon restored it from the data root, and the new session's mount was `ready` 3 s after `stash create`. With
+these small sources the difference is two seconds, one run each; a source with more to fetch would widen it.
 
 **Step 15: With versus without Stash.** The runner starts each run in a new session. Stash
 runs get a new mount, and the model, the base system prompt, the `shell` and `read` tools and
@@ -2297,8 +2433,8 @@ does not work in a folder (`/stash-diagnose`) and measuring Stash against native
   version changes (see the [file system configurations](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html)
   page, sections on managed session storage and its lifecycle). In this blueprint the storage is an S3 Files file system
   in your account. Each session has an access point, a volume and a claim that `session.sh` creates, a pod that
-  names the claim reaches only that access point's folder, and nothing expires or resets: the files stay, also
-  in the S3 bucket, until the clean up. The separation between sessions is the access point's root folder and
+  names the claim reaches only that access point's folder, and this blueprint sets no expiry or reset on the files:
+  they stay, also in the S3 bucket, until the clean up (not tested over days). The separation between sessions is the access point's root folder and
   the volume that names it, which a user who can create volumes in the cluster controls. Two pods on the same
   access point at the same time were not tried.
 - **Other harnesses and plugins.** Per the Stash [harnesses](https://strandsagents.com/docs/user-guide/stash/integrations/harnesses/)
@@ -2339,9 +2475,17 @@ account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context sandbox-demo, na
 
 == namespace strands-stash
 pod "strands-stash" deleted from strands-stash namespace
-pod "strands-stash-box" deleted from strands-stash namespace
+pod "strands-stash-session-b" deleted from strands-stash namespace
+persistentvolumeclaim "stash-session-a" deleted from strands-stash namespace
+persistentvolumeclaim "stash-session-b" deleted from strands-stash namespace
 configmap "stash-configs" deleted from strands-stash namespace
 serviceaccount "strands-stash" deleted from strands-stash namespace
+
+== session volumes
+persistentvolume "strands-stash-strands-stash-session-a" deleted
+persistentvolume "strands-stash-strands-stash-session-b" deleted
+
+== S3 Files storage
 
 == Pod Identity association
 
@@ -2371,7 +2515,8 @@ bucket, both memories (and waits until their names are free again), the ECR repo
 the namespace with its Secret, each only when it
 carries the `ManagedBy=strands-stash` mark or label, and exits non-zero when it skipped or
 could not check something. A mount target cannot be tagged, so it is removed with the file system that carries
-the mark. It removes nothing else: the cluster, its runtime classes, the EFS CSI driver and its Pod Identity
-association stay as they were. If this is the last blueprint you ran, follow the
+the mark. It removes nothing else: the cluster, its runtime classes, the EFS CSI driver, its Pod Identity
+association and the role `strands-stash-efs-csi-node` from the prerequisites stay as they were (remove them by
+exact name, as the prerequisites say, when nothing else on the cluster mounts through the driver). If this is the last blueprint you ran, follow the
 [hello sandbox](../../getting-started/hello-sandbox/README.md#clean-up) clean up to remove
 the cluster.
