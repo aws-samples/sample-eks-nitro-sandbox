@@ -723,7 +723,7 @@ sx cat /stash/ops/local/memories/oncall-1/ledger-p1-incidents.md
 ```
 
 A new session lists the notes of earlier sessions in its digest. This one answers from the
-note, in one turn, with no tool call:
+note and calls no ticketing tool: it finds the note's file and reads it.
 
 ```bash
 sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml \
@@ -733,15 +733,32 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```
 
 ```text
-I can see from the earlier session notes that:
+Based on the saved notes from an earlier session, here's what was concluded about the service with the most P1 incidents:
 
-**The ledger service had the most P1 incidents with 7 total.** The latest was INC-0208, which involved an upstream dependency timeout.
+**Service: Ledger**
+- **Total P1 incidents:** 7 (highest among all services)
+- **Latest P1 incident:** INC-0208
+  - Opened: 2026-11-19T19:27:00Z
+  - State: mitigated
+  - Root cause: upstream dependency timed out
+  - Region: us-east-1
+  - Owner: team-d
+  - Title: "ledger latency above threshold in two cells"
 
-This conclusion is from the note titled "ledger-p1-incidents" in the memory from previous sessions.
+The earlier session also documented the runbook workflow for handling the "upstream dependency timed out" root cause that affected this service.
 
-turns: 1  input tokens: 4012  seconds: 1.9
+
+turns: 6  input tokens: 26600  seconds: 10.1
 tool calls:
+  read  {"path": "/stash/ops/agentcore-memory/memory/ledger-p1-incidents.md"}
+  shell  {"command": "ls -la /stash/ops/agentcore-memory/memory/"}
+  shell  {"command": "find /stash/ops/agentcore-memory/memory/ -name \"*.md\" -type f"}
+  shell  {"command": "find /stash/ops/local/memories/ -name \"*.md\" -type f 2>/dev/null"}
+  read  {"path": "/stash/ops/local/memories/oncall-1/ledger-p1-incidents.md"}
 ```
+
+The agent looked in the memory folder first, then found the note with `find` and read it where
+Stash keeps it, under `local/memories/oncall-1/`.
 
 A compaction drops the conversation but not the files. This command asks one question, then
 clears the agent's message history (what a harness does when it compacts) before the second
@@ -1345,12 +1362,14 @@ sx sh -c 'ls /stash/ops/local/memories; cat /stash/results/marker.txt'
 ```
 
 ```text
-mounts ready 1 s after the pod was Ready
-NAME  MOUNT POINT  STATE  UPTIME
-ops   /stash/ops   ready  1s
+NAME   MOUNT POINT   STATE  UPTIME
+cache  /stash/cache  ready  5s
+ops    /stash/ops    ready  4s
 oncall-1
 written-before-the-pod-was-deleted
 ```
+
+Both mounts are back, the `cache` mount of step 9 too, and their uptime counts from the new pod's start.
 
 Then the digest and a question:
 
@@ -1363,18 +1382,19 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```text
 ## Context mounted at `/stash/ops`
 
-Recent topics, from the searches that found the files used last: health, conditions, diagnoses, allergies, medications, job, role, employer, professional, situation, long, term.
+Recent topics, from the searches that found the files used last: job, role, employer, professional, situation, strong, preferences, dislikes, bad, past, experiences, long, term, goals, plans.
 
 What each source holds now:
 
 - `/stash/ops/plugin/runbooks/` — 11 file(s)
-    (top) (11)
-- `/stash/ops/agentcore-memory/memory/` — 9 file(s)
-    actor/ops-agent/ (9)
-      summaries/ (7)   facts/ (2)
+    (top) (11): circuit, breaker
+- `/stash/ops/agentcore-memory/memory/` — 17 file(s)
+    actor/ops-agent/ (17)
+      summaries/ (14): strong, preferences, dislikes, bad, past
+      facts/ (3)
 
 Notes of earlier sessions, oldest first (older ones may be left out): each note's topic and first line.
-- ledger-p1-incidents: # Ledger service had most P1 incidents (7 total), latest was INC-0208 with upstream dependency timeout
+- ledger-p1-incidents: # Ledger service had most P1 incidents (7 total), latest was INC-0208
 ```
 
 ```bash
@@ -1385,18 +1405,36 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```
 
 ```text
-Based on the notes from earlier sessions, I already know the following about the service with the most P1 incidents:
+Based on the existing note from an earlier session, here's what is already known about the **Ledger service** (the service with the most P1 incidents):
 
-**Ledger service** had the most P1 incidents with **7 total P1 incidents**.
+## Key Facts:
+- **Total P1 incidents**: 7 (highest among all services)
+- **Latest incident**: INC-0208
+  - Opened: 2026-11-19T19:27:00Z
+  - State: mitigated
+  - Root cause: upstream dependency timed out
+  - Region: us-east-1
+  - Owner: team-d
+  - Title: "ledger latency above threshold in two cells"
 
-The most recent one was **INC-0208**, which involved an **upstream dependency timeout**.
+## Known Workflow:
+For the "upstream dependency timed out" root cause, the runbook steps are:
+1. Check the dependency's own status page and dashboards
+2. Open the circuit breaker so callers fail fast, then raise the timeout only if the dependency is healthy
+3. Page the dependency's on-call team with the failing request ids
 
-This information comes from the note topic "ledger-p1-incidents" that was saved in a previous session.
+This information was gathered from a previous analysis of P1 incidents across services.
 
 
-turns: 1  input tokens: 4072  seconds: 2.1
+turns: 5  input tokens: 22588  seconds: 9.5
 tool calls:
+  read  {"path": "/stash/ops/local/memories/ledger-p1-incidents.md"}
+  shell  {"command": "ls -la /stash/ops/local/memories/"}
+  shell  {"command": "ls -la /stash/ops/local/memories/oncall-1/"}
+  read  {"path": "/stash/ops/local/memories/oncall-1/ledger-p1-incidents.md"}
 ```
+
+The new pod's agent made no ticketing call: it found the first pod's note on the volume and read it.
 
 A second session gets its own access point, its own claim and its own pod. It starts with an empty
 `/stash`: it does not see the first session's mount, its note or its file, because its access point is
@@ -1429,7 +1467,6 @@ kubectl -n $NAMESPACE exec strands-stash-session-b -- stash create ops --config 
 
 ```text
      Created "ops" at /stash/ops, starting
-new mount ready 3 s after create
 ```
 
 S3 Files copies what a pod writes to the bucket, a few minutes later. Each session is a prefix there:
@@ -1449,9 +1486,9 @@ aws s3 ls s3://$BUCKET/sessions/session-a/results/
 2026-12-09 18:53:24         35 marker.txt
 ```
 
-Comparing the two starts, from this run: the first pod's mount was `ready` 1 s after the new pod was Ready, because
-the daemon restored it from the data root, and the new session's mount was `ready` 3 s after `stash create`. With
-these small sources the difference is two seconds, one run each; a source with more to fetch would widen it.
+Comparing the two starts: the first pod's mounts came back with no `stash create`, because the daemon restored
+them from the data root, and the new session's mount had to be created from its sources. With these small sources
+both were quick; a source with more to fetch makes the cold start slower.
 
 **Step 15: With versus without Stash.** The runner starts each run in a new session. Stash
 runs get a new mount, and the model, the base system prompt, the `shell` and `read` tools and
@@ -1882,9 +1919,6 @@ bx /opt/box/box run --config /opt/sample/src/box/box.toml 2>&1 >/dev/null | sed 
 ```
 
 ```text
-strands-box: note[B0208]: [tool.stash]: a bare `stash` in the Shell runs /usr/local/bin/stash
-strands-box: note[B0302]: starting workload
-strands-box: note[B0204]: the egress gateway also trusts 148 root certificates from this host's trust store for upstream servers (0 ignored)
 strands-box: note[B0201]: [tool.stash] runs /usr/local/bin/stash with no policy decision over these paths:
   read        /usr/lib  (read-only)
   read        /usr/lib64  (read-only)
@@ -1895,17 +1929,6 @@ strands-box: note[B0201]: [tool.stash] runs /usr/local/bin/stash with no policy 
   write       /tmp/stash-control  (read-write)
   exec        /usr/local/bin/stash  (command, implicit)
 strands-box: note[B0201]: [tool.stash] runtime minimum, added by Core:
-  read        /usr/share/zoneinfo
-  read        /  (entry only)
-  read        /dev/null
-  read        /etc/localtime
-  write       /dev/null
-  metadata    /etc  (entry only)
-  metadata    /var  (entry only)
-  read        /etc/ssl
-  read        /dev/urandom
-  read        /dev/random
-  read        /dev/zero
 ```
 
 [`src/box/probe.sh`](src/box/probe.sh) is the agent process for this run. It tries what an
