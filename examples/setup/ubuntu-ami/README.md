@@ -339,6 +339,72 @@ override flag. Everything it fetches stays under `RUNTIME_ARTIFACTS_DIR`: on the
 `./setup.sh --prepare`, the repository's gitignored `tmp/issue10/run/runtime` (all of this
 blueprint's local state lives under `tmp/issue10/run`, in `logs/`, `out/` and `runtime/`).
 
+## Architecture: x86_64 and arm64
+
+The blueprint builds the same AMI for x86_64 (the default) and for arm64 (Graviton). Set
+`NODE_ARCH` in `config.env` and nothing else changes in the flow:
+
+```bash
+export NODE_ARCH=arm64   # amd64 (default) or arm64
+```
+
+`NODE_ARCH` selects, from [`packages/sources.lock`](packages/sources.lock), the Ubuntu 24.04
+EKS base AMI parameter, the runtime release (`x86_64/` or `aarch64/`, each verified against
+its own signed manifest), the guest image, and the Firecracker release. The kernel source,
+the sandbox patch and the erofs-utils source are the same for both. When
+`BUILD_INSTANCE_TYPE`, `VERIFY_INSTANCE_TYPE` and `NODE_INSTANCE_TYPE` are unset they default
+to `m8i.4xlarge`, `m8i.xlarge` and `m8i.xlarge` for `amd64`, and to `m8g.4xlarge`,
+`m8g.xlarge` and `m8g.xlarge` for `arm64`. A type of the other architecture is refused before
+anything is created, and the build host and the registered AMI are each checked to be
+`NODE_ARCH`'s architecture.
+
+On arm64 the kernel build turns off `CONFIG_EFI_ZBOOT`, so `make` produces and installs the
+plain `Image`; x86_64 builds are unchanged.
+
+Setup run with `NODE_ARCH=arm64`, abridged from the run's log:
+
+```text
+[2026-12-09T02:46:01Z] resolved base AMI: ami-08438f259fb45a63a (ubuntu-eks/k8s_1.36/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-20261205, serial 20261205)
+[2026-12-09T02:46:13Z] launching build host ubuntu-ami-sample-20261209t024541z05c9-build from ami-08438f259fb45a63a (type m8g.4xlarge, 120 GiB root)
+  [build] ok: this host is arm64, NODE_ARCH=arm64
+```
+
+The node the run joined, and the AMI it registered:
+
+```text
+$ kubectl get nodes -l eks.amazonaws.com/nitro-sandbox=true -L kubernetes.io/arch,node.kubernetes.io/instance-type
+NAME                                            STATUS   ROLES    AGE   VERSION   ARCH    INSTANCE-TYPE
+ip-192-168-131-117.us-west-2.compute.internal   Ready    <none>   47m   v1.36.5   arm64   m8g.xlarge
+
+$ aws ec2 describe-images --image-ids ami-0d40910e8bd96a95b --query 'Images[0].[ImageId,Architecture]'
+[
+    "ami-0d40910e8bd96a95b",
+    "arm64"
+]
+```
+
+`./test.sh` ran against this node and passed all 53 of its checks: the host requirements, the
+AppArmor profile, and the guest boundary (the sandbox pod ran guest kernel `6.18.56`, the
+ordinary pod the host's `6.18.56-nitro-ga`). The
+[Evidence](#evidence) section below shows each of those checks from the x86_64 run.
+
+The architecture checks run with no AWS account, both ways, and are part of the
+[Clusterless checks](#clusterless-checks):
+
+```text
+$ bash scripts/test-arch.sh
+== 1/6 instance types follow NODE_ARCH, and a type of the other architecture is refused =====
+  PASS  ACCEPT the default: amd64, the three types are m8i
+  PASS  ACCEPT NODE_ARCH=arm64: the three types are m8g
+  PASS  ACCEPT a Graviton type of another family under arm64 (c7gn.xlarge)
+  PASS  REJECT NODE_ARCH=arm64 with an x86_64 build type
+  PASS  REJECT NODE_ARCH=arm64 with an x86_64 node type
+  PASS  REJECT NODE_ARCH=amd64 with a Graviton verification type
+  PASS  REJECT an architecture that is neither (aarch64)
+...
+passed 57, failed 0
+```
+
 ## Build
 
 ```bash
@@ -1147,6 +1213,7 @@ bash scripts/test-image-checks.sh     # containerd wiring, the shim config's key
 bash scripts/test-apparmor-checks.sh  # test.sh's AppArmor checks (its node probe run on a fake journal), the Unconfined sandbox, the guest kernel against its pin and the AMI's tag, the no-network checks and their control, the run's lock and record; the profile's structure, signal and audit-deny rules
 bash scripts/test-btf-tag.sh          # BtfValidated=true and the build-metadata tags only after both fresh-instance checks pass, only on this run's AMI
 bash scripts/test-setup-flow.sh       # bounded SSM, AMI, status and reboot waits; --ami-only and --join, the run's record (cluster and Region) and lock, both ways
+bash scripts/test-arch.sh             # NODE_ARCH: instance types per architecture and the wrong-architecture refusals, one sources.lock block per architecture, the arm64 guest kernel read, the host architecture check, EFI_ZBOOT off on arm64 only
 bash scripts/test-local-paths.sh      # local state only under the repository's tmp/; the cluster, Region and namespace defaults
 ```
 
