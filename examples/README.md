@@ -61,6 +61,92 @@ lightweight VM with its own kernel; the node's kubelet still sees an ordinary po
 
 ![Inside the EKS node, which is an EC2 instance, a frame labelled Nitro sandbox, hardware-isolated CPU and memory, its own kernel, this pod only, holds the pod's containers with their unchanged image and spec; the node's kubelet and containerd reach it through a runtimeClassName of isolated-sandbox for exec, logs, port-forward, volumes and VPC networking, while regular pods with no runtimeClassName keep sharing the node kernel directly.](images/figure-1-isolation-boundary.png)
 
+## DNS in a sandboxed pod
+
+`dnsPolicy: ClusterFirst` works in both runtime classes. The kubelet writes the pod's
+`/etc/resolv.conf`, and the sandbox guest uses it as written, so a sandboxed pod resolves
+names the way an ordinary pod does. `ClusterFirst` is also the default, so a pod that sets
+no `dnsPolicy` behaves the same.
+
+The check ran six pods on an EKS Auto Mode cluster, in one namespace with no network policy:
+an `isolated-sandbox` pod and a `confidential-sandbox` pod for each of `dnsPolicy:
+ClusterFirst`, no `dnsPolicy` (the API server fills in `ClusterFirst`) and `dnsPolicy:
+Default`. The cluster also had the CoreDNS add-on installed, and the `kube-dns` Service
+address was `10.100.0.10`. Each pod runs the same container: it prints its
+`/etc/resolv.conf`, then looks up a cluster Service name, a short name that needs the search
+path, an external name and a name that does not exist.
+
+```yaml
+spec:
+  runtimeClassName: isolated-sandbox   # or confidential-sandbox
+  dnsPolicy: ClusterFirst              # the default; leave it out and nothing changes
+```
+
+A confidential pod's generated Cedar policy refuses `kubectl exec`, so the probe prints to
+the pod's logs and the result is read with `kubectl logs`. The isolated pods answer `exec`
+too, and `kubectl exec <pod> -- cat /etc/resolv.conf` printed the same file their logs show.
+
+```bash
+kubectl get pods -n <NAMESPACE> \
+  -o custom-columns=NAME:.metadata.name,RUNTIME:.spec.runtimeClassName,DNSPOLICY:.spec.dnsPolicy
+```
+
+```text
+NAME                RUNTIME                DNSPOLICY
+conf-clusterfirst   confidential-sandbox   ClusterFirst
+conf-default        confidential-sandbox   Default
+conf-unset          confidential-sandbox   ClusterFirst
+iso-clusterfirst    isolated-sandbox       ClusterFirst
+iso-default         isolated-sandbox       Default
+iso-unset           isolated-sandbox       ClusterFirst
+```
+
+`conf-unset` and `iso-unset` set no `dnsPolicy`, and the API server stored `ClusterFirst`.
+The probe's output for the `confidential-sandbox` pod with `dnsPolicy: ClusterFirst`
+(`kubectl logs conf-clusterfirst`, kernel line left out):
+
+```text
+mode:    confidential-sandbox dnsPolicy=ClusterFirst
+--- /etc/resolv.conf
+search clusterfirst-dns-sample.svc.cluster.local svc.cluster.local cluster.local us-west-2.compute.internal
+nameserver 10.100.0.10
+options ndots:5
+--- lookups
+kubernetes.default.svc.cluster.local -> 10.100.0.1
+kubernetes.default -> 10.100.0.1
+aws.amazon.com -> 3.163.24.96
+nonexistent.invalid -> no answer (getent exit 2)
+probe-done
+```
+
+The `isolated-sandbox` pod printed the same `resolv.conf` and the same answers for the two
+cluster names, and an address for `aws.amazon.com`. `10.100.0.1` is the `kubernetes` Service
+in the `default` namespace, and `getent` exits with 2 for a name that does not exist. The
+`aws.amazon.com` address differs from pod to pod because the name has several addresses.
+
+With `dnsPolicy: Default` the pod takes the node's resolver instead. Both runtime classes
+printed this (the nameserver shown here stands for the VPC's resolver address):
+
+```text
+--- /etc/resolv.conf
+search us-west-2.compute.internal
+nameserver <VPC resolver address>
+--- lookups
+kubernetes.default.svc.cluster.local -> no answer (getent exit 2)
+kubernetes.default -> no answer (getent exit 2)
+aws.amazon.com -> 3.163.24.15
+nonexistent.invalid -> no answer (getent exit 2)
+```
+
+Both blocks are abridged from the run's logs; the other four pods' output matched them
+(the resolver lines, the cluster names and the missing name; the `aws.amazon.com` address
+varied).
+
+Keep `ClusterFirst` for a pod that calls other Services by name. Use `Default` only for a
+pod that must not resolve cluster names. A pod booted with
+`sandbox.amazonaws.com/network-isolated: "true"` has no network, so it has no DNS to
+configure.
+
 ## Prerequisites
 
 - An AWS account and the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
