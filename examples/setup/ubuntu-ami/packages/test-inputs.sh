@@ -307,7 +307,7 @@ printf 'From %s Mon Sep 17 00:00:00 2001\nSubject: [PATCH] fixture\n\nbody\n' "$
 printf 'From %s Mon Sep 17 00:00:00 2001\nSubject: [PATCH] fixture\n\nbody!\n' "$COMMIT" > "$WORK/tampered.patch"
 printf 'From %s Mon Sep 17 00:00:00 2001\nSubject: [PATCH] fixture\n\nbody\n' "fedcba9876543210fedcba9876543210fedcba98" > "$WORK/othercommit.patch"
 plock() { # plock <file> <sha256> : a test lock with one host-kernel-patch block
-  printf 'id=host-kernel-patch\nkind=file\nref=%s\nfile=%s.patch\nsource=https://example.invalid/%s.patch\nsha256=%s\nsubject=fixture\nstatus=available\n' \
+  printf 'id=host-kernel-patch\narch=all\nkind=file\nref=%s\nfile=%s.patch\nsource=https://example.invalid/%s.patch\nsha256=%s\nsubject=fixture\nstatus=available\n' \
     "$COMMIT" "$COMMIT" "$COMMIT" "$2" > "$1"
 }
 run_patch() { # run_patch <case> <lock> <serve-file> [extra env]

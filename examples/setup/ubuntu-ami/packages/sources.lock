@@ -24,9 +24,10 @@
 # Extra keys some blocks carry:
 #   file=      the file name the input is fetched under
 #   subject=   (kernel patch) the commit subject the applied patch must carry
-#   arch=      the architecture the block is for: amd64 or arm64 (NODE_ARCH's values). A block with
-#              arch= is read only when it equals NODE_ARCH, so two blocks may share one id, one per
-#              architecture; a block with no arch= (the kernel, the patch, erofs-utils) is read for both.
+#   arch=      required on every block: amd64 or arm64 (NODE_ARCH's values), or all for an input both
+#              architectures use (the kernel, the patch, erofs-utils). A block is read only when its
+#              arch= is NODE_ARCH or all, so two blocks may share one id, one per architecture; a
+#              block with no arch=, an unknown value or a repeated id is refused.
 #              The publishers' own spellings (x86_64, aarch64) stay in the URLs and member names.
 #   install=   "<absolute path> <octal mode>" on the node, or "none"
 #   guest_kernel= (guest boot image) the guest kernel release inside it: what uname -r prints in
@@ -73,6 +74,7 @@ status=available
 
 # --- 2. Linux kernel source (kernel.org, public, upstream-published checksum) ---------------
 id=linux-kernel-source
+arch=all
 kind=file
 ref=6.18.56
 file=linux-6.18.56.tar.xz
@@ -91,6 +93,7 @@ status=available
 # ONE squashed public commit on Amazon Linux's kernel tree, fetched as a git-format patch and
 # applied to the kernel.org 6.18.56 tree above with `git am` in a throwaway repository.
 id=host-kernel-patch
+arch=all
 kind=file
 ref=4ae89f6e09f949848123407602b4e5a8bb8d8631
 file=4ae89f6e09f949848123407602b4e5a8bb8d8631.patch
@@ -107,6 +110,7 @@ status=available
 
 # --- 4. erofs-utils source (kernel.org cgit snapshot of the tagged release) -----------------
 id=erofs-utils-source
+arch=all
 kind=file
 ref=1.8.10
 file=erofs-utils-1.8.10.tar.gz
@@ -339,6 +343,7 @@ status=available
 # containerd: already present on the Canonical EKS AMI; checked (2.1.x, 2.2.x or 2.3.x
 #   required, 2.4 and later refused), never installed or upgraded/downgraded by this sample.
 id=distro-packages
+arch=all
 kind=file
 ref=capability-asserted-not-version-pinned
 source=Ubuntu apt repositories (signed repository metadata)

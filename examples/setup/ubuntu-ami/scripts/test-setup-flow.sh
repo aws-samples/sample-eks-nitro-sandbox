@@ -310,6 +310,16 @@ SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" BUILD_INSTANCE_TYPE
 rc=0; su ami-arm64-badtype --ami-only || rc=$?
 check "REJECT NODE_ARCH=arm64 with the x86_64 build type m8i.4xlarge, before any AWS call" 1 "$rc" "$WORK/ami-arm64-badtype.log" "BUILD_INSTANCE_TYPE 'm8i.4xlarge' is not a arm64 instance type"
 [ ! -s "$WORK/ami-arm64-badtype.calls.jsonl" ]; ok "  ... no AWS call was made" $?
+grep -q 'describe-instance-types' "$WORK/ami-arm64.calls.jsonl"; ok "ACCEPT the instance types were read from EC2 before anything was created (arm64 run above)" $?
+st ami-arm64-notatype "${ARM_RESULTS/@KERNEL@/Success}"
+SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" BUILD_INSTANCE_TYPE=m8gd.4xlarge)
+rc=0; su ami-arm64-notatype --ami-only || rc=$?
+check "REJECT a typo that passes the local name check (m8gd.4xlarge): EC2 does not know it" 1 "$rc" "$WORK/ami-arm64-notatype.log" "could not read the architecture of BUILD_INSTANCE_TYPE 'm8gd.4xlarge'"
+[ "$(calls ami-arm64-notatype '^(iam|ec2 run-instances|ec2 create-)')" = 0 ]; ok "  ... before any IAM or EC2 creation" $?
+st ami-arm64-k8s "${ARM_RESULTS/@KERNEL@/Success}"
+SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" BASE_AMI_K8S_VERSION=1.35)
+rc=0; su ami-arm64-k8s --ami-only || rc=$?
+check "REJECT a BASE_AMI_K8S_VERSION that differs from the lock's base AMI block" 1 "$rc" "$WORK/ami-arm64-k8s.log" 'BASE_AMI_K8S_VERSION=1.35 differs from the Kubernetes version packages/sources.lock pins \(1.36\)'
 # The fixture files are regenerated with a new signing key each time: put the amd64 set back, which
 # every later case in this file reads.
 python3 "$HERE/testlib/fixture_inputs.py" "$FX" "$WORK/fixture.lock"

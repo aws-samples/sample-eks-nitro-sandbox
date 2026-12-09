@@ -59,6 +59,16 @@ fi
 : "${EXTRA_TAG_KEY:=}"; : "${EXTRA_TAG_VALUE:=}"
 { [ -z "$EXTRA_TAG_KEY" ] && [ -z "$EXTRA_TAG_VALUE" ]; } || { [ -n "$EXTRA_TAG_KEY" ] && [ -n "$EXTRA_TAG_VALUE" ]; } \
   || die "set EXTRA_TAG_KEY and EXTRA_TAG_VALUE together, or neither"
+# The pair is spliced into AWS CLI shorthand (Key=..,Value=..), so only characters that cannot end
+# an item or a list are allowed, and a key the sample owns (or that AWS reserves) is refused: the
+# extra tag must not forge BtfValidated or the run's own tags.
+if [ -n "$EXTRA_TAG_KEY" ]; then
+  [[ "$EXTRA_TAG_KEY" =~ ^[A-Za-z0-9_.:/@+-]{1,128}$ && "$EXTRA_TAG_VALUE" =~ ^[A-Za-z0-9_.:/@+-]{1,256}$ ]] \
+    || die "EXTRA_TAG_KEY and EXTRA_TAG_VALUE may use only letters, digits and _ . : / @ + - (a key up to 128 characters, a value up to 256)"
+  case "$EXTRA_TAG_KEY" in
+    Name|RunId|BtfValidated|BaseAmiSerial|RuntimeRelease|GuestImageRelease|FirecrackerVersion|HostKernelPatch|GuestKernelRelease|aws:*|"${TAGS_OWNER_KEY:-ManagedBy}"|"${TAGS_RUN_KEY:-RunId}") die "EXTRA_TAG_KEY '$EXTRA_TAG_KEY' is a tag this sample sets or AWS reserves; pick another key" ;;
+  esac
+fi
 : "${TAGS_OWNER_VALUE:=$RESOURCE_PREFIX}"
 : "${NAMESPACE:=ubuntu-ami-sample}"
 : "${KERNEL_VERSION:=6.18.56}"
@@ -78,8 +88,9 @@ case "$NODE_ARCH" in
   amd64) : "${BUILD_INSTANCE_TYPE:=m8i.4xlarge}"; : "${VERIFY_INSTANCE_TYPE:=m8i.xlarge}"; : "${NODE_INSTANCE_TYPE:=m8i.xlarge}" ;;
   arm64) : "${BUILD_INSTANCE_TYPE:=m8g.4xlarge}"; : "${VERIFY_INSTANCE_TYPE:=m8g.xlarge}"; : "${NODE_INSTANCE_TYPE:=m8g.xlarge}" ;;
 esac
-arch_matches_type() { # arch_matches_type <instance type>: Graviton families have a 'g' after the generation (m8g, c7gn)
-  local graviton=0; [[ "$1" =~ ^[a-z]+[0-9]+g[a-z]*\.[a-z0-9]+$ ]] && graviton=1
+arch_matches_type() { # arch_matches_type <instance type>: an early, local guess; setup.sh asks EC2 for the real architecture
+  # Graviton families: a1, or a 'g' after the generation with at most a d, n or en after it (m8g, c7gn, is4gen).
+  local graviton=0; [[ "$1" =~ ^(a1|[a-z]+[0-9]+g(d|n|en)?)\.[a-z0-9]+$ ]] && graviton=1
   { [ "$NODE_ARCH" = arm64 ] && [ "$graviton" = 1 ]; } || { [ "$NODE_ARCH" = amd64 ] && [ "$graviton" = 0 ]; }
 }
 for __t in BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE; do
@@ -451,7 +462,7 @@ aws_err_is() {
 lock_field() { # lock_field <id> <field>
   local val
   val="$(awk -F= -v id="$1" -v field="$2" -v arch="$NODE_ARCH" '
-    function flush() { if (bid == id && (barch == "" || barch == arch) && bval != "") val = bval; bid = ""; barch = ""; bval = "" }
+    function flush() { if (bid == id && (barch == "all" || barch == arch) && bval != "") val = bval; bid = ""; barch = ""; bval = "" }
     /^$/ { flush(); next }
     $1 == "id" { bid = substr($0, 4) }
     $1 == "arch" { barch = substr($0, 6) }
@@ -463,11 +474,11 @@ lock_field() { # lock_field <id> <field>
 }
 
 # lock_ids_where <field> <value> : print, in file order, the id of every LOCK_FILE block for NODE_ARCH
-# (a block with no arch= counts for both) whose <field> line is exactly <field>=<value> (for example
-# `lock_ids_where kind signed-archive`). A block with arch= is read only when it equals NODE_ARCH.
+# (arch=all or arch=NODE_ARCH) whose <field> line is exactly <field>=<value> (for example
+# `lock_ids_where kind signed-archive`).
 lock_ids_where() { # lock_ids_where <field> <value>
   awk -F= -v f="$1" -v want="$2" -v arch="$NODE_ARCH" '
-    function flush() { if (bid != "" && hit && (barch == "" || barch == arch)) print bid; bid = ""; barch = ""; hit = 0 }
+    function flush() { if (bid != "" && hit && (barch == "all" || barch == arch)) print bid; bid = ""; barch = ""; hit = 0 }
     /^$/ { flush(); next }
     $1 == "id" { bid = substr($0, 4) }
     $1 == "arch" { barch = substr($0, 6) }
@@ -475,6 +486,26 @@ lock_ids_where() { # lock_ids_where <field> <value>
     END { flush() }
   ' "$LOCK_FILE"
 }
+
+# lock_check: stop unless every block of LOCK_FILE names its architecture (arch=amd64, arm64 or all,
+# never missing) and no id is read twice for NODE_ARCH. A block without arch= would otherwise be
+# read for both architectures, so a malformed lock could hand arm64 the x86_64 runtime.
+lock_check() {
+  [ -f "$LOCK_FILE" ] || return 0
+  awk -F= -v arch="$NODE_ARCH" '
+    function flush() {
+      if (bid == "") return
+      if (barch != "all" && barch != "amd64" && barch != "arm64") { printf "sources.lock block id=%s has arch=%s: it must be amd64, arm64 or all\n", bid, (barch == "" ? "<missing>" : barch) > "/dev/stderr"; bad = 1 }
+      else if (barch == "all" || barch == arch) { if (seen[bid]++) { printf "sources.lock has two blocks with id=%s for %s\n", bid, arch > "/dev/stderr"; bad = 1 } }
+      bid = ""; barch = ""
+    }
+    /^$/ { flush(); next }
+    $1 == "id" { bid = substr($0, 4) }
+    $1 == "arch" { barch = substr($0, 6) }
+    END { flush(); exit bad }
+  ' "$LOCK_FILE"
+}
+lock_check || die "$LOCK_FILE is malformed (see above)"
 
 # verify_sha256 <file> <expected-sha256> : fail closed on any mismatch. No override flag:
 # a changed artifact aborts rather than silently entering the build.

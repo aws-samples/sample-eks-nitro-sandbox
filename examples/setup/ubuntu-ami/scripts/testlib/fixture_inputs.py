@@ -135,6 +135,9 @@ def main(fx, lock, case="good"):
         return url("absent-" + name) if case == "check-only" else url(name)
 
     blocks = [
+        dict(id="base-ami-ubuntu-2404", kind="ssm-ami", ref="k8s-1.36",
+             source=f"/aws/service/canonical/ubuntu/eks/24.04/1.36/stable/current/{os.environ.get('NODE_ARCH', 'amd64')}/hvm/ebs-gp3/ami-id",
+             sha256="n/a", status="available"),
         dict(id="runtime-release", kind="signed-archive", ref="fixture", arch=os.environ.get("NODE_ARCH", "amd64"), file="runtime.tar.gz",
              source=src("runtime.tar.gz") if case != "download-fails" else url("missing.tar.gz"),
              sha256=sha(archive), manifest=url("SHA256SUM"),
@@ -167,6 +170,9 @@ def main(fx, lock, case="good"):
         dict(id="erofs-utils-source", kind="file", ref="fixture", source=url("erofs-utils-fixture.tar.gz"),
              sha256=sha(files["erofs-utils-fixture.tar.gz"]), status="available"),
     ]
+    for b in blocks:   # every block names its architecture, as the real lock does
+        b.setdefault("arch", "all" if b["id"] in ("linux-kernel-source", "host-kernel-patch", "erofs-utils-source")
+                     else os.environ.get("NODE_ARCH", "amd64"))
     with open(lock, "w") as f:
         f.write("\n".join("".join(f"{k}={v}\n" for k, v in b.items()) for b in blocks))
 

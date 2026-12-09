@@ -91,7 +91,7 @@ def sha256(path):
 
 def lock_blocks(path):
     """sources.lock as {id: {key: first-line value}}, the rule scripts/lib/common.sh's lock_field uses.
-    A block with arch= is read only when it equals NODE_ARCH (default amd64); a block without it is read for both."""
+    Every block names arch= (amd64, arm64 or all); it is read only when that is NODE_ARCH (default amd64) or all."""
     arch = os.environ.get("NODE_ARCH", "amd64")
     if arch not in ("amd64", "arm64"):
         raise Refused(f"NODE_ARCH must be amd64 or arm64, got {arch!r}")
@@ -111,7 +111,10 @@ def lock_blocks(path):
                 cur.setdefault(key, val)
     blocks = {}
     for b in raw:
-        if b.get("arch", arch) != arch:
+        barch = b.get("arch")
+        if barch not in ("amd64", "arm64", "all"):
+            raise Refused(f"sources.lock block id={b['id']} has arch={barch or '<missing>'}: it must be amd64, arm64 or all")
+        if barch not in ("all", arch):
             continue
         if b["id"] in blocks:
             raise Refused(f"sources.lock has two blocks with id={b['id']} for {arch}")

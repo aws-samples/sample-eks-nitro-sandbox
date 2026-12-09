@@ -49,6 +49,12 @@ t "REJECT NODE_ARCH=arm64 with an x86_64 node type" 1 "NODE_INSTANCE_TYPE 'm7i.x
   common NODE_ARCH=arm64 NODE_INSTANCE_TYPE=m7i.xlarge -- 'echo reached'
 t "REJECT NODE_ARCH=amd64 with a Graviton verification type" 1 "VERIFY_INSTANCE_TYPE 'm8g.xlarge' is not a amd64 instance type" \
   common VERIFY_INSTANCE_TYPE=m8g.xlarge -- 'echo reached'
+t "ACCEPT a1, a Graviton family without a g, under arm64" 0 '^a1.4xlarge$' \
+  common NODE_ARCH=arm64 BUILD_INSTANCE_TYPE=a1.4xlarge -- 'echo $BUILD_INSTANCE_TYPE'
+t "REJECT a1 under amd64" 1 "BUILD_INSTANCE_TYPE 'a1.4xlarge' is not a amd64 instance type" \
+  common BUILD_INSTANCE_TYPE=a1.4xlarge -- 'echo reached'
+t "REJECT the typo c7gg under arm64 (not a Graviton family)" 1 "NODE_INSTANCE_TYPE 'c7gg.xlarge' is not a arm64 instance type" \
+  common NODE_ARCH=arm64 NODE_INSTANCE_TYPE=c7gg.xlarge -- 'echo reached'
 t "REJECT an architecture that is neither (aarch64)" 1 "NODE_ARCH must be amd64 or arm64, got 'aarch64'" \
   common NODE_ARCH=aarch64 -- 'echo reached'
 
@@ -61,9 +67,21 @@ for id in base-ami-ubuntu-2404 runtime-release runtime-shim guest-image-eif gues
       END { print a + 0, b + 0 }' "$LOCK"
 done
 for id in linux-kernel-source host-kernel-patch erofs-utils-source; do
-  t "ACCEPT $id has one block, with no arch= (read for both)" 0 '^1 0$' \
-    bash -c 'echo "$(grep -c "^id=$1\$" "$2") $(sed -n "/^id=$1\$/,/^\$/p" "$2" | grep -c "^arch=")"' _ "$id" "$LOCK"
+  t "ACCEPT $id has one block, with arch=all (read for both)" 0 '^1 1$' \
+    bash -c 'echo "$(grep -c "^id=$1\$" "$2") $(sed -n "/^id=$1\$/,/^\$/p" "$2" | grep -c "^arch=all\$")"' _ "$id" "$LOCK"
 done
+# A lock block with no arch=, or two blocks with one id for the architecture, is refused by both parsers.
+awk 'BEGIN{RS="";ORS="\n\n"} !(/\nid=runtime-release\n/ && /\narch=arm64\n/) { if (/\nid=runtime-release\n/) sub(/\narch=amd64/, ""); print }' "$LOCK" > "$WORK/no-arch.lock"
+t "REJECT the shell parser: a block with no arch= is not read for both" 1 'block id=runtime-release has arch=<missing>' \
+  common NODE_ARCH=arm64 LOCK_FILE="$WORK/no-arch.lock" -- 'echo reached'
+sed 's/^arch=amd64$/arch=x86_64/' "$LOCK" > "$WORK/bad-arch.lock"
+t "REJECT an unknown arch= value in the shell parser" 1 'has arch=x86_64' \
+  common NODE_ARCH=amd64 LOCK_FILE="$WORK/bad-arch.lock" -- 'echo reached'
+awk 'BEGIN{RS="";ORS="\n\n"} {print} /^id=runtime-shim\n/ && /\narch=arm64\n/ {print}' "$LOCK" > "$WORK/dup-shim-shell.lock"
+t "REJECT two arm64 blocks with one id in the shell parser" 1 'two blocks with id=runtime-shim for arm64' \
+  common NODE_ARCH=arm64 LOCK_FILE="$WORK/dup-shim-shell.lock" -- 'echo reached'
+t "ACCEPT the same duplicate lock for amd64 (the duplicate is arm64's)" 0 '^reached$' \
+  common NODE_ARCH=amd64 LOCK_FILE="$WORK/dup-shim-shell.lock" -- 'echo reached'
 lf() { common NODE_ARCH="$1" LOCK_FILE="$LOCK" -- "lock_field $2 $3"; }
 t "ACCEPT amd64 reads the x86_64 runtime release" 0 '/0\.1\.4274\.0/x86_64/nitro-sandboxes-runtime\.tar\.gz$' lf amd64 runtime-release source
 t "ACCEPT arm64 reads the aarch64 runtime release" 0 '/0\.1\.4274\.0/aarch64/nitro-sandboxes-runtime\.tar\.gz$' lf arm64 runtime-release source
@@ -101,6 +119,8 @@ t "REJECT arm64 with a lock whose arm64 runtime release block is gone" 1 'no sig
 t "ACCEPT the same lock for amd64 (its amd64 runtime release is still there)" 0 '^7$' plan amd64 "$WORK/no-arm-runtime.lock" 'len(p)'
 awk 'BEGIN{RS="";ORS="\n\n"} {print} /^id=runtime-shim\n/ && /\narch=arm64\n/ {print}' "$LOCK" > "$WORK/dup-shim.lock"
 t "REJECT arm64 with two arm64 blocks that share one id" 1 'two blocks with id=runtime-shim for arm64' plan arm64 "$WORK/dup-shim.lock" 'len(p)'
+t "REJECT the Python parser: the same lock, NODE_ARCH=arm64" 1 'has arch=<missing>' plan arm64 "$WORK/no-arch.lock" 'len(p)'
+t "REJECT the Python parser: an unknown arch= value" 1 'has arch=x86_64' plan amd64 "$WORK/bad-arch.lock" 'len(p)'
 t "REJECT NODE_ARCH=aarch64 in the verifier" 1 'NODE_ARCH must be amd64 or arm64' plan aarch64 "$LOCK" 'len(p)'
 
 echo "== 4/6 the guest kernel release is read out of an x86_64 bzImage and out of an arm64 Image ==="
@@ -137,11 +157,12 @@ t "REJECT an arm64 Image whose banner has no release number" 1 'banner has no re
 t "REJECT a kernel section that is neither a bzImage nor an arm64 Image" 1 'no bzImage setup header or arm64 Image header' python3 "$HERE/lib/image_checks.py" eif-kernel "$WORK/neither.eif"
 
 echo "== 5/6 00-preflight.sh: the host's architecture must be NODE_ARCH's ========================="
-pre() { env "$@" bash "$HERE/00-preflight.sh"; }
-t "ACCEPT an amd64 host with NODE_ARCH=amd64" 0 'ok: this host is amd64, NODE_ARCH=amd64' bash -c 'out=$(HOST_ARCH=amd64 NODE_ARCH=amd64 bash "$1/00-preflight.sh" 2>&1); printf "%s\n" "$out"' _ "$HERE"
-t "ACCEPT an arm64 host with NODE_ARCH=arm64" 0 'ok: this host is arm64, NODE_ARCH=arm64' bash -c 'out=$(HOST_ARCH=arm64 NODE_ARCH=arm64 bash "$1/00-preflight.sh" 2>&1); printf "%s\n" "$out"' _ "$HERE"
-t "REJECT an arm64 host with the default NODE_ARCH=amd64" 0 'FAIL: this host is arm64 but NODE_ARCH=amd64' bash -c 'out=$(HOST_ARCH=arm64 NODE_ARCH=amd64 bash "$1/00-preflight.sh" 2>&1); printf "%s\n" "$out"' _ "$HERE"
-t "REJECT an amd64 host with NODE_ARCH=arm64" 0 'FAIL: this host is amd64 but NODE_ARCH=arm64' bash -c 'out=$(HOST_ARCH=amd64 NODE_ARCH=arm64 bash "$1/00-preflight.sh" 2>&1); printf "%s\n" "$out"' _ "$HERE"
+pf() { bash "$HERE/00-preflight.sh" --check-host-arch "$1"; }
+t "ACCEPT an amd64 host with NODE_ARCH=amd64" 0 'ok: this host is amd64, NODE_ARCH=amd64' env NODE_ARCH=amd64 bash "$HERE/00-preflight.sh" --check-host-arch amd64
+t "ACCEPT an arm64 host with NODE_ARCH=arm64" 0 'ok: this host is arm64, NODE_ARCH=arm64' env NODE_ARCH=arm64 bash "$HERE/00-preflight.sh" --check-host-arch arm64
+t "REJECT an arm64 host with the default NODE_ARCH=amd64" 1 'FAIL: this host is arm64 but NODE_ARCH=amd64' pf arm64
+t "REJECT an amd64 host with NODE_ARCH=arm64" 1 'FAIL: this host is amd64 but NODE_ARCH=arm64' env NODE_ARCH=arm64 bash "$HERE/00-preflight.sh" --check-host-arch amd64
+t "ACCEPT the environment cannot stand in for the host: no HOST_ARCH is read" 1 '' grep -q HOST_ARCH "$HERE/00-preflight.sh"
 
 echo "== 6/6 EXTRA_TAG_KEY / EXTRA_TAG_VALUE: an optional extra tag on everything a run creates ==="
 LS="python3 $HERE/lib/launch_spec.py"
@@ -161,6 +182,15 @@ t "ACCEPT run_tags_cli names only the two run tags when none is set" 0 'RunId,Va
   common RUN_ID=r1 -- 'run_tags_cli'
 t "REJECT an extra tag key without a value" 1 'set EXTRA_TAG_KEY and EXTRA_TAG_VALUE together' \
   common EXTRA_TAG_KEY=auto-delete -- 'echo reached'
+t "REJECT an extra tag value that would add a second tag ('}' ',' '{' in it)" 1 'may use only letters, digits' \
+  common EXTRA_TAG_KEY=CostCenter 'EXTRA_TAG_VALUE=sample},{Key=BtfValidated,Value=true' -- 'echo reached'
+t "REJECT an extra tag that forges BtfValidated" 1 "tag this sample sets or AWS reserves" \
+  common EXTRA_TAG_KEY=BtfValidated EXTRA_TAG_VALUE=true -- 'echo reached'
+for k in ManagedBy RunId Name BaseAmiSerial RuntimeRelease GuestImageRelease FirecrackerVersion HostKernelPatch GuestKernelRelease aws:cloudformation:stack-name; do
+  t "REJECT the reserved extra tag key $k" 1 "tag this sample sets or AWS reserves" common EXTRA_TAG_KEY="$k" EXTRA_TAG_VALUE=x -- 'echo reached'
+done
+t "ACCEPT an ordinary extra tag (CostCenter=team-a.1)" 0 '^reached$' \
+  common EXTRA_TAG_KEY=CostCenter EXTRA_TAG_VALUE=team-a.1 -- 'echo reached'
 
 echo
 echo "== 7/7 kernel config: EFI_ZBOOT is turned off on arm64 only ============================"

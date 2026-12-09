@@ -223,6 +223,14 @@ def handle(state, service, op, sub, opts):
         if op == "describe-instances":
             inst = ec2_describe(state, "instances", "InstanceId", "instance-ids", opts, "InvalidInstanceID.NotFound")
             return {"Reservations": [{"Instances": inst}] if inst else []}
+        if op == "describe-instance-types":   # a few real families; anything else is not an instance type
+            out = []
+            for t in opts.get("instance-types", []):
+                fam = t.split(".")[0]
+                if fam not in ("m8i", "m7i", "m8g", "c7g", "c7gn", "a1") or "." not in t:
+                    raise ApiError("InvalidInstanceType", op, f"The following supplied instance types do not exist: [{t}]")
+                out.append({"InstanceType": t, "ProcessorInfo": {"SupportedArchitectures": ["arm64" if fam in ("m8g", "c7g", "c7gn", "a1") else "x86_64"]}})
+            return {"InstanceTypes": out}
         if op == "describe-images":
             for x in e["images"]:   # an image create-image made moves on by one read
                 if "PendingReads" in x and x["ImageId"] in opts.get("image-ids", []):

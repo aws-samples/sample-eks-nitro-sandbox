@@ -101,7 +101,7 @@ ok "the fixture inputs and their lock are made (scripts/testlib/fixture_inputs.p
 GOOD_LOCK="$WORK/lock/sources.lock"
 lockvar() { # lockvar <name> <install= value>: the good lock plus one kind=file block that installs <value>
   mkdir -p "$WORK/locks/$1"; cp -- "$GOOD_LOCK" "$WORK/lock/fixture-runtime-v1.pub" "$WORK/locks/$1/"
-  printf '\nid=extra-file\nkind=file\nref=fixture\nsource=file://%s/absent\nsha256=%s\ninstall=%s\nstatus=available\n' \
+  printf '\nid=extra-file\narch=all\nkind=file\nref=fixture\nsource=file://%s/absent\nsha256=%s\ninstall=%s\nstatus=available\n' \
     "$WORK" "$(printf 'extra\n' | sha256sum | awk '{print $1}')" "$2" >> "$WORK/locks/$1/sources.lock"
 }
 lockvar relative "usr/bin/extra 0755"

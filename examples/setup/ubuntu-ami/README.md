@@ -362,11 +362,11 @@ anything is created, and the build host and the registered AMI are each checked 
 On arm64 the kernel build turns off `CONFIG_EFI_ZBOOT`, so `make` produces and installs the
 plain `Image`; x86_64 builds are unchanged.
 
-Setup run with `NODE_ARCH=arm64`, abridged from the run's log:
+Setup run with `NODE_ARCH=arm64`, abridged from the run's log (AMI IDs, the run ID and the node name are replaced with placeholders):
 
 ```text
-[2026-12-09T02:46:01Z] resolved base AMI: ami-08438f259fb45a63a (ubuntu-eks/k8s_1.36/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-20261205, serial 20261205)
-[2026-12-09T02:46:13Z] launching build host ubuntu-ami-sample-20261209t024541z05c9-build from ami-08438f259fb45a63a (type m8g.4xlarge, 120 GiB root)
+[2026-12-09T02:46:01Z] resolved base AMI: <BASE_AMI_ID> (ubuntu-eks/k8s_1.36/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-20261205, serial 20261205)
+[2026-12-09T02:46:13Z] launching build host ubuntu-ami-sample-<RUN_ID>-build from <BASE_AMI_ID> (type m8g.4xlarge, 120 GiB root)
   [build] ok: this host is arm64, NODE_ARCH=arm64
 ```
 
@@ -375,11 +375,11 @@ The node the run joined, and the AMI it registered:
 ```text
 $ kubectl get nodes -l eks.amazonaws.com/nitro-sandbox=true -L kubernetes.io/arch,node.kubernetes.io/instance-type
 NAME                                            STATUS   ROLES    AGE   VERSION   ARCH    INSTANCE-TYPE
-ip-192-168-131-117.us-west-2.compute.internal   Ready    <none>   47m   v1.36.5   arm64   m8g.xlarge
+<NODE_NAME>                                     Ready    <none>   47m   v1.36.5   arm64   m8g.xlarge
 
-$ aws ec2 describe-images --image-ids ami-0d40910e8bd96a95b --query 'Images[0].[ImageId,Architecture]'
+$ aws ec2 describe-images --image-ids <AMI_ID> --query 'Images[0].[ImageId,Architecture]'
 [
-    "ami-0d40910e8bd96a95b",
+    "<AMI_ID>",
     "arm64"
 ]
 ```

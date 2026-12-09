@@ -169,6 +169,17 @@ fi
 # it: steps 1 to 9 never read or change the cluster (no kubectl call, no EKS call).
 [ "$MODE" = ami ] || require_kube_context
 
+# The three instance types must be NODE_ARCH's: EC2 names each type's architecture (read only, nothing
+# is created); the local name check in common.sh only catches the obvious cases early.
+want_ec2_arch=x86_64; [ "$NODE_ARCH" = arm64 ] && want_ec2_arch=arm64
+for __t in BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE; do
+  __archs=$(aws ec2 describe-instance-types --region "$AWS_REGION" --instance-types "${!__t}" \
+    --query 'InstanceTypes[0].ProcessorInfo.SupportedArchitectures[]' --output text) \
+    || die "could not read the architecture of $__t '${!__t}' in $AWS_REGION (is it a real instance type?)"
+  case " $__archs " in *" $want_ec2_arch "*) ;; *) die "$__t '${!__t}' supports '${__archs:-nothing}', not $want_ec2_arch; NODE_ARCH=$NODE_ARCH needs a $NODE_ARCH instance type" ;; esac
+done
+unset __t __archs
+
 # A new run reserves its folder and takes its lock; a resume was checked and locked above.
 # The record names the cluster and Region too, so a resume, --join, test.sh or clean.sh with
 # another CLUSTER_NAME or AWS_REGION is refused before any call (check_run_record).
@@ -208,8 +219,12 @@ log "using INSTANCE_PROFILE=$INSTANCE_PROFILE, NODE_ROLE_ARN=$NODE_ROLE_ARN"
 # Never hard-coded: Canonical republishes "current" under new serials (the image name ends in
 # the serial), so the run records which one it got, and the build host checks that serial's
 # containerd before building anything (scripts/00-preflight.sh).
-BASE_AMI_PARAM="/aws/service/canonical/ubuntu/eks/24.04/${BASE_AMI_K8S_VERSION:-1.36}/stable/current/${NODE_ARCH}/hvm/ebs-gp3/ami-id"
-log "Step 3/10: resolve the Ubuntu 24.04 EKS base AMI for Kubernetes ${BASE_AMI_K8S_VERSION:-1.36} in $AWS_REGION"
+BASE_AMI_PARAM=$(lock_field base-ami-ubuntu-2404 source) || die "packages/sources.lock has no base AMI source for $NODE_ARCH"
+BASE_AMI_K8S=$(lock_field base-ami-ubuntu-2404 ref) || die "packages/sources.lock has no base AMI ref for $NODE_ARCH"
+BASE_AMI_K8S=${BASE_AMI_K8S#k8s-}
+[[ -z "${BASE_AMI_K8S_VERSION:-}" || "$BASE_AMI_K8S_VERSION" = "$BASE_AMI_K8S" ]] \
+  || die "BASE_AMI_K8S_VERSION=$BASE_AMI_K8S_VERSION differs from the Kubernetes version packages/sources.lock pins ($BASE_AMI_K8S); change the lock's base AMI block instead"
+log "Step 3/10: resolve the Ubuntu 24.04 EKS base AMI for Kubernetes $BASE_AMI_K8S in $AWS_REGION"
 BASE_AMI_ID=$(aws ssm get-parameter --region "$AWS_REGION" --name "$BASE_AMI_PARAM" --query 'Parameter.Value' --output text)
 [[ "$BASE_AMI_ID" =~ ^ami-[0-9a-f]+$ ]] || die "SSM parameter $BASE_AMI_PARAM did not resolve to an AMI id"
 read -r BASE_AMI_NAME BASE_AMI_CREATED BASE_AMI_OWNER < <(aws ec2 describe-images --region "$AWS_REGION" --image-ids "$BASE_AMI_ID" \
