@@ -1043,6 +1043,9 @@ sx id
     843 stash    ps -eo pid,user,args
 ```
 
+If you ran the throwaway daemon in step 11, the list also shows a `[stash] <defunct>` line. That daemon has
+stopped; the entry stays because PID 1 is `sleep infinity`, which does not collect exited children.
+
 ```text
 uid=10001(stash) gid=10001(stash) groups=10001(stash)
 ```
@@ -1980,6 +1983,7 @@ memory and no other (step 1):
 
 ```bash
 sx stash create team --config /etc/stash/team.toml
+for _ in $(seq 1 60); do sx stash status team | grep -q 'state: ready' && break; sleep 2; done
 sx ls /stash/team/agentcore-memory
 sx sh -c 'printf "## Key facts\n- Deploys to the checkout service happen on Tuesdays.\n" | stash note save team --topic deploy-day'
 TEAM_MEMORY=$(aws bedrock-agentcore-control list-memories --query "memories[?starts_with(id,'strands_stash_team')].id | [0]" --output text)
@@ -2001,6 +2005,7 @@ the note back from the team memory:
 ```bash
 sx stash delete team --yes --remove-data
 sx stash create team --config /etc/stash/team.toml
+for _ in $(seq 1 60); do sx stash status team | grep -q 'state: ready' && break; sleep 2; done
 sx sh -c 'sleep 10; grep -r "Tuesdays" /stash/team --include=*.md -l'
 ```
 
@@ -2222,6 +2227,9 @@ export CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2 NAMESPACE=strands-stash
 ```bash
 ./scripts/clean.sh
 ```
+
+The knowledge base section of the script waits for the data source to finish deleting, which can take
+about 20 minutes. If it gives up first, it says so and exits non-zero; run `./scripts/clean.sh` again to finish.
 
 ```text
 == checks

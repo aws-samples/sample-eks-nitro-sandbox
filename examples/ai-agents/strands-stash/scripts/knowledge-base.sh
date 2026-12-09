@@ -89,8 +89,8 @@ delete_kb() {
     for ds in $sources; do
       aws bedrock-agent delete-data-source --knowledge-base-id "$id" --data-source-id "$ds" >/dev/null || { skip "data source $ds"; rc=1; }
     done
-    # A data source with dataDeletionPolicy DELETE was seen DELETING for more than 5 minutes.
-    for _ in $(seq 1 120); do
+    # A data source with dataDeletionPolicy DELETE was seen DELETING for about 17 minutes.
+    for _ in $(seq 1 180); do
       left="$(aws bedrock-agent list-data-sources --knowledge-base-id "$id" --query 'dataSourceSummaries[].dataSourceId' --output text)" ||
         { left=x; break; }
       [[ -z "$left" ]] && break
