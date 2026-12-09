@@ -342,7 +342,8 @@ blueprint's local state lives under `tmp/issue10/run`, in `logs/`, `out/` and `r
 ## Architecture: x86_64 and arm64
 
 The blueprint builds the same AMI for x86_64 (the default) and for arm64 (Graviton). Set
-`NODE_ARCH` in `config.env` and nothing else changes in the flow:
+`NODE_ARCH` in `config.env` and nothing else changes in the flow, as in
+[Build an AL2023 AMI](../al2023-ami/README.md), which has the same switch:
 
 ```bash
 export NODE_ARCH=arm64   # amd64 (default) or arm64
