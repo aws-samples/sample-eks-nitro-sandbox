@@ -371,6 +371,11 @@ join_state j-nocni 'del s["eks"]["addons"]'
 join_reject j-nocni "REJECT --join on a cluster with no vpc-cni" 'PREREQUISITE NOT MET: cluster example-cluster has no managed vpc-cni add-on'
 join_state j-nokubeproxy 'del s["eks"]["addons"]["example-cluster/kube-proxy"]'
 join_reject j-nokubeproxy "REJECT --join on a cluster with no kube-proxy" 'PREREQUISITE NOT MET: cluster example-cluster has no managed kube-proxy add-on'
+# --join reads the node type from EC2 before it creates anything: a typo is refused (the accept case is j-ok below).
+join_state j-typo; SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" NODE_INSTANCE_TYPE=m8id.xlarge)
+join_reject j-typo "REJECT --join with a node type that does not exist (m8id.xlarge)" 'could not read the architecture of NODE_INSTANCE_TYPE .m8id.xlarge.'
+grep -q 'describe-instance-types' "$WORK/j-typo.calls.jsonl"; ok "  ... the type was looked up in EC2 (describe-instance-types ran)" $?
+SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
 # The page's Build section names all three prerequisites 00c-check-cluster.sh reads: in the
 # config.env input comment, the flowchart's check node, and step 1.
 python3 - "$SAMPLE/README.md" <<'PY'; ok "  ... and the README's Build section names kube-proxy beside vpc-cni and the RuntimeClass: input comment, flowchart, step 1" $?
@@ -491,6 +496,15 @@ join_state j-prefix; SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" RESOUR
 rec_reject j-prefix "REJECT --join with RESOURCE_PREFIX changed since the run started" 'has RESOURCE_PREFIX=ubuntu-ami-sample, but this run has RESOURCE_PREFIX=other-prefix'
 join_state j-ns; SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" NAMESPACE=other-ns)
 rec_reject j-ns "REJECT --join with NAMESPACE changed since the run started" 'has NAMESPACE=ubuntu-ami-sample, but this run has NAMESPACE=other-ns'
+SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" EXTRA_TAG_KEY=CostCenter EXTRA_TAG_VALUE=team-a)
+join_state j-xtag
+rec_reject j-xtag "REJECT --join with an extra tag the run's record does not have" 'has EXTRA_TAG_KEY=, but this run has EXTRA_TAG_KEY=CostCenter'
+join_state j-xtag-del; sed -i 's/^EXTRA_TAG_KEY=.*/EXTRA_TAG_KEY=CostCenter/; s/^EXTRA_TAG_VALUE=.*/EXTRA_TAG_VALUE=team-a/' "$REC"
+SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
+rec_reject j-xtag-del "REJECT --join with the extra tag removed since the run started" 'has EXTRA_TAG_KEY=CostCenter, but this run has EXTRA_TAG_KEY='
+join_state j-xtag-chg; sed -i 's/^EXTRA_TAG_KEY=.*/EXTRA_TAG_KEY=CostCenter/; s/^EXTRA_TAG_VALUE=.*/EXTRA_TAG_VALUE=team-a/' "$REC"
+SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" EXTRA_TAG_KEY=CostCenter EXTRA_TAG_VALUE=team-b)
+rec_reject j-xtag-chg "REJECT --join with the extra tag's value changed since the run started" 'has EXTRA_TAG_VALUE=team-a, but this run has EXTRA_TAG_VALUE=team-b'
 SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
 join_state j-ng; sed -i 's/^NODEGROUP_NAME=.*/NODEGROUP_NAME=ubuntu-ami-sample-otherrun1-ng/' "$REC"
 rec_reject j-ng "REJECT --join when the record names another node group" "has NODEGROUP_NAME=ubuntu-ami-sample-otherrun1-ng, but this run has NODEGROUP_NAME=ubuntu-ami-sample-$RUNID-ng"

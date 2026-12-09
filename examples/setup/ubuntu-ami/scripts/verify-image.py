@@ -74,11 +74,18 @@ def lock_blocks(path):
             cur = {"id": val}
             raw.append(cur)
         elif cur is not None:
-            cur.setdefault(key, val)
+            if key in cur:
+                sys.exit(f"sources.lock block id={cur['id']} repeats {key}=")
+            cur[key] = val
+    blocks = {}
     for b in raw:
         if b.get("arch") not in ("amd64", "arm64", "all"):
             sys.exit(f"sources.lock block id={b['id']} has arch={b.get('arch') or '<missing>'}: it must be amd64, arm64 or all")
-    return {b["id"]: b for b in raw if b["arch"] in ("all", arch)}
+        if b["arch"] in ("all", arch):
+            if b["id"] in blocks:
+                sys.exit(f"sources.lock has two blocks with id={b['id']} for {arch}")
+            blocks[b["id"]] = b
+    return blocks
 
 
 def sha256(path):

@@ -36,7 +36,7 @@ common() { # common <env assignments...> -- <bash code>: the real common.sh, sou
   env "${envs[@]}" bash -c '. "$1/lib/common.sh"; eval "$2"' _ "$HERE" "$1"
 }
 
-echo "== 1/6 instance types follow NODE_ARCH, and a type of the other architecture is refused ====="
+echo "== 1/7 instance types follow NODE_ARCH, and a type of the other architecture is refused ====="
 t "ACCEPT the default: amd64, the three types are m8i" 0 '^amd64 m8i.4xlarge m8i.xlarge m8i.xlarge$' \
   common X=1 -- 'echo $NODE_ARCH $BUILD_INSTANCE_TYPE $VERIFY_INSTANCE_TYPE $NODE_INSTANCE_TYPE'
 t "ACCEPT NODE_ARCH=arm64: the three types are m8g" 0 '^arm64 m8g.4xlarge m8g.xlarge m8g.xlarge$' \
@@ -58,7 +58,7 @@ t "REJECT the typo c7gg under arm64 (not a Graviton family)" 1 "NODE_INSTANCE_TY
 t "REJECT an architecture that is neither (aarch64)" 1 "NODE_ARCH must be amd64 or arm64, got 'aarch64'" \
   common NODE_ARCH=aarch64 -- 'echo reached'
 
-echo "== 2/6 packages/sources.lock: one block per architecture, each with its own pins ============"
+echo "== 2/7 packages/sources.lock: one block per architecture, each with its own pins ============"
 LOCK="$SAMPLE/packages/sources.lock"
 for id in base-ami-ubuntu-2404 runtime-release runtime-shim guest-image-eif guest-image-disk firecracker-release firecracker jailer; do
   t "ACCEPT $id has exactly one amd64 block and one arm64 block" 0 '^1 1$' \
@@ -102,7 +102,7 @@ t "ACCEPT lock_ids_where lists each architecture's one runtime release" 0 '^runt
 t "ACCEPT exactly one guest_kernel= block is read per architecture (verify-image.py needs one)" 0 '^1 1$' \
   bash -c 'a=$(NODE_ARCH=amd64 python3 -c "import sys; sys.path.insert(0,\"$1/packages/lib\"); import runtime_verify as r; print(sum(\"guest_kernel\" in b for b in r.lock_blocks(\"$2\").values()))"); b=$(NODE_ARCH=arm64 python3 -c "import sys; sys.path.insert(0,\"$1/packages/lib\"); import runtime_verify as r; print(sum(\"guest_kernel\" in b for b in r.lock_blocks(\"$2\").values()))"); echo "$a $b"' _ "$SAMPLE" "$LOCK"
 
-echo "== 3/6 runtime_verify.py plans each architecture's inputs, and refuses a lock that lacks them ="
+echo "== 3/7 runtime_verify.py plans each architecture's inputs, and refuses a lock that lacks them ="
 plan() { # plan <arch> <lock-file> <python expression over the plan dict p>
   NODE_ARCH="$1" python3 -c '
 import sys
@@ -123,7 +123,7 @@ t "REJECT the Python parser: the same lock, NODE_ARCH=arm64" 1 'has arch=<missin
 t "REJECT the Python parser: an unknown arch= value" 1 'has arch=x86_64' plan amd64 "$WORK/bad-arch.lock" 'len(p)'
 t "REJECT NODE_ARCH=aarch64 in the verifier" 1 'NODE_ARCH must be amd64 or arm64' plan aarch64 "$LOCK" 'len(p)'
 
-echo "== 4/6 the guest kernel release is read out of an x86_64 bzImage and out of an arm64 Image ==="
+echo "== 4/7 the guest kernel release is read out of an x86_64 bzImage and out of an arm64 Image ==="
 python3 - "$WORK" <<'PY'
 import struct, sys
 def eif(path, kernel):
@@ -156,7 +156,7 @@ t "REJECT an arm64 Image with no 'Linux version' banner" 1 "no 'Linux version' b
 t "REJECT an arm64 Image whose banner has no release number" 1 'banner has no release' python3 "$HERE/lib/image_checks.py" eif-kernel "$WORK/arm64-nonumber.eif"
 t "REJECT a kernel section that is neither a bzImage nor an arm64 Image" 1 'no bzImage setup header or arm64 Image header' python3 "$HERE/lib/image_checks.py" eif-kernel "$WORK/neither.eif"
 
-echo "== 5/6 00-preflight.sh: the host's architecture must be NODE_ARCH's ========================="
+echo "== 5/7 00-preflight.sh: the host's architecture must be NODE_ARCH's ========================="
 pf() { bash "$HERE/00-preflight.sh" --check-host-arch "$1"; }
 t "ACCEPT an amd64 host with NODE_ARCH=amd64" 0 'ok: this host is amd64, NODE_ARCH=amd64' env NODE_ARCH=amd64 bash "$HERE/00-preflight.sh" --check-host-arch amd64
 t "ACCEPT an arm64 host with NODE_ARCH=arm64" 0 'ok: this host is arm64, NODE_ARCH=arm64' env NODE_ARCH=arm64 bash "$HERE/00-preflight.sh" --check-host-arch arm64
@@ -164,7 +164,7 @@ t "REJECT an arm64 host with the default NODE_ARCH=amd64" 1 'FAIL: this host is 
 t "REJECT an amd64 host with NODE_ARCH=arm64" 1 'FAIL: this host is amd64 but NODE_ARCH=arm64' env NODE_ARCH=arm64 bash "$HERE/00-preflight.sh" --check-host-arch amd64
 t "ACCEPT the environment cannot stand in for the host: no HOST_ARCH is read" 1 '' grep -q HOST_ARCH "$HERE/00-preflight.sh"
 
-echo "== 6/6 EXTRA_TAG_KEY / EXTRA_TAG_VALUE: an optional extra tag on everything a run creates ==="
+echo "== 6/7 EXTRA_TAG_KEY / EXTRA_TAG_VALUE: an optional extra tag on everything a run creates ==="
 LS="python3 $HERE/lib/launch_spec.py"
 TAGARGS=(--owner-key ManagedBy --owner-value s --run-key RunId --run-id r1)
 RI=(render-instance --name n --image-id ami-0a --instance-type m8g.xlarge --profile p --security-group sg-0a --subnet subnet-0a --root-gb 120)
@@ -186,11 +186,35 @@ t "REJECT an extra tag value that would add a second tag ('}' ',' '{' in it)" 1 
   common EXTRA_TAG_KEY=CostCenter 'EXTRA_TAG_VALUE=sample},{Key=BtfValidated,Value=true' -- 'echo reached'
 t "REJECT an extra tag that forges BtfValidated" 1 "tag this sample sets or AWS reserves" \
   common EXTRA_TAG_KEY=BtfValidated EXTRA_TAG_VALUE=true -- 'echo reached'
-for k in ManagedBy RunId Name BaseAmiSerial RuntimeRelease GuestImageRelease FirecrackerVersion HostKernelPatch GuestKernelRelease aws:cloudformation:stack-name; do
+for k in ManagedBy RunId Name BtfValidatedBuildId KernelVersion ErofsUtilsVersion BaseAmiSerial RuntimeRelease GuestImageRelease FirecrackerVersion HostKernelPatch GuestKernelRelease aws:cloudformation:stack-name; do
   t "REJECT the reserved extra tag key $k" 1 "tag this sample sets or AWS reserves" common EXTRA_TAG_KEY="$k" EXTRA_TAG_VALUE=x -- 'echo reached'
 done
 t "ACCEPT an ordinary extra tag (CostCenter=team-a.1)" 0 '^reached$' \
   common EXTRA_TAG_KEY=CostCenter EXTRA_TAG_VALUE=team-a.1 -- 'echo reached'
+
+# One lock, read by four parsers (shell, bundle-common.sh, runtime_verify.py, verify-image.py): a key
+# repeated inside a block must be refused by all of them, and a duplicate id by verify-image.py too.
+awk 'BEGIN{RS="";ORS="\n\n"} /^id=runtime-shim\n/ && /\narch=amd64\n/ { sub(/\narch=amd64\n/, "\narch=amd64\narch=arm64\n") } {print}' "$LOCK" > "$WORK/rep-arch.lock"
+awk 'BEGIN{RS="";ORS="\n\n"} /(^|\n)id=linux-kernel-source\n/ { sub(/\nref=/, "\nref=other\nref=") } {print}' "$LOCK" > "$WORK/rep-ref.lock"
+vi() { NODE_ARCH="$1" python3 -c 'import importlib.util, pathlib, sys
+s = importlib.util.spec_from_file_location("vi", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+print(len(m.lock_blocks(pathlib.Path(sys.argv[2]))))' "$HERE/verify-image.py" "$2"; }
+bl() { bash -c '. "$1/packages/lib/bundle-common.sh"; bundle_lock_field "$2" "$3" "$4"' _ "$SAMPLE" "$2" "$3" "$4"; }
+for arch in amd64 arm64; do
+  t "REJECT the shell parser: a repeated arch= in one block ($arch)" 1 'block id=runtime-shim repeats arch=' \
+    common NODE_ARCH=$arch LOCK_FILE="$WORK/rep-arch.lock" -- 'echo reached'
+  t "REJECT runtime_verify.py: a repeated arch= in one block ($arch)" 1 'block id=runtime-shim repeats arch=' plan $arch "$WORK/rep-arch.lock" 'len(p)'
+  t "REJECT verify-image.py: a repeated arch= in one block ($arch)" 1 'block id=runtime-shim repeats arch=' vi $arch "$WORK/rep-arch.lock"
+done
+t "REJECT the shell parser: a repeated ref=" 1 'block id=linux-kernel-source repeats ref=' \
+  common LOCK_FILE="$WORK/rep-ref.lock" -- 'echo reached'
+t "REJECT runtime_verify.py: a repeated ref=" 1 'block id=linux-kernel-source repeats ref=' plan amd64 "$WORK/rep-ref.lock" 'len(p)'
+t "REJECT verify-image.py: a repeated ref=" 1 'block id=linux-kernel-source repeats ref=' vi amd64 "$WORK/rep-ref.lock"
+t "REJECT bundle-common.sh: a repeated ref=" 2 'repeats ref=' bl x "$WORK/rep-ref.lock" linux-kernel-source ref
+t "ACCEPT bundle-common.sh reads the real lock's ref" 0 '^6\.18\.56$' bl x "$LOCK" linux-kernel-source ref
+t "ACCEPT verify-image.py reads the real lock (amd64)" 0 '^[0-9]+$' vi amd64 "$LOCK"
+t "REJECT verify-image.py: two arm64 blocks with one id" 1 'two blocks with id=runtime-shim for arm64' vi arm64 "$WORK/dup-shim.lock"
+t "ACCEPT verify-image.py: the same duplicate lock for amd64 (the duplicate is arm64's)" 0 '^[0-9]+$' vi amd64 "$WORK/dup-shim.lock"
 
 echo
 echo "== 7/7 kernel config: EFI_ZBOOT is turned off on arm64 only ============================"

@@ -333,7 +333,7 @@ t() {
 }
 # The run's record, as setup.sh writes it: test.sh acts only on a run this checkout set up.
 RUN_DIR="$ISSUE10_RUN_DIR/out/runs/testrun1"; mkdir -p "$RUN_DIR"
-GOOD_RECORD=$'RUN_ID=testrun1\nRESOURCE_PREFIX=ubuntu-ami-sample\nNODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng\nNAMESPACE=ubuntu-ami-sample\nCLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\nNODE_ARCH=amd64\nAMI_ID=ami-0aa1b2c3d4e5f6789'
+GOOD_RECORD=$'RUN_ID=testrun1\nRESOURCE_PREFIX=ubuntu-ami-sample\nNODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng\nNAMESPACE=ubuntu-ami-sample\nCLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\nNODE_ARCH=amd64\nEXTRA_TAG_KEY=\nEXTRA_TAG_VALUE=\nAMI_ID=ami-0aa1b2c3d4e5f6789'
 printf '%s\n' "$GOOD_RECORD" > "$RUN_DIR/run-state.env"
 # line <case> <assertion text, a fixed string>: PASS or FAIL, as test.sh printed it for that assertion
 line() { grep -F -- "$2" "$WORK/$1.log" | grep -E '^  (PASS|FAIL)  ' | head -n 1 | awk '{print $1}'; }

@@ -113,6 +113,19 @@ join_and_apply() {
   log "run $RUN_ID recorded in $RUN_STATE_FILE; ./test.sh and ./clean.sh act on it"
 }
 
+# check_instance_types <variable name>...: each named type must exist in $AWS_REGION and support
+# NODE_ARCH's architecture, as EC2 reports it (read only). Stops before anything is created.
+check_instance_types() {
+  local want_ec2_arch=x86_64 __t __archs
+  [ "$NODE_ARCH" = arm64 ] && want_ec2_arch=arm64
+  for __t in "$@"; do
+    __archs=$(aws ec2 describe-instance-types --region "$AWS_REGION" --instance-types "${!__t}" \
+      --query 'InstanceTypes[0].ProcessorInfo.SupportedArchitectures[]' --output text) \
+      || die "could not read the architecture of $__t '${!__t}' in $AWS_REGION (is it a real instance type?)"
+    case " $__archs " in *" $want_ec2_arch "*) ;; *) die "$__t '${!__t}' supports '${__archs:-nothing}', not $want_ec2_arch; NODE_ARCH=$NODE_ARCH needs a $NODE_ARCH instance type" ;; esac
+  done
+}
+
 # --- --join: step 10 only, for a run whose AMI is already built and verified ----------------
 # It reads the AMI the run recorded and changes nothing until that AMI carries both run tags
 # and BtfValidated=true, the kube context is CLUSTER_NAME, and the cluster prerequisites hold.
@@ -134,6 +147,7 @@ if [ "$MODE" = join ]; then
   ami_arch=$(printf '%s' "$ami_json" | json_get 'd["Images"][0].get("Architecture", "") if d.get("Images") else ""')
   ami_arch_matches "$ami_arch" || die "AMI $AMI_ID is '${ami_arch:-unknown}' but NODE_ARCH=$NODE_ARCH; --join refuses it. Nothing was changed."
   [ "$btf" = true ] || die "AMI $AMI_ID does not carry BtfValidated=true: no fresh instance from it has passed verification, so --join will not join it. Nothing was changed."
+  check_instance_types NODE_INSTANCE_TYPE
   require_kube_context
   open_evidence append
   log "checking the cluster-wide prerequisites (scripts/00c-check-cluster.sh, read only)"
@@ -171,14 +185,7 @@ fi
 
 # The three instance types must be NODE_ARCH's: EC2 names each type's architecture (read only, nothing
 # is created); the local name check in common.sh only catches the obvious cases early.
-want_ec2_arch=x86_64; [ "$NODE_ARCH" = arm64 ] && want_ec2_arch=arm64
-for __t in BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE; do
-  __archs=$(aws ec2 describe-instance-types --region "$AWS_REGION" --instance-types "${!__t}" \
-    --query 'InstanceTypes[0].ProcessorInfo.SupportedArchitectures[]' --output text) \
-    || die "could not read the architecture of $__t '${!__t}' in $AWS_REGION (is it a real instance type?)"
-  case " $__archs " in *" $want_ec2_arch "*) ;; *) die "$__t '${!__t}' supports '${__archs:-nothing}', not $want_ec2_arch; NODE_ARCH=$NODE_ARCH needs a $NODE_ARCH instance type" ;; esac
-done
-unset __t __archs
+check_instance_types BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE
 
 # A new run reserves its folder and takes its lock; a resume was checked and locked above.
 # The record names the cluster and Region too, so a resume, --join, test.sh or clean.sh with

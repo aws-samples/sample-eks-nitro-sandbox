@@ -108,7 +108,9 @@ def lock_blocks(path):
                 cur = {"id": val}
                 raw.append(cur)
             elif cur is not None:
-                cur.setdefault(key, val)
+                if key in cur:
+                    raise Refused(f"sources.lock block id={cur['id']} repeats {key}=")
+                cur[key] = val
     blocks = {}
     for b in raw:
         barch = b.get("arch")

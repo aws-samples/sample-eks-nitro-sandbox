@@ -789,7 +789,7 @@ echo "== 2d/5 the run's lock and record: clean.sh (R3-FR high, and the late clus
 # A run with a folder in this checkout is locked before any of its resources is read; one whose
 # record names another cluster or Region is refused. Each refusal comes before any AWS call.
 RD="$ISSUE10_RUN_DIR/out/runs/testrun1"; mkdir -p "$RD"
-REC_GOOD=$'RUN_ID=testrun1\nRESOURCE_PREFIX=ubuntu-ami-sample\nNODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng\nNAMESPACE=ubuntu-ami-sample\nCLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\nNODE_ARCH=amd64'
+REC_GOOD=$'RUN_ID=testrun1\nRESOURCE_PREFIX=ubuntu-ami-sample\nNODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng\nNAMESPACE=ubuntu-ami-sample\nCLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\nNODE_ARCH=amd64\nEXTRA_TAG_KEY=\nEXTRA_TAG_VALUE='
 cl_refused() { # cl_refused <case> <description> <log regex> <clean.sh args...>
   local c="$1" why="$2" rx="$3"; shift 3
   st "$c"; two_runs "$FAKE_AWS_STATE"

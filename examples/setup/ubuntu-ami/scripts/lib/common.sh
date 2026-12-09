@@ -66,7 +66,7 @@ if [ -n "$EXTRA_TAG_KEY" ]; then
   [[ "$EXTRA_TAG_KEY" =~ ^[A-Za-z0-9_.:/@+-]{1,128}$ && "$EXTRA_TAG_VALUE" =~ ^[A-Za-z0-9_.:/@+-]{1,256}$ ]] \
     || die "EXTRA_TAG_KEY and EXTRA_TAG_VALUE may use only letters, digits and _ . : / @ + - (a key up to 128 characters, a value up to 256)"
   case "$EXTRA_TAG_KEY" in
-    Name|RunId|BtfValidated|BaseAmiSerial|RuntimeRelease|GuestImageRelease|FirecrackerVersion|HostKernelPatch|GuestKernelRelease|aws:*|"${TAGS_OWNER_KEY:-ManagedBy}"|"${TAGS_RUN_KEY:-RunId}") die "EXTRA_TAG_KEY '$EXTRA_TAG_KEY' is a tag this sample sets or AWS reserves; pick another key" ;;
+    Name|RunId|BtfValidated|BtfValidatedBuildId|KernelVersion|ErofsUtilsVersion|BaseAmiSerial|RuntimeRelease|GuestImageRelease|FirecrackerVersion|HostKernelPatch|GuestKernelRelease|aws:*|"${TAGS_OWNER_KEY:-ManagedBy}"|"${TAGS_RUN_KEY:-RunId}") die "EXTRA_TAG_KEY '$EXTRA_TAG_KEY' is a tag this sample sets or AWS reserves; pick another key" ;;
   esac
 fi
 : "${TAGS_OWNER_VALUE:=$RESOURCE_PREFIX}"
@@ -244,7 +244,7 @@ reserve_run_dir() {
 # equal this run's values (a missing line is a mismatch, so a record written before the cluster
 # and Region were recorded is refused too). Otherwise it stops, naming the field and both values,
 # before any call is made.
-RUN_RECORD_KEYS="RUN_ID RESOURCE_PREFIX NODEGROUP_NAME NAMESPACE CLUSTER_NAME AWS_REGION NODE_ARCH"
+RUN_RECORD_KEYS="RUN_ID RESOURCE_PREFIX NODEGROUP_NAME NAMESPACE CLUSTER_NAME AWS_REGION NODE_ARCH EXTRA_TAG_KEY EXTRA_TAG_VALUE"
 # ami_arch_matches <EC2 architecture>: 0 when it is NODE_ARCH's (x86_64 for amd64, arm64 for arm64).
 ami_arch_matches() { case "$NODE_ARCH:$1" in amd64:x86_64|arm64:arm64) return 0 ;; *) return 1 ;; esac; }
 write_run_record() { # write_run_record: the record setup.sh writes when it reserves the run
@@ -494,12 +494,15 @@ lock_check() {
   [ -f "$LOCK_FILE" ] || return 0
   awk -F= -v arch="$NODE_ARCH" '
     function flush() {
-      if (bid == "") return
+      if (bid == "") { delete keys; return }
       if (barch != "all" && barch != "amd64" && barch != "arm64") { printf "sources.lock block id=%s has arch=%s: it must be amd64, arm64 or all\n", bid, (barch == "" ? "<missing>" : barch) > "/dev/stderr"; bad = 1 }
       else if (barch == "all" || barch == arch) { if (seen[bid]++) { printf "sources.lock has two blocks with id=%s for %s\n", bid, arch > "/dev/stderr"; bad = 1 } }
-      bid = ""; barch = ""
+      bid = ""; barch = ""; delete keys
     }
     /^$/ { flush(); next }
+    # A key repeated inside one block is refused: the Python parsers keep the first line and these
+    # keep the last, so the stages would read different pins (or architectures) from one lock.
+    $0 ~ /^[A-Za-z_][A-Za-z0-9_]*=/ { if (($1 in keys) && bid != "") { printf "sources.lock block id=%s repeats %s=\n", bid, $1 > "/dev/stderr"; bad = 1 } keys[$1] = 1 }
     $1 == "id" { bid = substr($0, 4) }
     $1 == "arch" { barch = substr($0, 6) }
     END { flush(); exit bad }

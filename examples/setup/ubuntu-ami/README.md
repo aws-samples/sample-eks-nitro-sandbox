@@ -418,16 +418,16 @@ The architecture checks run with no AWS account, both ways, and are part of the
 
 ```text
 $ bash scripts/test-arch.sh
-== 1/6 instance types follow NODE_ARCH, and a type of the other architecture is refused =====
+== 1/7 instance types follow NODE_ARCH, and a type of the other architecture is refused =====
   PASS  ACCEPT the default: amd64, the three types are m8i
   PASS  ACCEPT NODE_ARCH=arm64: the three types are m8g
   PASS  ACCEPT a Graviton type of another family under arm64 (c7gn.xlarge)
   PASS  REJECT NODE_ARCH=arm64 with an x86_64 build type
   PASS  REJECT NODE_ARCH=arm64 with an x86_64 node type
   PASS  REJECT NODE_ARCH=amd64 with a Graviton verification type
-  PASS  REJECT an architecture that is neither (aarch64)
+  PASS  ACCEPT a1, a Graviton family without a g, under arm64
 ...
-passed 57, failed 0
+passed 97, failed 0
 ```
 
 ## Build
@@ -485,8 +485,9 @@ every node instance and volume. A resource with the run's name is reused only wh
 both tags; a mismatch or a failed lookup stops the run. The namespace carries
 `app.kubernetes.io/part-of=<RESOURCE_PREFIX>` and `app.kubernetes.io/instance=<RUN_ID>`. The
 run's record (`tmp/issue10/run/out/runs/<run-id>/run-state.env`) also names the
-`CLUSTER_NAME` and `AWS_REGION` it started with: a resume, `--join`, `./test.sh` or
-`./clean.sh` of that run with another cluster or Region stops before any call. Within one
+`CLUSTER_NAME`, `AWS_REGION`, `NODE_ARCH` and the extra tag (`EXTRA_TAG_KEY`, `EXTRA_TAG_VALUE`)
+it started with: a resume, `--join`, `./test.sh` or `./clean.sh` of that run with another
+cluster, Region, architecture or extra tag stops before any call. Within one
 checkout, one process at a time acts on a run: `./setup.sh`, `./test.sh` and `./clean.sh` each
 take the run's lock (a file in the run's folder) first, and refuse the run while another holds
 it. The lock cannot be seen from another checkout or another machine, so it does not stop two

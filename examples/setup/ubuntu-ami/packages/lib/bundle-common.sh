@@ -21,11 +21,17 @@ bundle_warn() { printf 'WARN: %s\n' "$*" >&2; }
 # scripts/lib/common.sh's lock_field, kept local here so this helper has no path
 # dependency on that file. Multi-line fields (verify=) return only the first line.
 bundle_lock_field() { # bundle_lock_field <lock-file> <id> <field>
-  local lock_file="$1" id="$2" field="$3" in_block=0 val=""
+  local lock_file="$1" id="$2" field="$3" in_block=0 val="" seen=" "
   while IFS='=' read -r k v; do
+    # A key repeated inside one block is refused (the Python parsers would keep the first line and
+    # this one the last, so the stages would read different pins from one lock).
+    if [[ "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      [[ "$seen" == *" $k "* ]] && { printf 'FATAL: sources.lock block repeats %s=\n' "$k" >&2; return 2; }
+      seen+="$k "
+    fi
     case "$k" in
-      id) if [[ "$v" == "$id" ]]; then in_block=1; else in_block=0; fi ;;
-      "") in_block=0 ;;
+      id) seen=" id "; if [[ "$v" == "$id" ]]; then in_block=1; else in_block=0; fi ;;
+      "") in_block=0; seen=" " ;;
       "$field") [[ "$in_block" == 1 ]] && { val="$v"; } ;;
     esac
   done < "$lock_file"
