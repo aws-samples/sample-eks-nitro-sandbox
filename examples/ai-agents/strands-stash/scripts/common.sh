@@ -70,6 +70,7 @@ render() {
       -e "s|<FOUNDATION_MODEL_ID>|$FOUNDATION_MODEL_ID|g" -e "s|<MEMORY_ARN>|${MEMORY_ARN:-}|g" \
       -e "s|<KB_BUCKET>|${KB_BUCKET:-}|g" -e "s|<KB_ARN>|${KB_ARN:-}|g" -e "s|<KB_ID>|${KB_ID:-}|g" \
       -e "s|<TEAM_MEMORY_ARN>|${TEAM_MEMORY_ARN:-}|g" -e "s|<GATEWAY_ARN>|${GATEWAY_ARN:-}|g" -e "s|<GATEWAY_URL>|${GATEWAY_URL:-}|g" \
+      -e "s|<SESSION>|${SESSION:-}|g" -e "s|<S3F_FS_ID>|${S3F_FS_ID:-}|g" -e "s|<S3F_AP_ID>|${S3F_AP_ID:-}|g" \
       -e "s|<IMAGE>|${IMAGE:-}|g" "$1"
 }
 

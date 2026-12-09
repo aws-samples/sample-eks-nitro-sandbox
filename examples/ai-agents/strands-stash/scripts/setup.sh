@@ -5,12 +5,14 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/knowledge-base.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/s3files.sh"
 load_env
 
 say "1/9 checks"
 preflight
+s3f_check_driver
 
-say "2/9 namespace"
+say "2/9 namespace and durable storage"
 label="$(ns_label "$NAMESPACE")"
 if [[ "$label" == ABSENT ]]; then
   render "$SAMPLE_DIR/deploy/namespace.yaml" | kc create -f -
@@ -18,6 +20,8 @@ else
   require_mark "namespace $NAMESPACE" "$label"
   echo "  reusing namespace $NAMESPACE"
 fi
+s3f_up
+s3f_session session-a
 
 say "3/9 image"
 REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"

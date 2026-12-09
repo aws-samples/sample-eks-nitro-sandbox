@@ -16,8 +16,28 @@ For this blueprint you also need Docker with BuildKit (the image is built for `l
 the Claude model named in the versions table. A run costs Amazon Bedrock tokens (the
 comparison in step 15 is most of it), one small Amazon Bedrock AgentCore Memory, a second memory, a managed Amazon Bedrock knowledge base with its S3 bucket, one Amazon Bedrock
 AgentCore Gateway with a web-search and a knowledge-base target (searches beyond the free monthly allowance are billed, see
-[Amazon Bedrock AgentCore pricing](https://aws.amazon.com/bedrock/agentcore/pricing/)) and an
-Amazon ECR repository, beyond the cluster. The [clean up](#clean-up) removes all of them.
+[Amazon Bedrock AgentCore pricing](https://aws.amazon.com/bedrock/agentcore/pricing/)), an
+Amazon ECR repository, and an Amazon S3 Files file system on a small S3 bucket for the session storage, beyond the cluster. The [clean up](#clean-up) removes all of them.
+
+The session storage needs the Amazon EFS CSI driver on the cluster, version 3.5.1 or newer, with an EKS Pod
+Identity association on its node service account `efs-csi-node-sa`, because S3 Files mounts with IAM. The driver
+is a shared install: `setup.sh` reads it and never changes it, and it stops with a message when the driver is
+missing, too old, or has no association, and prints the command. If your cluster has no association, add it once,
+as the [Amazon EKS User Guide](https://docs.aws.amazon.com/eks/latest/userguide/s3files-csi.html) says, with a role
+for the node service account (use `aws eks create-addon ... --addon-version v3.6.0-eksbuild.1` first if the
+cluster has no driver at all). This is a change to a shared install, so the blueprint leaves it to you and does not run it:
+
+```bash
+eksctl create podidentityassociation --cluster $CLUSTER_NAME --region $AWS_REGION \
+  --namespace kube-system --service-account-name efs-csi-node-sa \
+  --role-name AmazonEKS_EFS_CSI_NodeRole \
+  --permission-policy-arns arn:aws:iam::aws:policy/AmazonS3FilesClientFullAccess,arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess,arn:aws:iam::aws:policy/AmazonElasticFileSystemsUtils
+```
+
+On a cluster in an account where that role already exists, create only the association with
+`aws eks create-pod-identity-association` and that role's ARN. The setup script's stop message is shown in
+step 1. The
+[S3 Files blueprint](../../storage/s3-files/README.md#install-the-efs-csi-driver-for-s3-files) explains the driver in more depth.
 
 An agent's context window is its only state. Every tool result sits in it, you pay for it on
 each model call, and it is gone when the session ends.
@@ -39,9 +59,9 @@ applies there.
   Amazon Bedrock and AgentCore Memory, and the blueprint ships no network policy, so nothing
   in it limits what else the pod can reach. To restrict where a pod can connect, see the
   [network policy](../../isolation/network-policy/README.md) blueprint.
-- **What persists is shown, not assumed.** The mount lives on the pod's disk: a container
-  restart keeps it, a deleted pod loses it, and AgentCore Memory keeps what the first pod's
-  sessions taught it, so the next pod starts with it.
+- **Session storage is durable, and each session has its own.** `/stash` is an Amazon S3 Files volume
+  with one access point for each session: a container restart and a deleted pod both keep the mounts and
+  the notes, and a second session's pod sees none of the first one's files (step 14).
 - **The agent's own process can be boxed.** Step 17 runs the same agent inside Strands Box: it reads the
   mount, it cannot write to it, and what it can run, read and connect to is listed in the box's configuration.
   The pod that runs Box has privileged containers, and the box limits what the agent can run, read and connect to.
@@ -51,10 +71,10 @@ applies there.
 **How this maps to Amazon Bedrock AgentCore Runtime.** The Stash documentation runs Stash next to
 an agent in an Amazon Bedrock AgentCore Runtime session. In this blueprint the Nitro sandbox pod is
 that unit: one pod is one sandbox with its own kernel, Stash's own storage and mount, and, through
-EKS Pod Identity, the role the agent signs its requests with, as the execution role is on Runtime. The
-difference is storage. The Stash documentation mounts durable session storage into a Runtime
-container, and this pod keeps its mount on an `emptyDir`, so step 14 shows what a container
-restart keeps and what a deleted pod loses.
+EKS Pod Identity, the role the agent signs its requests with, as the execution role is on Runtime. As
+on Runtime, the session's storage is durable: Stash's data and mount sit on an Amazon S3 Files volume
+with its own access point for the session, and step 14 shows what comes back after a container restart
+and after the pod is deleted.
 
 *Figure 1: One Nitro sandbox pod holds the agent, Stash and the two local sources. The agent
 reads and searches the mount through Stash, calls Amazon Bedrock, and Stash writes each turn
@@ -85,6 +105,9 @@ The files:
 | [`scripts/setup.sh`](scripts/setup.sh) | Builds and pushes the image, creates the memory, the role and the pod |
 | [`scripts/clean.sh`](scripts/clean.sh) | Removes everything `setup.sh` created, and only that |
 | [`deploy/pod.yaml`](deploy/pod.yaml) | The sandbox pod |
+| [`scripts/s3files.sh`](scripts/s3files.sh), [`scripts/session.sh`](scripts/session.sh) | The session storage: the S3 Files file system, one access point per session, and a second session, step 14 |
+| [`deploy/session-volume.yaml`](deploy/session-volume.yaml), [`deploy/session-pod.yaml`](deploy/session-pod.yaml) | A session's volume and claim, and the second session's pod |
+| [`deploy/s3f-fs-policy.json`](deploy/s3f-fs-policy.json), [`deploy/s3f-bucket-policy.json`](deploy/s3f-bucket-policy.json), [`deploy/s3f-sync-trust.json`](deploy/s3f-sync-trust.json), [`deploy/s3f-sync-policy.json`](deploy/s3f-sync-policy.json) | The file system policy, the bucket policy, and the role S3 Files uses to keep the bucket in sync |
 | [`deploy/ordinary-pod.yaml`](deploy/ordinary-pod.yaml) | The same image as an ordinary pod, for the comparison in step 2 |
 | [`deploy/role-policy.json`](deploy/role-policy.json), [`deploy/pod-identity-trust.json`](deploy/pod-identity-trust.json) | The Pod Identity role |
 | [`deploy/ops.toml`](deploy/ops.toml) | The Stash config: MCP source, plugin source, memory source and notes |
@@ -102,7 +125,7 @@ The files:
 
 **Step 1: Build, give the pod a role, and start it.** Set the variables from the home page,
 then run the setup script. It checks the account and that your kube context is the cluster
-you named, creates the namespace (labeled `app.kubernetes.io/managed-by=strands-stash`), pushes the
+you named, creates the namespace (labeled `app.kubernetes.io/managed-by=strands-stash`), creates the session storage (an S3 bucket, an Amazon S3 Files file system on it with one mount target in each Availability Zone, and the access point, volume and claim of the first session), pushes the
 image to a new ECR repository, creates two memories (the agent's, with a summary and a facts strategy, and a team's), a knowledge base over the runbooks, the Gateway with its web-search and knowledge-base targets and its role, the
 pod's role and its Pod Identity association, and the Secret for step 20, and starts the pod. Every AWS resource it creates
 carries the tags `ManagedBy=strands-stash` and `auto-delete=no`, which the script checks at
@@ -160,7 +183,20 @@ done: kubectl --context sandbox-demo -n strands-stash exec strands-stash -- stas
 ```
 
 Abridged: the image build output and a Docker login notice are left out, and the account ID
-is replaced by `<ACCOUNT_ID>`. The role is what code in the sandbox can use in your account.
+is replaced by `<ACCOUNT_ID>`. When the cluster's EFS CSI driver has no Pod Identity association on its node
+service account, the script stops in its first step, before it creates anything. This block is from a separate
+run of the same script against such a cluster:
+
+```text
+== 1/9 checks
+account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context sandbox-demo, namespace strands-stash
+ERROR: the driver's service account efs-csi-node-sa has no Pod Identity association, and S3 Files mounts with IAM. This sample does not change a shared install. Give the node service account a role (the Prerequisites on the page create one), then run this again:
+  NODE_ROLE_ARN=   # the role from the Prerequisites, for example arn:aws:iam::<ACCOUNT_ID>:role/AmazonEKS_EFS_CSI_NodeRole
+  aws eks create-pod-identity-association --cluster-name sandbox-demo --region us-west-2 \
+    --namespace kube-system --service-account efs-csi-node-sa --role-arn "$NODE_ROLE_ARN"
+```
+
+The role is what code in the sandbox can use in your account.
 It is the limit this blueprint enforces, and it grants exactly this:
 
 ```json
@@ -246,8 +282,8 @@ metadata:
     app.kubernetes.io/managed-by: strands-stash
   annotations:
     kubectl.kubernetes.io/default-container: agent
-    # The mounts live on this pod's disk and nothing recreates a bare pod, so node
-    # consolidation must not evict it (EKS Auto Mode evicted it as "Underutilized" once).
+    # Nothing recreates a bare pod, so node consolidation must not evict it (EKS Auto Mode
+    # evicted it as "Underutilized" once). The session's files survive that, but the pod would not.
     karpenter.sh/do-not-disrupt: "true"
 spec:
   runtimeClassName: isolated-sandbox   # <-- the Nitro sandbox
@@ -312,8 +348,9 @@ spec:
       volumeMounts:
         - {name: faq-token, mountPath: /etc/faq-token, readOnly: true}
   volumes:
-    - name: stash
-      emptyDir: {}
+    - name: stash   # durable: this session's access point on the S3 Files file system
+      persistentVolumeClaim:
+        claimName: stash-<SESSION>
     - name: tmp
       emptyDir: {}
     - name: configs
@@ -1101,11 +1138,78 @@ aws bedrock-agentcore list-memory-records --memory-id $MEMORY_ID --namespace-pat
 
 Abridged, and the counts differ from run to run, because the memory's strategies are model-generated. Each session has its own summaries, and the facts strategy keeps what holds across sessions.
 
-**Step 14: What persists.** The mount is on the pod's disk, an `emptyDir`. Stop the
-daemon: the pod's liveness probe notices, kubelet restarts the container, and the entrypoint
-starts the daemon again, which restores the mounts from the data root. The pod carries the
-annotation `karpenter.sh/do-not-disrupt: "true"`, because nothing recreates a bare pod if node
-consolidation removes the node under it, and its mounts would go with it.
+**Step 14: What persists.** `/stash` is not the pod's disk. `setup.sh` created an Amazon S3 Files
+file system on a small S3 bucket, gave this session its own access point rooted at
+`/sessions/session-a`, and the pod mounts that access point through a volume and a claim
+(`deploy/session-volume.yaml`). Stash's data root (`/stash/data`), its home, the mounts and the
+agent's notes are all below `/stash`, so they are on the volume.
+
+*Figure 2: Each session has its own access point on one S3 Files file system. Pod A can be deleted and
+started again on the same access point, and pod B, a second session, reaches only its own.*
+
+![Inside an Amazon EKS cluster in an AWS Cloud, two Nitro sandbox pods, A and B, each run a session with its own mount. Pod A reaches Amazon S3 Files through the session-a access point and pod B through the session-b access point, and S3 Files holds the durable /stash of each session.](images/strands-stash-storage.png)
+
+The check below shows that the
+mount is a network file system served for this session, and writes one more file:
+
+```yaml
+# One session's storage: a volume on its own S3 Files access point, and the claim a pod uses.
+# The access point is rooted at /sessions/<SESSION>, so a pod that mounts this claim sees that
+# folder and nothing else of the file system.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: strands-stash-<NAMESPACE>-<SESSION>
+  labels:
+    app.kubernetes.io/managed-by: strands-stash
+spec:
+  capacity:
+    storage: 5Gi   # S3 Files is elastic; Kubernetes requires the field and does not enforce it
+  volumeMode: Filesystem
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""   # static binding by volumeName: no StorageClass is created or changed
+  mountOptions: [tls, iam]   # IAM authorization is required by S3 Files
+  csi:
+    driver: efs.csi.aws.com
+    volumeHandle: s3files:<S3F_FS_ID>::<S3F_AP_ID>
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: stash-<SESSION>
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: strands-stash
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: strands-stash-<NAMESPACE>-<SESSION>
+  resources:
+    requests:
+      storage: 5Gi
+```
+
+```bash
+kubectl -n $NAMESPACE get pvc stash-session-a
+sx grep ' /stash ' /proc/mounts
+sx sh -c 'echo written-before-the-pod-was-deleted > /stash/results/marker.txt; ls /stash'
+```
+
+```text
+TODO: output from the fresh run
+```
+
+```text
+TODO: output from the fresh run
+```
+
+The Stash documentation sets `STASH_STORAGE_PREFIX` on Amazon Bedrock AgentCore Runtime and Stash
+then puts a home and a mount for each Runtime session below it. That variable is for Runtime only, so
+here the image sets `STASH_DATA_ROOT=/stash/data` and the access point does the per-session separation.
+
+First a container restart. Stop the daemon: the pod's liveness probe notices, kubelet restarts the
+container, and the entrypoint starts the daemon again, which restores the mounts from the data root.
 
 ```bash
 sx stash daemon stop
@@ -1113,8 +1217,7 @@ kubectl -n $NAMESPACE get pod strands-stash --watch
 ```
 
 ```text
-strands-stash   2/2   Running   0     6m23s
-strands-stash   2/2   Running   1 (2s ago)   7m17s
+TODO: output from the fresh run
 ```
 
 Abridged to two lines: the container restarted (`RESTARTS 1`), and the mounts and the note
@@ -1127,61 +1230,41 @@ kubectl -n $NAMESPACE get pod strands-stash -o jsonpath='{.status.containerStatu
 ```
 
 ```text
-NAME   MOUNT POINT   STATE  UPTIME
-cache  /stash/cache  ready  4m33s
-ops    /stash/ops    ready  4m32s
+TODO: output from the fresh run
 ```
 
 ```text
-oncall-1
-1
+TODO: output from the fresh run
 ```
 
-A deleted pod is different. Delete it and run the setup script again, which reuses the
-memory, the role and the image and starts a new pod. The mount is gone with the pod's disk:
+Now delete the pod. Nothing on the pod survives, and the volume is not part of the pod. Run the setup
+script again, which reuses the memory, the role, the image and the storage, and starts a new pod on the
+same claim. Nothing creates the mounts again: the new daemon finds them in the data root. (The pod keeps the
+annotation `karpenter.sh/do-not-disrupt: "true"`: the files would survive node consolidation, but nothing
+recreates a bare pod that consolidation removes.)
 
 ```bash
 kubectl -n $NAMESPACE delete pod strands-stash
 ./scripts/setup.sh
-sx ls /stash
 ```
 
 ```text
-data
-home
-results
+TODO: output from the fresh run
 ```
 
-Create the mount again. Hydration reads the memory the first pod wrote, so the digest
-already lists its records before the first turn:
+The new pod's mounts are `ready` without a `stash create`, the first pod's note is there, and so is the
+file written before the pod was deleted. The digest is built from the restored mount, and the new agent
+answers from what the first pod's sessions saved:
 
 ```bash
-sx stash create ops --config /etc/stash/ops.toml
-until sx stash status ops | grep -q 'state: ready'; do sleep 2; done
 sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml \
   --mount-name ops --session-id oncall-5 --show-context \
   | jq -r .system_prompt | sed -n '/## Context mounted/,$p'
 ```
 
 ```text
-## Context mounted at `/stash/ops`
-
-Recent topics, from the searches that found the files used last: health, conditions, diagnoses, allergies, medications, job, role, employer, professional, situation, long, term, goals, plans, commitments.
-
-What each source holds now:
-
-- `/stash/ops/plugin/runbooks/` — 11 file(s)
-    (top) (11)
-- `/stash/ops/agentcore-memory/memory/` — 14 file(s)
-    actor/ops-agent/ (14)
-      summaries/ (11): dislikes, bad, past, experiences
-      facts/ (3)
+TODO: output from the fresh run
 ```
-
-Stash also ran some built-in profile queries against the memory when the mount started, and
-the "recent topics" line lists their keywords. They are generic (health, goals, plans) and
-unrelated to this blueprint's data; the records themselves are the ones from the first pod's
-sessions. A question to the new agent is answered from them:
 
 ```bash
 sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml \
@@ -1191,47 +1274,46 @@ sx python /opt/sample/src/agent.py --arm stash-mcp --config /etc/stash/ops.toml 
 ```
 
 ```text
-Based on the existing context, here's what I already know about the service with the most P1 incidents:
-
-## **Ledger Service** (7 P1 incidents - the most of any service)
-
-### Latest P1 Incident: **INC-0208**
-- **Title:** "ledger latency above threshold in two cells"
-- **Opened:** 2026-11-19T19:27:00Z
-- **State:** mitigated
-- **Owner:** team-d
-- **Region:** us-east-1
-- **Root cause:** "upstream dependency timed out"
-
-### Timeline of INC-0208:
-- 19:27: rollback considered
-- 19:34: rollback considered
-- 19:41: metrics back to normal
-- 19:48: mitigation applied
-- 19:55: metrics back to normal
-- 20:02: dashboards checked
-
-### Runbook Steps for "upstream dependency timed out":
-1. Check the dependency's own status page and dashboards
-2. Open the circuit breaker so callers fail fast, then raise the timeout only if the dependency is healthy
-3. Page the dependency's on-call team with the failing request IDs
-
-### Context:
-- Out of 400 total incidents across 12 services, there were 40 P1 incidents
-- Other services with high P1 counts: pricing (5), inventory (5), payments (4)
-- A note was previously saved on this topic at `/stash/ops/local/memories/oncall-1/ledger-p1-incidents.md` (though it's not currently in this session's memory folder)
-
-turns: 5  input tokens: 31397  seconds: 10.8
-tool calls:
-  shell  {"command": "grep -ri \"P1\" /stash/ops/agentcore-memory/memory/ 2>/dev/null | head -20"}
-  shell  {"command": "ls -la /stash/ops/agentcore-memory/memory/actor/ops-agent/"}
-  shell  {"command": "cat /stash/ops/local/memories/oncall-1/ledger-p1-incidents.md 2>/dev/null"}
-  shell  {"command": "ls -la /stash/ops/local/memories/ 2>/dev/null"}
-  read  {"path": "/stash/ops/agentcore-memory/memory/actor/ops-agent/summaries/oncall-1/2026-12-09__39436a885244d40731
+TODO: output from the fresh run
 ```
 
-The new pod did not call the ticketing server, and the first pod's note is not on this
-disk. Its answer came from the memory records that Stash loaded.
+A second session gets its own access point, its own claim and its own pod. It starts with an empty
+`/stash`: it does not see the first session's mount, its note or its file, because its access point is
+rooted at `/sessions/session-b`. In the bucket behind the file system the two sessions are two prefixes.
+
+```bash
+./scripts/session.sh session-b
+kubectl -n $NAMESPACE exec strands-stash-session-b -- sh -c 'ls -la /stash; ls /stash/ops; stash ls; find /stash -name marker.txt | wc -l'
+kubectl -n $NAMESPACE exec strands-stash -- find /stash -name marker.txt
+```
+
+```text
+TODO: output from the fresh run
+```
+
+Creating the same mount in the new session is a cold start: Stash fetches from every source.
+
+```bash
+kubectl -n $NAMESPACE exec strands-stash-session-b -- stash create ops --config /etc/stash/ops.toml
+```
+
+```text
+TODO: output from the fresh run
+```
+
+S3 Files copies what a pod writes to the bucket, a few minutes later. Each session is a prefix there:
+
+```bash
+BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name,'strands-stash-s3f-')].Name | [0]" --output text)
+aws s3 ls s3://$BUCKET/sessions/
+aws s3 ls s3://$BUCKET/sessions/session-a/results/
+```
+
+```text
+TODO: output from the fresh run
+```
+
+TODO: the start-time comparison from the fresh run
 
 **Step 15: With versus without Stash.** The runner starts each run in a new session. Stash
 runs get a new mount, and the model, the base system prompt, the `shell` and `read` tools and
@@ -1511,7 +1593,7 @@ that may run. The model call leaves the box through its gateway, which signs the
 the pod's role, so the agent process never holds credentials. This paragraph and the figure
 describe the configuration. The probe and the agent runs below are the evidence.
 
-*Figure 2: In the Box pod, the agent runs inside the box with the mount read-only. It reaches Stash only through the stash tool, which runs in a sandbox of its own, and the box signs its model calls with the pod's Pod Identity role. The pod's containers are privileged inside the sandbox's guest kernel, which is the outer boundary. Box is the inner one that limits the agent.*
+*Figure 3: In the Box pod, the agent runs inside the box with the mount read-only. It reaches Stash only through the stash tool, which runs in a sandbox of its own, and the box signs its model calls with the pod's Pod Identity role. The pod's containers are privileged inside the sandbox's guest kernel, which is the outer boundary. Box is the inner one that limits the agent.*
 
 ![Inside an Amazon EKS cluster in an AWS Cloud, a Nitro sandbox pod holds a Strands Box and the Stash daemon and mount. Inside the box are the Strands agent, which has the mount read-only, and the stash tool in its own sandbox. The agent sends stash commands to the stash tool, which talks to the Stash daemon over its control socket. The agent's model calls go to Amazon Bedrock, outside the cluster, signed with the pod's Pod Identity role, which is drawn beside the pod.](images/strands-stash-box.png)
 
@@ -2210,9 +2292,15 @@ does not work in a folder (`/stash-diagnose`) and measuring Stash against native
 - **Stash does not do OAuth.** Per the Stash documentation, an MCP server that needs it takes a bearer token in a
   file (step 20), and Stash serves MCP over Streamable HTTP and standard input and output. This was not tested
   with an OAuth server.
-- **Durable storage.** On Amazon Bedrock AgentCore Runtime a session's storage is durable. In this blueprint the
-  mount is on an `emptyDir`, and the memories keep what the agent learned (step 14). Putting `/stash` on a
-  persistent volume is a choice of the reader and is not shown.
+- **Durable storage.** On Amazon Bedrock AgentCore Runtime, managed session storage is isolated for each
+  session, survives a stop and a resume, and is reset after 14 days without an invocation or when the Runtime
+  version changes (see the [file system configurations](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html)
+  page, sections on managed session storage and its lifecycle). In this blueprint the storage is an S3 Files file system
+  in your account. Each session has an access point, a volume and a claim that `session.sh` creates, a pod that
+  names the claim reaches only that access point's folder, and nothing expires or resets: the files stay, also
+  in the S3 bucket, until the clean up. The separation between sessions is the access point's root folder and
+  the volume that names it, which a user who can create volumes in the cluster controls. Two pods on the same
+  access point at the same time were not tried.
 - **Other harnesses and plugins.** Per the Stash [harnesses](https://strandsagents.com/docs/user-guide/stash/integrations/harnesses/)
   page, Codex and Kiro CLI attach like Claude Code (step 23); this blueprint did not run them. The Stash launch blog
   names a Hindsight AI plugin from a third party, which this blueprint does not use.
@@ -2274,12 +2362,16 @@ namespace "strands-stash" deleted
 clean up complete
 ```
 
-The script deletes the pods (including `strands-stash-box`), the Pod Identity association, the role, the Gateway
+The script deletes the pods (including `strands-stash-box` and the second session's pod), the claims and volumes of the
+sessions, the S3 Files storage (the access points, the mount targets, the file system, its security group, its
+synchronization role, and the bucket with every object version in it, so the session files are deleted), the Pod
+Identity association, the role, the Gateway
 with its two targets and its role, the knowledge base with its data source, its role and its
 bucket, both memories (and waits until their names are free again), the ECR repository and
 the namespace with its Secret, each only when it
 carries the `ManagedBy=strands-stash` mark or label, and exits non-zero when it skipped or
-could not check something. It removes nothing else: the cluster, its runtime classes and any
-shared install stay as they were. If this is the last blueprint you ran, follow the
+could not check something. A mount target cannot be tagged, so it is removed with the file system that carries
+the mark. It removes nothing else: the cluster, its runtime classes, the EFS CSI driver and its Pod Identity
+association stay as they were. If this is the last blueprint you ran, follow the
 [hello sandbox](../../getting-started/hello-sandbox/README.md#clean-up) clean up to remove
 the cluster.

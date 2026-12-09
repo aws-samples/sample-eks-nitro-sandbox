@@ -4,6 +4,7 @@
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/knowledge-base.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/s3files.sh"
 load_env
 SKIPPED=0
 skip() { echo "  SKIPPED: $*" >&2; SKIPPED=1; }
@@ -20,10 +21,30 @@ elif [[ "$label" != ABSENT ]]; then
   skip "namespace $NAMESPACE is not labeled app.kubernetes.io/managed-by=$SAMPLE, so its contents are left alone"
 fi
 if [[ $NS_OWNED == 1 ]]; then
-  kc -n "$NAMESPACE" delete pod strands-stash strands-stash-box ordinary --ignore-not-found --wait=true
+  kc -n "$NAMESPACE" delete pod strands-stash strands-stash-box ordinary strands-stash-session-b --ignore-not-found --wait=true
+  kc -n "$NAMESPACE" delete pvc stash-session-a stash-session-b --ignore-not-found --wait=true
   kc -n "$NAMESPACE" delete configmap stash-configs --ignore-not-found
   kc -n "$NAMESPACE" delete serviceaccount strands-stash --ignore-not-found
 fi
+
+say "session volumes"
+if [[ "$label" == "$SAMPLE" || "$label" == ABSENT ]]; then
+  for s in session-a session-b; do
+    pv="strands-stash-$NAMESPACE-$s"
+    if kc_present pv "$pv"; then
+      if [[ "$(kc get pv "$pv" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')" == "$SAMPLE" ]]; then
+        kc delete pv "$pv" --wait=true || skip "volume $pv"
+      else
+        skip "volume $pv is not marked as this sample's"
+      fi
+    fi
+  done
+else
+  skip "the session volumes of namespace $NAMESPACE are left alone"
+fi
+
+say "S3 Files storage"
+s3f_down || SKIPPED=1
 
 say "Pod Identity association"
 ids="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
