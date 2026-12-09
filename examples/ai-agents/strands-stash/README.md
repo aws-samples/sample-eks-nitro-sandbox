@@ -44,6 +44,7 @@ applies there.
   sessions taught it, so the next pod starts with it.
 - **The agent's own process can be boxed.** Step 17 runs the same agent inside Strands Box: it reads the
   mount, it cannot write to it, and what it can run, read and connect to is listed in the box's configuration.
+  The pod that runs Box has privileged containers, and the box limits what the agent can run, read and connect to.
 - **The comparison is measured.** Step 15 runs the same tasks, with the same model and data,
   with and without Stash, and reports the cases where Stash does not help.
 
@@ -1510,7 +1511,7 @@ that may run. The model call leaves the box through its gateway, which signs the
 the pod's role, so the agent process never holds credentials. This paragraph and the figure
 describe the configuration. The probe and the agent runs below are the evidence.
 
-*Figure 2: In the Box pod, the agent runs inside the box with the mount read-only. It reaches Stash only through the stash tool, which runs in a sandbox of its own, and the box signs its model calls with the pod's Pod Identity role.*
+*Figure 2: In the Box pod, the agent runs inside the box with the mount read-only. It reaches Stash only through the stash tool, which runs in a sandbox of its own, and the box signs its model calls with the pod's Pod Identity role. The pod's containers are privileged inside the sandbox's guest kernel, which is the outer boundary. Box is the inner one that limits the agent.*
 
 ![Inside an Amazon EKS cluster in an AWS Cloud, a Nitro sandbox pod holds a Strands Box and the Stash daemon and mount. Inside the box are the Strands agent, which has the mount read-only, and the stash tool in its own sandbox. The agent sends stash commands to the stash tool, which talks to the Stash daemon over its control socket. The agent's model calls go to Amazon Bedrock, outside the cluster, signed with the pod's Pod Identity role, which is drawn beside the pod.](images/strands-stash-box.png)
 
@@ -1518,8 +1519,20 @@ Box needs two things the pod in step 1 does not have. The sandbox guest starts w
 namespaces off, so an init container turns them on, and the agent container is privileged.
 A container that keeps the pod's default settings stops Box with `mounting a fresh proc ...:
 Operation not permitted`, and the sandbox runtime refuses `hostUsers: false`
-(`RuntimeClass handler "isolated-sandbox" does not support user namespaces`). So this
-is a second pod, with the Box release `v0.4.0` for Linux x86-64 in the same image:
+(`RuntimeClass handler "isolated-sandbox" does not support user namespaces`).
+
+*Privileged inside the sandbox.* In [`deploy/box-pod.yaml`](deploy/box-pod.yaml) the agent
+container is `privileged: true` and the init container runs as root and privileged. That
+privilege applies inside the sandbox's own guest kernel and stops at the sandbox boundary: it
+does not reach the node, the node's kernel or other pods. The agent container still runs as the
+non-root user 10001. Privileged gives the container the full device list and removes the default seccomp and
+AppArmor profiles, so the agent process can reach more of the sandbox, including the Stash daemon
+and mount, than a default container allows. That in-pod gap is the one Box addresses for the agent
+process. The container's other settings still apply, but they are relaxed, so Box is the main
+limit on what the agent can run, read and connect to: deny-by-default files, programs and hosts.
+The guest kernel is the outer boundary and Box is the inner one.
+
+So this is a second pod, with the Box release `v0.4.0` for Linux x86-64 in the same image:
 
 ```bash
 sed -e "s|<NAMESPACE>|$NAMESPACE|" -e "s|<AWS_REGION>|$AWS_REGION|g" \
@@ -1819,7 +1832,8 @@ What stays open, and what to do about it:
 - **Only the CLI attachment mode is shown.** Stash's MCP attachment mode in a box is not part of this run.
 - **The pod Box needs has more privilege inside the sandbox.** Step 1's pod drops all capabilities and
   disallows privilege escalation. The pod in this step is privileged, because Box has to create its own
-  namespaces and mount its own `/proc`.
+  namespaces and mount its own `/proc`. The privilege stays inside the sandbox's guest kernel. It
+  gives the agent process more reach inside the sandbox, so Box is the main limit on that process.
 
 Box is optional for Stash: steps 1 to 16 run without it. Add it when the agent's tools can run
 commands or read files you do not want it to reach, and the agent reads content you do not fully control.
