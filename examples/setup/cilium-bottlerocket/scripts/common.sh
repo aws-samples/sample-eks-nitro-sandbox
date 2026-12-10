@@ -66,18 +66,8 @@ case "$NODE_ARCH" in
          EC2_ARCH=arm64; BR_ARCH=aarch64; BR_SSM_ARCH=arm64; AL2023_SSM_ARCH=arm64 ;;
   *) die E_NODE_ARCH "NODE_ARCH must be amd64 or arm64, got '$NODE_ARCH'" ;;
 esac
-# type_is_graviton <instance type>: an early, local guess from the name (a1, or a g after the
-# generation with at most d, n or en after it: m8g, c7gn, is4gen). The preflight asks EC2 for the
-# real architecture of the sandbox type.
-type_is_graviton() { [[ "$1" =~ ^(a1|[a-z]+[0-9]+g(d|n|en)?)\.[a-z0-9]+$ ]]; }
-for __t in SYSTEM_INSTANCE_TYPE SANDBOX_INSTANCE_TYPE BUILD_INSTANCE_TYPE; do
-  if [[ "${!__t}" =~ ^[a-z][a-z0-9-]*\.[0-9a-z]+$ ]]; then
-    if type_is_graviton "${!__t}"; then __g=arm64; else __g=amd64; fi
-    [[ "$__g" == "$NODE_ARCH" ]] \
-      || die E_ARCH_TYPE "$__t=${!__t} is a $__g instance type, but NODE_ARCH=$NODE_ARCH; set NODE_ARCH to match, or pick a $NODE_ARCH type"
-  fi
-done
-unset __t __g
+# The architecture of an instance type is not guessed from its name here (a name rule rejected the
+# real Graviton family i8ge): setup.sh asks EC2 for it, for all three types, before it creates anything.
 export NODE_ARCH EC2_ARCH BR_ARCH BR_SSM_ARCH AL2023_SSM_ARCH
 export AWS_ACCOUNT_ID AWS_REGION CLUSTER_NAME AVAILABILITY_ZONES SYSTEM_INSTANCE_TYPE \
   SANDBOX_INSTANCE_TYPE BUILD_INSTANCE_TYPE BUILD_WORK_VOLUME_GIB AMI_WAIT_SECONDS SANDBOX_SLOTS \

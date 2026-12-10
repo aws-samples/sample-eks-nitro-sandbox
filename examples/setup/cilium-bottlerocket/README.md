@@ -1678,9 +1678,9 @@ other value stops every script with `E_NODE_ARCH` before anything is created.
 
 The builder has the architecture of the AMI, because Bottlerocket is built natively on it. The
 builder stages read the builder's own architecture and stop when it is not `NODE_ARCH`.
-An instance type of the other architecture stops the scripts with `E_ARCH_TYPE`. The check
-reads the type's name first, and `setup.sh` then asks EC2 for its real architecture, before it
-creates anything. Every block of `packages/sources.lock` names `arch=` (`amd64`, `arm64` or
+An instance type of the other architecture stops `setup.sh` with `E_ARCH_TYPE`: it asks EC2 for
+the real architecture of the three types, before it creates anything, and stops when it cannot
+read it. Every block of `packages/sources.lock` names `arch=` (`amd64`, `arm64` or
 `all`), and the lock reader refuses a block with no `arch=`, an unknown value, a repeated key
 or a repeated id for the architecture of the run. The output blocks on the rest of this page
 come from x86_64 runs, except where a block says it is from the arm64 run.

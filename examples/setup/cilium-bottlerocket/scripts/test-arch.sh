@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-arch.sh: proves the NODE_ARCH guards (#310) both ways, in the REAL files:
-#   scripts/common.sh        NODE_ARCH is validated once; the instance type defaults follow it; a
-#                            type of the other architecture is refused (E_NODE_ARCH, E_ARCH_TYPE)
+#   scripts/common.sh        NODE_ARCH is validated once (E_NODE_ARCH); the instance type defaults follow it
+#                            (the type check against EC2 is in test-setup-flow.sh, E_ARCH_TYPE)
 #   packages/lib/runtime_verify.py   the lock's arch= blocks (E_LOCK_FORMAT, E_LOCK_ARCH,
 #                            E_LOCK_DUPLICATE_ID, E_NODE_ARCH), on the real packages/sources.lock
 #   scripts/lib/cb_checks.py the node and the guest report the architecture of the run
@@ -38,12 +38,8 @@ t2 "$WORK/badarch.log" 'echo unreachable' NODE_ARCH=x86_64
 check "REJECT NODE_ARCH=x86_64 (the values are amd64 and arm64), before anything is created" 1 "$RC" "$WORK/badarch.log" "^ERROR: E_NODE_ARCH: NODE_ARCH must be amd64 or arm64, got 'x86_64'"
 t2 "$WORK/emptyarch.log" 'echo "arch=$NODE_ARCH"' NODE_ARCH=
 check "REJECT an empty NODE_ARCH (only an unset one is the default amd64)" 1 "$RC" "$WORK/emptyarch.log" "^ERROR: E_NODE_ARCH: NODE_ARCH must be amd64 or arm64, got ''"
-t2 "$WORK/arm-on-x86.log" 'echo unreachable' NODE_ARCH=arm64 SANDBOX_INSTANCE_TYPE=m8i.xlarge
-check "REJECT a x86_64 sandbox type with NODE_ARCH=arm64" 1 "$RC" "$WORK/arm-on-x86.log" '^ERROR: E_ARCH_TYPE: SANDBOX_INSTANCE_TYPE=m8i.xlarge is a amd64 instance type, but NODE_ARCH=arm64'
-t2 "$WORK/x86-on-arm.log" 'echo unreachable' SYSTEM_INSTANCE_TYPE=m8g.xlarge
-check "REJECT a Graviton system type with the default NODE_ARCH=amd64" 1 "$RC" "$WORK/x86-on-arm.log" '^ERROR: E_ARCH_TYPE: SYSTEM_INSTANCE_TYPE=m8g.xlarge is a arm64 instance type, but NODE_ARCH=amd64'
-t2 "$WORK/build-on-x86.log" 'echo unreachable' NODE_ARCH=arm64 BUILD_INSTANCE_TYPE=m8i.4xlarge
-check "REJECT a x86_64 builder type with NODE_ARCH=arm64" 1 "$RC" "$WORK/build-on-x86.log" '^ERROR: E_ARCH_TYPE: BUILD_INSTANCE_TYPE=m8i.4xlarge '
+t2 "$WORK/i8ge.log" 'echo "type=$SYSTEM_INSTANCE_TYPE"' NODE_ARCH=arm64 SYSTEM_INSTANCE_TYPE=i8ge.24xlarge
+check "ACCEPT a real Graviton family that a name rule once rejected (i8ge.24xlarge); the architecture of a type is read from EC2 by setup.sh (test-setup-flow.sh)" 0 "$RC" "$WORK/i8ge.log" '^type=i8ge.24xlarge$'
 : > "$WORK/empty.config.env"
 run_real "$WORK/env-arm.log" env NODE_ARCH=arm64 "CB_LOCAL_CONFIG=$WORK/empty.config.env" bash -c 'SAMPLE_DIR="$1"; source "$SAMPLE_DIR/scripts/common.sh" || exit 1; echo "arch=$NODE_ARCH sandbox=$SANDBOX_INSTANCE_TYPE"' t2 "$SAMPLE_DIR_REAL"
 check "ACCEPT NODE_ARCH=arm64 set in the environment (the example config keeps an exported value)" 0 "$RC" "$WORK/env-arm.log" '^arch=arm64 sandbox=m8g.xlarge$'
