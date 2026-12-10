@@ -140,7 +140,7 @@ sed -i '/^id=firecracker-release$/,/^$/{/^sha256=/d}' "$WORK/lock/nosha.lock"
 run_real "$WORK/nosha.log" python3 "$RV" check "$WORK/lock/nosha.lock" "$WORK/good/dl"
 check "REJECT a file block with no sha256= (a pin cannot be left out)" 1 "$RC" "$WORK/nosha.log" '^ERROR: E_LOCK_FORMAT: firecracker-release: sha256 is missing'
 cp "$WORK/good/sources.lock" "$WORK/lock/dup-id.lock"
-printf '\nid=jailer\nkind=archive-member\narchive=firecracker-release\nref=again\nmember=release-vfx-x86_64/jailer-vfx-x86_64\nsource=member of firecracker-release\nsha256=%064d\nstatus=available\n' 0 >> "$WORK/lock/dup-id.lock"
+printf '\nid=jailer\nkind=archive-member\narchive=firecracker-release\nref=again\narch=amd64\nmember=release-vfx-x86_64/jailer-vfx-x86_64\nsource=member of firecracker-release\nsha256=%064d\nstatus=available\n' 0 >> "$WORK/lock/dup-id.lock"
 run_real "$WORK/dup-id.log" python3 "$RV" check "$WORK/lock/dup-id.lock" "$WORK/good/dl"
 check "REJECT a lock with two blocks of the same id" 1 "$RC" "$WORK/dup-id.log" '^ERROR: E_LOCK_DUPLICATE_ID: jailer'
 run_real "$WORK/args.log" python3 "$RV" check "$WORK/good/sources.lock" "$WORK/good/dl" extra-argument

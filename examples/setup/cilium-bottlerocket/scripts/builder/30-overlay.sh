@@ -14,7 +14,7 @@ python3 -I "$OVERLAY/packages/lib/runtime_verify.py" check "$LOCK" "$INPUTS" >/d
 
 cp "$CLONE/Cargo.lock" "$WORK/Cargo.lock.before" || die "E_CARGO_LOCK: could not copy $CLONE/Cargo.lock"
 python3 -I "$OVERLAY/variant/register-variant.py" apply --clone "$CLONE" --overlay "$OVERLAY/variant" \
-  --lock "$LOCK" --slots "$CB_SANDBOX_SLOTS" || die "E_OVERLAY: register-variant.py refused (see the line above)"
+  --lock "$LOCK" --slots "$CB_SANDBOX_SLOTS" --arch "$NODE_ARCH" || die "E_OVERLAY: register-variant.py refused (see the line above)"
 
 # The four external files, as hard links of the verified files (buildsys checks each SHA-512).
 pkg="$CLONE/packages/nitro-sandbox"

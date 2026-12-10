@@ -277,9 +277,15 @@ rd() { # rd <name> <aws args...>: one read into private/<name>.json; exit 2 when
   aws "$@" --region "$AWS_REGION" --output json >"$PRIV/$n.json" 2>"$PRIV/$n.err" \
     || could_not E_READ "aws $1 $2 failed: $(tail -n 1 "$PRIV/$n.err")"
 }
-BUILDER_AMI_ID=$(aws ssm get-parameter --region "$AWS_REGION" --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
+BUILDER_AMI_ID=$(aws ssm get-parameter --region "$AWS_REGION" --name "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-$AL2023_SSM_ARCH" \
                  --query Parameter.Value --output text 2>"$PRIV/ssm-parameter.err") || could_not E_READ "could not read the AL2023 AMI parameter"
 [[ "$BUILDER_AMI_ID" =~ ^ami-[0-9a-f]{8,17}$ ]] || die E_INPUT "the AL2023 AMI parameter is not an AMI ID"
+rd builder-ami ec2 describe-images --image-ids "$BUILDER_AMI_ID"
+python3 -I -c 'import json, sys
+im = json.load(open(sys.argv[1])).get("Images", [])
+sys.exit(0 if len(im) == 1 and im[0].get("ImageId") == sys.argv[2] and im[0].get("State") == "available"
+         and im[0].get("Architecture") == sys.argv[3] else 1)' "$PRIV/builder-ami.json" "$BUILDER_AMI_ID" "$EC2_ARCH" \
+  || die E_BUILDER_AMI "$BUILDER_AMI_ID is not one available $EC2_ARCH image (NODE_ARCH=$NODE_ARCH)"
 state_set BUILDER_AMI_ID "$BUILDER_AMI_ID"
 rd subnet ec2 describe-subnets --subnet-ids "$BUILD_SUBNET_ID"
 python3 -I -c 'import json, sys
@@ -434,10 +440,10 @@ python3 -I - "$PK/vars.pkrvars.json" "$AWS_REGION" "$BUILDER_AMI_ID" "$BUILD_INS
   "$BUILDER_PROFILE_NAME" "$BUILD_WORK_VOLUME_GIB" "$OS_GIB" "$DATA_GIB" "$AMI_NAME" "$BUILDER_NAME" "$RUN_ID" \
   "$OWNER_TAG_VALUE" "$SANDBOX_SLOTS" "$AMI_WAIT_SECONDS" "$BOTTLEROCKET_RELEASE" "$SANDBOX_VARIANT" \
   "$PIN_RUNTIME" "$PIN_GUEST" "$PIN_FC" \
-  "$SAMPLE_DIR/scripts/packer-stage.sh" "$RUN_STATE_DIR" "$PK/manifest.json" <<'PY' || die E_INPUT "could not write the Packer variables"
+  "$SAMPLE_DIR/scripts/packer-stage.sh" "$RUN_STATE_DIR" "$PK/manifest.json" "$EC2_ARCH" <<'PY' || die E_INPUT "could not write the Packer variables"
 import json, os, sys
 a = sys.argv[2:]
-assert len(a) == 23
+assert len(a) == 24
 v = {
     "region": a[0], "builder_ami_id": a[1], "instance_type": a[2], "subnet_id": a[3], "security_group_id": a[4],
     "instance_profile": a[5], "builder_root_gib": 30, "work_gib": int(a[6]), "os_image_gib": int(a[7]),
@@ -445,7 +451,7 @@ v = {
     "sandbox_slots": int(a[13]), "ami_wait_attempts": (int(a[14]) + 14) // 15,
     "pin_tags": {"BottlerocketRelease": a[15], "Variant": a[16], "NitroRuntime": a[17], "GuestImage": a[18],
                  "Firecracker": a[19]},
-    "stage_driver": a[20], "run_state_dir": a[21], "manifest_path": a[22],
+    "stage_driver": a[20], "run_state_dir": a[21], "manifest_path": a[22], "ami_architecture": a[23],
 }
 fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
 with os.fdopen(fd, "w") as f:
@@ -522,6 +528,6 @@ out=$("${PM[@]}" snapshots "$PRIV/images.json" "$PRIV/snapshots.json" --ami "$AM
       --managed-by "$OWNER_TAG_VALUE" --os-volume "$(state_need OS_VOLUME_ID)" --data-volume "$(state_need DATA_VOLUME_ID)" \
       --slots "$SANDBOX_SLOTS") || exit $?
 state_set SANDBOX_AMI_SNAPSHOT_IDS "$(printf '%s\n' "$out" | sed -n 's/^SANDBOX_AMI_SNAPSHOT_IDS=//p')"
-record "image x86_64 hvm ena=true sriov=simple imds=v2.0 root=/dev/xvda data=/dev/xvdb gp3 boot_mode=uefi-preferred uefi_data=none snapshots=2 SandboxSlots=$SANDBOX_SLOTS"
+record "image $EC2_ARCH hvm ena=true sriov=simple imds=v2.0 root=/dev/xvda data=/dev/xvdb gp3 boot_mode=uefi-preferred uefi_data=none snapshots=2 SandboxSlots=$SANDBOX_SLOTS"
 state_set AMI_BUILD_RESULT ok
 log "sandbox AMI built and checked; see $EV"
