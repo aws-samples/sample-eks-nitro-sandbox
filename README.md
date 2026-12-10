@@ -36,6 +36,7 @@ Node and cluster preparation the other blueprints treat as a prerequisite.
 
 - [Claude Managed Agents](examples/managed-agents/claude-managed-agents/README.md): a Claude Managed Agents self-hosted sandbox where each session's tool calls run in a sandbox of their own and the organization API key stays off the cluster.
 - [OpenAI Managed Agents](examples/managed-agents/openai-managed-agents/README.md): an OpenAI Agents API self-hosted sandbox where `codex exec-server` runs each session's tool calls in a Nitro sandbox and the application key stays off the cluster.
+- [Strands Factory on EKS](examples/managed-agents/strands-factory-eks/README.md): the Strands Factory's shell and file tools running in a Nitro sandbox pod per session, with a volume that outlives the pod and a controller that stops idle pods and deletes old ones.
 
 ## Subagent security
 

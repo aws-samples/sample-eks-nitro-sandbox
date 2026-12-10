@@ -31,6 +31,7 @@ examples/
 ├── managed-agents/
 │   ├── claude-managed-agents/
 │   ├── openai-managed-agents/
+│   ├── strands-factory-eks/
 │   ├── bedrock-managed-agents/
 │   ├── cursor-cloud-agents/
 │   └── agentcore-mcp/
@@ -142,6 +143,7 @@ Agent services that run the agent loop for you and send its tool calls to comput
 
 - [claude-managed-agents](../examples/managed-agents/claude-managed-agents/README.md) (available now): a Claude Managed Agents self-hosted sandbox where every tool call runs in the guest and the organization API key never enters it.
 - [openai-managed-agents](../examples/managed-agents/openai-managed-agents/README.md) (available now): an OpenAI Agents API self-hosted sandbox where `codex exec-server` runs the tool calls in the guest, the application key never enters the cluster, and the sandbox holds only the environment key. Spec: [#9](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/9).
+- [strands-factory-eks](../examples/managed-agents/strands-factory-eks/README.md) (available now): the Strands Factory with each session's shell and file tools running in its own Nitro sandbox pod on EKS, with a volume that outlives the pod and a controller that stops idle pods and deletes old ones.
 - bedrock-managed-agents: Bedrock Managed Agents, powered by OpenAI, with the agent's tool calls running in a Nitro sandbox on EKS. Spec: [#40](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/40).
 - cursor-cloud-agents: Cursor Cloud Agents on self-hosted machines, with each agent's tool execution in a Nitro sandbox on EKS. Spec: [#39](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/39).
 - agentcore-mcp: an Amazon Bedrock AgentCore agent that uses EKS as its sandbox through MCP. An MCP server runs each code-execution tool call in a Nitro sandbox. Spec: [#41](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/41).

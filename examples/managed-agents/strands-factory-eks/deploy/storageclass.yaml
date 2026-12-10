@@ -1,0 +1,15 @@
+# gp3 volumes, encrypted, tagged at creation. Created only when no class of this name exists.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: <STORAGE_CLASS>
+  labels:
+    app.kubernetes.io/managed-by: strands-factory-eks
+provisioner: ebs.csi.eks.amazonaws.com
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+parameters:
+  type: gp3
+  encrypted: "true"
+  tagSpecification_1: "ManagedBy=strands-factory-eks"
+  tagSpecification_2: "project=strands-factory-demo"
