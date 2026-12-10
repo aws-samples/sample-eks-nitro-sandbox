@@ -27,6 +27,8 @@ state, so a suite goes red rather than passing on calls the fake could not answe
 Any call this fake does not implement exits 97, so an untested call cannot pass silently.
 Never put this on the PATH of a real shell: it does nothing against AWS.
 """
+import base64
+import hashlib
 import json
 import os
 import re
@@ -654,6 +656,14 @@ def handle(state, service, op, sub, opts):
             return None
         if op == "put-object":
             k_ = one(opts, "key")
+            # S3 checks the upload against the digest the caller names: both options are required, and the
+            # digest must be the base64 SHA-256 of the --body file, or the call fails as S3 would.
+            if one(opts, "checksum-algorithm", "") != "SHA256":
+                raise ApiError("InvalidRequest", op, "--checksum-algorithm SHA256 is required")
+            with open(one(opts, "body"), "rb") as bf:
+                want = base64.b64encode(hashlib.sha256(bf.read()).digest()).decode()
+            if one(opts, "checksum-sha256", "") != want:
+                raise ApiError("BadDigest", op, "The SHA256 you specified did not match the calculated checksum")
             if k_ not in bk.setdefault("objects", []):
                 bk["objects"].append(k_)
             bk.setdefault("object_tagging", {})[k_] = one(opts, "tagging", "")

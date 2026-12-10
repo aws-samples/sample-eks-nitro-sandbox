@@ -99,28 +99,35 @@ def lock_blocks(path):
     if arch not in ("amd64", "arm64"):
         raise Refused(f"NODE_ARCH must be amd64 or arm64, got {arch!r}")
     raw, cur = [], None
-    # newline="" keeps a bare CR inside its line, and surrogateescape reads an invalid UTF-8 byte as the shell
-    # readers (raw bytes) do: one record grammar in all four readers.
-    with open(path, newline="", errors="surrogateescape") as f:
-        for line in f.read().split("\n"):
-            line = line[:-1] if line.endswith("\r") else line  # one trailing CR, as the shell parsers strip
-            if not line:  # only an exactly empty line ends a block, as in the shell parsers
-                cur = None
-                continue
-            if not KEY_LINE.match(line):  # one grammar, [A-Za-z_][A-Za-z0-9_]*=; any other line is ignored
-                continue
-            key, val = line.split("=", 1)
-            if val == "":
-                raise Refused(f"sources.lock has an empty value: {key}=")
-            if key == "id":
-                if cur is not None:
-                    raise Refused(f"sources.lock block id={cur['id']} repeats id= (no empty line before the next block)")
-                cur = {"id": val}
-                raw.append(cur)
-            elif cur is not None:
-                if key in cur:
-                    raise Refused(f"sources.lock block id={cur['id']} repeats {key}=")
-                cur[key] = val
+    # Raw bytes first, as in the shell readers: a NUL or text that is not valid UTF-8 is refused;
+    # reading bytes keeps a bare CR inside its line: one record grammar in all four readers.
+    with open(path, "rb") as f:
+        data = f.read()
+    if b"\0" in data:
+        raise Refused("sources.lock holds a NUL byte")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused("sources.lock is not valid UTF-8")
+    for line in text.split("\n"):
+        line = line[:-1] if line.endswith("\r") else line  # one trailing CR, as the shell parsers strip
+        if not line:  # only an exactly empty line ends a block, as in the shell parsers
+            cur = None
+            continue
+        if not KEY_LINE.match(line):  # one grammar, [A-Za-z_][A-Za-z0-9_]*=; any other line is ignored
+            continue
+        key, val = line.split("=", 1)
+        if val == "":
+            raise Refused(f"sources.lock has an empty value: {key}=")
+        if key == "id":
+            if cur is not None:
+                raise Refused(f"sources.lock block id={cur['id']} repeats id= (no empty line before the next block)")
+            cur = {"id": val}
+            raw.append(cur)
+        elif cur is not None:
+            if key in cur:
+                raise Refused(f"sources.lock block id={cur['id']} repeats {key}=")
+            cur[key] = val
     blocks = {}
     for b in raw:
         barch = b.get("arch")

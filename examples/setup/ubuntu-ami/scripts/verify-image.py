@@ -68,10 +68,15 @@ def lock_blocks(path):
     if arch not in ("amd64", "arm64"):
         sys.exit(f"NODE_ARCH must be amd64 or arm64, got {arch!r}")
     raw, cur = [], None
-    # newline="" keeps a bare CR inside its line, and surrogateescape reads an invalid UTF-8 byte as the shell
-    # readers (raw bytes) do: one record grammar in all four readers.
-    with open(path, newline="", errors="surrogateescape") as lockf:
-        lock_text = lockf.read()
+    # Raw bytes first, as in the shell readers: a NUL or text that is not valid UTF-8 is refused, and reading
+    # bytes keeps a bare CR inside its line: one record grammar in all four readers.
+    data = Path(path).read_bytes()
+    if b"\0" in data:
+        sys.exit("sources.lock holds a NUL byte")
+    try:
+        lock_text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        sys.exit("sources.lock is not valid UTF-8")
     for line in lock_text.split("\n"):
         line = line[:-1] if line.endswith("\r") else line  # one trailing CR, as the shell parsers strip
         if not line:  # only an exactly empty line ends a block, as in the shell parsers

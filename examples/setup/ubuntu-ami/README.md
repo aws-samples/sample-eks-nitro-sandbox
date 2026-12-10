@@ -434,7 +434,7 @@ $ bash scripts/test-arch.sh
   PASS  REJECT NODE_ARCH=amd64 with a Graviton verification type
   PASS  ACCEPT a1, a Graviton family without a g, under arm64
 ...
-passed 162, failed 0
+passed 179, failed 0
 ```
 
 ## Build

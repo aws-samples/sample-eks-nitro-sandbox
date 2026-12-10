@@ -974,6 +974,20 @@ rc=0; EXTRA_TAG_KEY=auto-delete EXTRA_TAG_VALUE=a/b:c@d+e cr cr-extra || rc=$?
 check "ACCEPT a create with an extra tag" 0 "$rc" "$WORK/cr-extra.log" '^STAGE_BUCKET='
 python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); (b,)=s["s3"]["buckets"].values(); sys.exit(0 if set(b["object_tagging"].values()) == {"ManagedBy=ubuntu-ami-sample&RunId=testrun1&auto-delete=a%2Fb%3Ac%40d%2Be"} and len(b["object_tagging"]) == 2 else 1)' "$FAKE_AWS_STATE"
 ok "  ... both staged objects carry ManagedBy, RunId and the extra tag, URL-encoded" $?
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); (b,)=s["s3"]["buckets"].values(); t={x["Key"]: x["Value"] for x in b["Tags"]}; sys.exit(0 if t.get("auto-delete") == "a/b:c@d+e" and t["ManagedBy"] == "ubuntu-ami-sample" and t["RunId"] == "testrun1" else 1)' "$FAKE_AWS_STATE"
+ok "  ... and the bucket's own TagSet carries the extra tag" $?
+rm -f "$SENV"
+# The upload's checksum is checked by the fake as S3 does (both options, digest of the --body file). Two mutants of
+# the real script, each run from a copy of the sample, must be refused: no --checksum-algorithm, and a wrong digest.
+cp -r "$SAMPLE" "$WORK/mutstage" && sed -i 's/--checksum-algorithm SHA256 //' "$WORK/mutstage/scripts/00b-stage-bucket.sh"
+cp -r "$SAMPLE" "$WORK/mutdigest" && sed -i 's/--checksum-sha256 "$(b64_sha256 "$f")"/--checksum-sha256 "$(b64_sha256 "$f")x"/' "$WORK/mutdigest/scripts/00b-stage-bucket.sh"
+! cmp -s "$HERE/00b-stage-bucket.sh" "$WORK/mutstage/scripts/00b-stage-bucket.sh" && ! cmp -s "$HERE/00b-stage-bucket.sh" "$WORK/mutdigest/scripts/00b-stage-bucket.sh"
+ok "  ... the two upload mutants differ from the real script" $?
+for m in mutstage:'--checksum-algorithm SHA256 is required' mutdigest:'did not match the calculated checksum'; do
+  st "cr-${m%%:*}"; cp "$WORK/cr-base.json" "$FAKE_AWS_STATE"; rm -f "$SENV"
+  rc=0; RUN_ID=testrun1 bash "$WORK/${m%%:*}/scripts/00b-stage-bucket.sh" create "$WORK/stage-a.tgz" "$WORK/stage-b.zip" > "$WORK/cr-${m%%:*}.log" 2>&1 || rc=$?
+  check "REJECT the upload mutant ${m%%:*}" 254 "$rc" "$WORK/cr-${m%%:*}.log" "${m#*:}"
+done
 rm -f "$SENV"
 while IFS='@' read -r name rule why; do
   [ -n "$name" ] || continue

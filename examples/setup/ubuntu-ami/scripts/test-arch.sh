@@ -287,7 +287,24 @@ awk -v RS= -v ORS= '{ printf "%s%s", (NR > 1 ? "\r" : ""), $0 } END { printf "\n
 for p in sh_src bn_src rv_src vi_src; do
   t "ACCEPT $p: source=a<CR>b keeps its CR" 0 '^a.b$' "$p" "$WORK/cr-in-value.lock"
   t "REJECT $p: blocks joined by a bare CR are one block with repeated keys" 1 'repeats [a-z_]+=' "$p" "$WORK/bare-cr-sep.lock"
-  t "ACCEPT $p: an invalid UTF-8 byte in an ignored comment" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' "$p" "$WORK/bad-utf8.lock"
+  t "REJECT $p: an invalid UTF-8 byte anywhere, even in a comment" 1 'not valid UTF-8' "$p" "$WORK/bad-utf8.lock"
+done
+# Bytes that are not text: a NUL (bash drops it from a value, so 32 a + NUL + 32 b would read as a valid
+# 64-hex checksum), invalid UTF-8 in a value, and the surrogate-looking sequence ed a0 80. Every reader refuses them.
+a32="$(printf 'a%.0s' $(seq 32))"; b32="$(printf 'b%.0s' $(seq 32))"
+{ sed '/^id=runtime-release$/,/^$/s/^sha256=.*/sha256=@@NUL@@/' "$LOCK" | awk -v a="$a32" -v b="$b32" '{ i = index($0, "@@NUL@@"); if (i) { printf "%s", substr($0, 1, i - 1) a; printf "\0"; printf "%s\n", b } else print }'; } > "$WORK/nul.lock"
+sed '/^id=runtime-release$/,/^$/s/^sha256=.*/sha256=ab\xffcd/' "$LOCK" > "$WORK/bad-utf8-value.lock"
+sed '/^id=runtime-release$/,/^$/s/^sha256=.*/sha256=ab\xed\xa0\x80cd/' "$LOCK" > "$WORK/surrogate.lock"
+t "the NUL fixture really holds a NUL byte" 0 '^1$' \
+  bash -c '[ "$(tr -d "\0" < "$1" | wc -c)" != "$(wc -c < "$1")" ] && echo 1' _ "$WORK/nul.lock"
+# The other byte-level cases agree in all four readers: a one-megabyte comment line, a tab-indented line, a
+# comment with trailing spaces, and a BOM-free file with no final newline all leave the real lock's pins as they are.
+{ printf '# %s\n' "$(head -c 1000000 /dev/zero | tr '\0' x)"; printf '\ttabbed=1\n# trailing space   \n'; cat "$LOCK"; printf '\nid=tail-block\narch=all\nref=1'; } > "$WORK/odd-bytes.lock"
+for p in sh_src bn_src rv_src vi_src; do
+  t "ACCEPT $p: a one-megabyte comment, a tab line, trailing spaces and no final newline" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' "$p" "$WORK/odd-bytes.lock"
+  t "REJECT $p: a NUL inside a sha256 value" 1 'NUL byte' "$p" "$WORK/nul.lock"
+  t "REJECT $p: invalid UTF-8 in a value" 1 'not valid UTF-8' "$p" "$WORK/bad-utf8-value.lock"
+  t "REJECT $p: the surrogate-looking sequence ed a0 80" 1 'not valid UTF-8' "$p" "$WORK/surrogate.lock"
 done
 t "REJECT verify-image.py: NODE_ARCH=aarch64" 1 'NODE_ARCH must be amd64 or arm64' vi aarch64 "$LOCK"
 t "ACCEPT verify-image.py reads the real lock (amd64)" 0 '^[0-9]+$' vi amd64 "$LOCK"

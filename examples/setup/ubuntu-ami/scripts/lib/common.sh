@@ -496,6 +496,11 @@ lock_ids_where() { # lock_ids_where <field> <value>
 # read for both architectures, so a malformed lock could hand arm64 the x86_64 runtime.
 lock_check() {
   [ -f "$LOCK_FILE" ] || return 0
+  # Bytes first, as in the other three readers: a NUL (bash would drop it from a value) or text that is
+  # not valid UTF-8 is refused before any line is read.
+  [ "$(LC_ALL=C tr -d '\0' < "$LOCK_FILE" | wc -c)" = "$(wc -c < "$LOCK_FILE")" ] \
+    || { echo "sources.lock holds a NUL byte" >&2; return 1; }
+  iconv -f UTF-8 -t UTF-8 "$LOCK_FILE" > /dev/null 2>&1 || { echo "sources.lock is not valid UTF-8" >&2; return 1; }
   awk -F= -v arch="$NODE_ARCH" '
     function flush() {
       if (bid == "") { delete keys; return }

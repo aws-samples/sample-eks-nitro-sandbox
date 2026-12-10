@@ -30,6 +30,11 @@ _bundle_lock_read() {
     amd64|arm64) ;;
     *) printf "FATAL: NODE_ARCH must be amd64 or arm64, got '%s'\n" "$arch" >&2; return 2 ;;
   esac
+  # Bytes first, as in the other readers: a NUL or text that is not valid UTF-8 is refused before any line is read.
+  if [ "$(LC_ALL=C tr -d '\0' < "$lock_file" | wc -c)" != "$(wc -c < "$lock_file")" ]; then
+    echo "FATAL: sources.lock holds a NUL byte" >&2; return 2
+  fi
+  iconv -f UTF-8 -t UTF-8 "$lock_file" > /dev/null 2>&1 || { echo "FATAL: sources.lock is not valid UTF-8" >&2; return 2; }
   awk -v mode="$mode" -v want="$id" -v field="$field" -v arch="$arch" '
     function bad(m) { print "FATAL: sources.lock " m > "/dev/stderr"; failed = 1; exit 2 }
     function flush() {
