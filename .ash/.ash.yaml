@@ -180,42 +180,6 @@ global_settings:
       reason: 'Network-isolated: no network to restrict (AGENTS.md, Security rules)'
       expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
-      path: 'examples/policy/pcr17-from-annotation/deploy/pod.yaml'
-      reason: 'Network-isolated: no network to restrict (AGENTS.md, Security rules)'
-      expiration: '2027-12-31'
-    - rule_id: CKV_K8S_21
-      path: 'examples/policy/pcr17-from-annotation/deploy/pod.yaml'
-      reason: 'setup.sh renders .metadata.namespace from $NAMESPACE before apply'
-      expiration: '2027-12-31'
-    - rule_id: CKV_K8S_8
-      path: 'examples/policy/pcr17-from-annotation/deploy/pod.yaml'
-      reason: 'Prints one reading and idles for verify.sh to read its logs; a probe gates nothing'
-      expiration: '2027-12-31'
-    - rule_id: CKV_K8S_9
-      path: 'examples/policy/pcr17-from-annotation/deploy/pod.yaml'
-      reason: 'Prints one reading and idles for verify.sh to read its logs; a probe gates nothing'
-      expiration: '2027-12-31'
-    - rule_id: B104
-      path: 'examples/policy/pcr17-from-annotation/src/read_pcr17.py'
-      reason: 'The text 0.0.0.0 is an address the reader leaves out of a printed list read from /proc/net/fib_trie; nothing binds or listens'
-      expiration: '2027-12-31'
-    - rule_id: B105
-      path: 'examples/policy/pcr17-from-annotation/scripts/pcr17.py'
-      reason: 'The string is the JSON token -0, not a password'
-      expiration: '2027-12-31'
-    - rule_id: B404
-      path: 'examples/policy/pcr17-from-annotation/scripts/test_pcr17.py'
-      reason: 'The offline check runs openssl as the independent reference'
-      expiration: '2027-12-31'
-    - rule_id: B603
-      path: 'examples/policy/pcr17-from-annotation/scripts/test_pcr17.py'
-      reason: 'Fixed openssl arguments; the only input is the envelope bytes on stdin'
-      expiration: '2027-12-31'
-    - rule_id: B607
-      path: 'examples/policy/pcr17-from-annotation/scripts/test_pcr17.py'
-      reason: 'openssl is looked up on PATH on purpose: it is the reference implementation, and the check skips when it is absent'
-      expiration: '2027-12-31'
-    - rule_id: CKV2_K8S_6
       path: 'examples/storage/ebs/deploy/statefulset-ebs.yaml'
       reason: 'Replicas are network-isolated: no network to restrict (AGENTS.md, Security rules)'
       expiration: '2027-12-31'

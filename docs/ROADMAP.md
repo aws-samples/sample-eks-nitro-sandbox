@@ -22,8 +22,7 @@ examples/
 │   ├── network-policy/
 │   └── sandbox-limits/
 ├── policy/
-│   ├── cedar-policy/
-│   └── pcr17-from-annotation/
+│   └── cedar-policy/
 ├── ai-agents/
 │   ├── coding-agents-for-developers/
 │   ├── agent-frameworks/
@@ -121,7 +120,6 @@ for an existing cluster, not creating or managing the cluster itself.
 Checks that run inside the guest and decide what the pod may run.
 
 - [cedar-policy](../examples/policy/cedar-policy/README.md) (available now): a Cedar policy generated for a workload and enforced inside the guest, which refuses an operator's exec. Uses `confidential-sandbox`. Spec: [#18](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/18).
-- [pcr17-from-annotation](../examples/policy/pcr17-from-annotation/README.md) (available now): the `PCR17` a sandbox attests, computed from the policy annotation alone with an offline script, and checked against the attestation document of isolated and confidential pods and the generator's prediction. Spec: [#309](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/309).
 
 ### AI agents (`ai-agents`)
 

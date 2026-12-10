@@ -91,7 +91,6 @@ nav:
       - Warm pool: getting-started/warm-pool/README.md
   - Policy:
       - Cedar policy: policy/cedar-policy/README.md
-      - PCR17 from the annotation: policy/pcr17-from-annotation/README.md
   - Agent sandbox:
       - Pause and resume: agent-sandbox/pause-resume/README.md
       - Warm pool with KEDA: agent-sandbox/warm-pool-autoscaling-keda/README.md
