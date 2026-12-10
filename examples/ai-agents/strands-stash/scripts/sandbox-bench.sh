@@ -32,7 +32,8 @@ for n in $(seq 1 "${1:-5}"); do
   kc -n "$NAMESPACE" delete pod strands-stash-session-b --wait=true >/dev/null
   SESSION=sbx-a
   # A volume released by the last Sandbox still names that claim's uid; clear it so the next claim binds.
-  [[ "$(kc get pv "strands-stash-$NAMESPACE-sbx-a" -o jsonpath='{.status.phase}')" != Released ]] ||
+  phase="$(kc get pv "strands-stash-$NAMESPACE-sbx-a" -o jsonpath='{.status.phase}')" || die "could not read the volume of sbx-a"
+  [[ "$phase" != Released ]] ||
     kc patch pv "strands-stash-$NAMESPACE-sbx-a" --type=json -p '[{"op":"remove","path":"/spec/claimRef/uid"}]' >/dev/null
   t=$(now)
   render "$SAMPLE_DIR/deploy/session-sandbox.yaml" | sed "s|<EXPIRES>|$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)|" | kc create -f - >/dev/null

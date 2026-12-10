@@ -26,7 +26,8 @@ if [[ "$action" == down ]]; then
   kc -n "$NAMESPACE" delete sandbox "$name" --ignore-not-found --wait=true --timeout=300s
   kc -n "$NAMESPACE" wait "pod/$name" --for=delete --timeout=300s 2>/dev/null || true
   kc_present pod "$name" -n "$NAMESPACE" && die "pod $name is still there"
-  echo "  Sandbox $name is gone; volume $pv is $(kc get pv "$pv" -o jsonpath='{.status.phase}' 2>/dev/null || echo absent)"
+  phase="$(kc get pv "$pv" --ignore-not-found -o jsonpath='{.status.phase}')" || die "could not read the phase of volume $pv"
+  echo "  Sandbox $name is gone; volume $pv is ${phase:-absent}"
   exit 0
 fi
 
@@ -34,11 +35,13 @@ IMAGE="$(state_get IMAGE)"; [[ -n "$IMAGE" ]] || die "no image recorded; run set
 s3f_session "$sid" sandbox-volume.yaml
 # After a Sandbox is deleted its claim goes and the volume is Released, still pointing at the old claim's uid.
 # Clearing that uid (not the name or namespace) lets the next claim of the same name bind.
-if [[ "$(kc get pv "$pv" -o jsonpath='{.status.phase}')" == Released ]]; then
+phase="$(kc get pv "$pv" -o jsonpath='{.status.phase}')" || die "could not read the phase of volume $pv"
+if [[ "$phase" == Released ]]; then
   kc patch pv "$pv" --type=json -p '[{"op":"remove","path":"/spec/claimRef/uid"}]' >/dev/null
   echo "  volume $pv was Released; cleared the uid of its claimRef"
 fi
 EXPIRES="$(date -u -d "+${SANDBOX_TTL:-7200} seconds" +%Y-%m-%dT%H:%M:%SZ)"   # GNU date
+# shortcut: an existing Sandbox is reused as it is, not compared with the image or expiry above; delete it with "down" to change them.
 if kc_present sandbox "$name" -n "$NAMESPACE"; then
   echo "  Sandbox $name exists"
 else
