@@ -50,6 +50,35 @@ if [[ -n "${CB_TESTS_BOTTLEROCKET_CLONE:-}" && -d "$CB_TESTS_BOTTLEROCKET_CLONE/
   check "ACCEPT apply on a copy of the real bottlerocket v1.70.0 clone (CB_TESTS_BOTTLEROCKET_CLONE)" 0 "$RC" "$WORK/upstream.log" ' registrations=5 ok$'
 fi
 
+# The architecture of the run (#310): the same variant for arm64, from the arm64 blocks of the lock
+# and the Cargo.arm64.toml of the package, and a lock the strict parser of runtime_verify.py refuses.
+fresh arm; NODE_ARCH=arm64 apply "$WORK/arm.log" --slots 58
+check "ACCEPT apply for arm64: the arm64 blocks of the lock equal the SHA-512 values of Cargo.arm64.toml, which becomes the package's Cargo.toml" 0 "$RC" \
+  "$WORK/arm.log" '^register-variant variant=aws-k8s-1.36-nitro-sandbox slots=58 os_image_gib=[0-9]+ registrations=5 ok$'
+grep -q 'aarch64/nitro-sandboxes-runtime' "$WORK/arm/clone/packages/nitro-sandbox/Cargo.toml" && [[ ! -e "$WORK/arm/clone/packages/nitro-sandbox/Cargo.arm64.toml" ]]
+check "  ... and the clone's package has the aarch64 URL and no second Cargo file" 0 $? "$WORK/arm.log"
+fresh archbad; apply "$WORK/archbad.log" --slots 58 --arch sparc
+check "REJECT --arch sparc" 1 "$RC" "$WORK/archbad.log" '^ERROR: E_NODE_ARCH: --arch must be amd64 or arm64'
+fresh x86onarm; cp "$O/packages/nitro-sandbox/Cargo.toml" "$O/packages/nitro-sandbox/Cargo.arm64.toml"; NODE_ARCH=arm64 apply "$WORK/x86onarm.log" --slots 58
+check "REJECT arm64 with the x86_64 Cargo file (its SHA-512 values are not the arm64 blocks')" 1 "$RC" "$WORK/x86onarm.log" '^ERROR: E_PACKAGE_FILES: '
+fresh lockdup; python3 - "$L" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+b = [x for x in t.split("\n\n") if x.startswith("id=firecracker\n") and "arch=amd64" in x][0]
+open(sys.argv[1], "w").write(t.rstrip("\n") + "\n\n" + b.rstrip("\n") + "\n")
+PY
+apply "$WORK/lockdup.log" --slots 58
+check "REJECT a lock with a repeated id for the architecture of the run" 1 "$RC" "$WORK/lockdup.log" '^ERROR: E_LOCK_FILE: firecracker twice for amd64'
+fresh locknoarch; python3 - "$L" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+open(sys.argv[1], "w").write(t.rstrip("\n") + "\n\nid=extra\nkind=sidecar-file\nref=x\nsource=https://example.invalid/x\nstatus=available\n")
+PY
+apply "$WORK/locknoarch.log" --slots 58
+check "REJECT a lock block with no arch=" 1 "$RC" "$WORK/locknoarch.log" '^ERROR: E_LOCK_FILE: extra: a block has no arch='
+fresh lockbadarch; sed -i '0,/^arch=amd64$/s//arch=amr64/' "$L"; apply "$WORK/lockbadarch.log" --slots 58
+check "REJECT a lock block with a misspelled arch=" 1 "$RC" "$WORK/lockbadarch.log" '^ERROR: E_LOCK_FILE: .*arch=amr64'
+
 echo "== 2/4 apply: inputs, clone and variant =========================================="
 for s in 0 251 abc 058; do
   fresh "badslots"; apply "$WORK/badslots.log" --slots "$s"

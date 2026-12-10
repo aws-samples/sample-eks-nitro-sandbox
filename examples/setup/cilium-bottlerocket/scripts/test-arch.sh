@@ -40,10 +40,14 @@ t2 "$WORK/emptyarch.log" 'echo "arch=$NODE_ARCH"' NODE_ARCH=
 check "ACCEPT an empty NODE_ARCH as the default amd64" 0 "$RC" "$WORK/emptyarch.log" '^arch=amd64$'
 t2 "$WORK/arm-on-x86.log" 'echo unreachable' NODE_ARCH=arm64 SANDBOX_INSTANCE_TYPE=m8i.xlarge
 check "REJECT a x86_64 sandbox type with NODE_ARCH=arm64" 1 "$RC" "$WORK/arm-on-x86.log" '^ERROR: E_ARCH_TYPE: SANDBOX_INSTANCE_TYPE=m8i.xlarge is a amd64 instance type, but NODE_ARCH=arm64'
-t2 "$WORK/x86-on-arm.log" 'echo unreachable' SYSTEM_INSTANCE_TYPE=m8g.xlarge
-check "REJECT a Graviton system type with the default NODE_ARCH=amd64" 1 "$RC" "$WORK/x86-on-arm.log" '^ERROR: E_ARCH_TYPE: SYSTEM_INSTANCE_TYPE=m8g.xlarge is a arm64 instance type, but NODE_ARCH=amd64'
+t2 "$WORK/x86-on-arm.log" 'echo unreachable' SYSTEM_INSTANCE_TYPE=m8g.xlargecheck "REJECT a Graviton system type with the default NODE_ARCH=amd64" 1 "$RC" "$WORK/x86-on-arm.log" '^ERROR: E_ARCH_TYPE: SYSTEM_INSTANCE_TYPE=m8g.xlarge is a arm64 instance type, but NODE_ARCH=amd64'
 t2 "$WORK/build-on-x86.log" 'echo unreachable' NODE_ARCH=arm64 BUILD_INSTANCE_TYPE=m8i.4xlarge
 check "REJECT a x86_64 builder type with NODE_ARCH=arm64" 1 "$RC" "$WORK/build-on-x86.log" '^ERROR: E_ARCH_TYPE: BUILD_INSTANCE_TYPE=m8i.4xlarge '
+: > "$WORK/empty.config.env"
+run_real "$WORK/env-arm.log" env NODE_ARCH=arm64 "CB_LOCAL_CONFIG=$WORK/empty.config.env" bash -c 'SAMPLE_DIR="$1"; source "$SAMPLE_DIR/scripts/common.sh" || exit 1; echo "arch=$NODE_ARCH sandbox=$SANDBOX_INSTANCE_TYPE"' t2 "$SAMPLE_DIR_REAL"
+check "ACCEPT NODE_ARCH=arm64 set in the environment (the example config keeps an exported value)" 0 "$RC" "$WORK/env-arm.log" '^arch=arm64 sandbox=m8g.xlarge$'
+run_real "$WORK/env-bad.log" env NODE_ARCH=riscv64 "CB_LOCAL_CONFIG=$WORK/empty.config.env" bash -c 'SAMPLE_DIR="$1"; source "$SAMPLE_DIR/scripts/common.sh" || exit 1; echo unreachable' t2 "$SAMPLE_DIR_REAL"
+check "REJECT NODE_ARCH=riscv64 set in the environment, not read as amd64" 1 "$RC" "$WORK/env-bad.log" "^ERROR: E_NODE_ARCH: NODE_ARCH must be amd64 or arm64, got 'riscv64'"
 
 echo "== 2/4 packages/lib/runtime_verify.py: the arch= blocks of the real sources.lock ==========="
 entry packages/lib/runtime_verify.py:field

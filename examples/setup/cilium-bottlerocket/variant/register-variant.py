@@ -149,13 +149,20 @@ def external_files(cargo_text):
 
 
 def lock_sha512(lock_path, arch):
-    """file -> sha512 of the lock blocks whose arch= is the one asked for or all."""
-    out = {}
-    for block in read(lock_path).split("\n\n"):
-        kv = dict(ln.split("=", 1) for ln in block.splitlines() if re.match(r"^[a-z_0-9]+=", ln))
-        if "file" in kv and "sha512" in kv and kv.get("arch") in (arch, "all"):
-            out[kv["file"]] = kv["sha512"]
-    return out
+    """file -> sha512 of the lock blocks for arch (and all), read by the strict parser of
+    packages/lib/runtime_verify.py that the builder uses: a block with no or an unknown arch=, a
+    repeated key or a repeated id is refused here too."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packages", "lib"))
+    try:
+        import runtime_verify
+    except ImportError as e:
+        raise Refused("E_LOCK_FILE", f"cannot read packages/lib/runtime_verify.py beside variant/: {e}", 2)
+    os.environ["NODE_ARCH"] = arch
+    try:
+        blocks = runtime_verify.parse_lock(lock_path)
+    except runtime_verify.Refused as e:
+        raise Refused("E_LOCK_FILE", str(e).split(": ", 2)[-1], e.code)
+    return {b["file"]: b["sha512"] for b in blocks.values() if "file" in b and "sha512" in b}
 
 
 def cmd_apply(a):

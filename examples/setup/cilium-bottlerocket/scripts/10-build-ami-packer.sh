@@ -280,6 +280,12 @@ rd() { # rd <name> <aws args...>: one read into private/<name>.json; exit 2 when
 BUILDER_AMI_ID=$(aws ssm get-parameter --region "$AWS_REGION" --name "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-$AL2023_SSM_ARCH" \
                  --query Parameter.Value --output text 2>"$PRIV/ssm-parameter.err") || could_not E_READ "could not read the AL2023 AMI parameter"
 [[ "$BUILDER_AMI_ID" =~ ^ami-[0-9a-f]{8,17}$ ]] || die E_INPUT "the AL2023 AMI parameter is not an AMI ID"
+rd builder-ami ec2 describe-images --image-ids "$BUILDER_AMI_ID"
+python3 -I -c 'import json, sys
+im = json.load(open(sys.argv[1])).get("Images", [])
+sys.exit(0 if len(im) == 1 and im[0].get("ImageId") == sys.argv[2] and im[0].get("State") == "available"
+         and im[0].get("Architecture") == sys.argv[3] else 1)' "$PRIV/builder-ami.json" "$BUILDER_AMI_ID" "$EC2_ARCH" \
+  || die E_BUILDER_AMI "$BUILDER_AMI_ID is not one available $EC2_ARCH image (NODE_ARCH=$NODE_ARCH)"
 state_set BUILDER_AMI_ID "$BUILDER_AMI_ID"
 rd subnet ec2 describe-subnets --subnet-ids "$BUILD_SUBNET_ID"
 python3 -I -c 'import json, sys
