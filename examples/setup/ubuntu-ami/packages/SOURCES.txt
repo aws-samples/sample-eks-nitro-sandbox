@@ -55,7 +55,8 @@
 #      integrity, not authenticity: this sample pins both SHA-256s itself (each computed from a full
 #      download that matched its sidecar) and the build checks the sidecar and the file against the
 #      pin. The guest kernel inside the EIF is 6.18.56, read offline from the bzImage setup header
-#      in the EIF's kernel section. See id=guest-image-eif and id=guest-image-disk.
+#      in the EIF's kernel section (on arm64, from the "Linux version" banner in the uncompressed Image).
+#      See id=guest-image-eif and id=guest-image-disk.
 #    - Firecracker and jailer v1.18.0 (the User Guide asks for v1.18.0 or later): the GitHub
 #      release firecracker-v1.18.0-x86_64.tgz, checked against the .sha256.txt published beside
 #      it; the two binaries in it are pinned by their own SHA-256 (the values the tarball's

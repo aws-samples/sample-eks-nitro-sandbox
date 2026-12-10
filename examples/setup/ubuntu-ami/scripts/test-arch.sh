@@ -295,6 +295,27 @@ a32="$(printf 'a%.0s' $(seq 32))"; b32="$(printf 'b%.0s' $(seq 32))"
 { sed '/^id=runtime-release$/,/^$/s/^sha256=.*/sha256=@@NUL@@/' "$LOCK" | awk -v a="$a32" -v b="$b32" '{ i = index($0, "@@NUL@@"); if (i) { printf "%s", substr($0, 1, i - 1) a; printf "\0"; printf "%s\n", b } else print }'; } > "$WORK/nul.lock"
 sed '/^id=runtime-release$/,/^$/s/^sha256=.*/sha256=ab\xffcd/' "$LOCK" > "$WORK/bad-utf8-value.lock"
 sed '/^id=runtime-release$/,/^$/s/^sha256=.*/sha256=ab\xed\xa0\x80cd/' "$LOCK" > "$WORK/surrogate.lock"
+# UTF-8 as the strict decoder defines it, not as glibc iconv does: above U+10FFFF and the 5-byte forms are refused
+# by all four readers. Each is placed in an ignored comment, so only the byte check can refuse it.
+n=0
+for seq in '\xf4\x90\x80\x80' '\xf5\x80\x80\x80' '\xf7\xbf\xbf\xbf' '\xf8\x88\x80\x80\x80'; do
+  n=$((n+1)); { printf "# $seq\n"; cat "$LOCK"; } > "$WORK/utf8-ext-$n.lock"
+  for p in sh_src bn_src rv_src vi_src; do
+    t "REJECT $p: the byte sequence $seq" 1 'not valid UTF-8' "$p" "$WORK/utf8-ext-$n.lock"
+  done
+done
+# A key made of non-ASCII letters is no key (only [A-Za-z_][A-Za-z0-9_]* is), whatever the locale awk runs in.
+sed "/^id=runtime-release$/a été=1\nété=2\nａ=1\nａ=2" "$LOCK" > "$WORK/nonascii-key.lock"
+inloc() { local l="$1"; shift; LC_ALL="$l" "$@"; }
+for loc in C C.utf8; do
+  for p in sh_src bn_src rv_src vi_src; do
+    t "ACCEPT $p: repeated non-ASCII keys are ignored (LC_ALL=$loc)" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' inloc "$loc" "$p" "$WORK/nonascii-key.lock"
+  done
+done
+# No python3 on PATH: the shell readers cannot check the bytes, so they refuse (never pass).
+mkdir -p "$WORK/nopy"; for c in awk tr wc cat sed grep; do ln -sf "$(command -v $c)" "$WORK/nopy/$c"; done
+t "REJECT bundle-common.sh with no python3 on PATH" 2 'python3 is required' \
+  env PATH="$WORK/nopy" "$(command -v bash)" -c '. "$1/packages/lib/bundle-common.sh"; bundle_lock_field "$2" runtime-release source' _ "$SAMPLE" "$LOCK"
 t "the NUL fixture really holds a NUL byte" 0 '^1$' \
   bash -c '[ "$(tr -d "\0" < "$1" | wc -c)" != "$(wc -c < "$1")" ] && echo 1' _ "$WORK/nul.lock"
 # The other byte-level cases agree in all four readers: a one-megabyte comment line, a tab-indented line, a

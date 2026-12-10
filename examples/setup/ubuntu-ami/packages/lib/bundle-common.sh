@@ -34,7 +34,11 @@ _bundle_lock_read() {
   if [ "$(LC_ALL=C tr -d '\0' < "$lock_file" | wc -c)" != "$(wc -c < "$lock_file")" ]; then
     echo "FATAL: sources.lock holds a NUL byte" >&2; return 2
   fi
-  iconv -f UTF-8 -t UTF-8 "$lock_file" > /dev/null 2>&1 || { echo "FATAL: sources.lock is not valid UTF-8" >&2; return 2; }
+  # Strict UTF-8 is Python's decoder, the one the Python readers use (iconv accepts code points above U+10FFFF
+  # and 5-byte forms); no python3 is a refusal, not a pass.
+  command -v python3 > /dev/null 2>&1 || { echo "FATAL: python3 is required to check sources.lock as UTF-8" >&2; return 2; }
+  python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$lock_file" > /dev/null 2>&1 \
+    || { echo "FATAL: sources.lock is not valid UTF-8" >&2; return 2; }
   awk -v mode="$mode" -v want="$id" -v field="$field" -v arch="$arch" '
     function bad(m) { print "FATAL: sources.lock " m > "/dev/stderr"; failed = 1; exit 2 }
     function flush() {

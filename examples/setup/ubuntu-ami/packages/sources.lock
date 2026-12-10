@@ -229,8 +229,8 @@ sha256=ce4cf5a276c2378e8d5111f7b7eab29a3e3d129d8e5be720ef34915d375be3fe
 guest_kernel=6.18.56
 install=/var/lib/nitro-sandbox-images/latest.eif 0644
 verify=The Enclave Image File: the guest kernel, its command line and the Nitro Sandbox agent.
-  guest_kernel is the release its bzImage setup header names (read offline from this file on
-  2026-11-13); scripts/verify-image.py reads it again from the staged copy.
+  guest_kernel is the release the "Linux version" banner in the uncompressed arm64 Image names;
+  scripts/verify-image.py reads it from the staged copy.
 status=available
 
 id=guest-image-disk

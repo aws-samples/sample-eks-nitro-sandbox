@@ -500,7 +500,11 @@ lock_check() {
   # not valid UTF-8 is refused before any line is read.
   [ "$(LC_ALL=C tr -d '\0' < "$LOCK_FILE" | wc -c)" = "$(wc -c < "$LOCK_FILE")" ] \
     || { echo "sources.lock holds a NUL byte" >&2; return 1; }
-  iconv -f UTF-8 -t UTF-8 "$LOCK_FILE" > /dev/null 2>&1 || { echo "sources.lock is not valid UTF-8" >&2; return 1; }
+  # Strict UTF-8 is Python's decoder, the one the two Python readers use (iconv accepts code points above
+  # U+10FFFF and 5-byte forms); no python3 is a refusal, not a pass.
+  command -v python3 > /dev/null 2>&1 || { echo "python3 is required to check sources.lock as UTF-8" >&2; return 1; }
+  python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$LOCK_FILE" > /dev/null 2>&1 \
+    || { echo "sources.lock is not valid UTF-8" >&2; return 1; }
   awk -F= -v arch="$NODE_ARCH" '
     function flush() {
       if (bid == "") { delete keys; return }
