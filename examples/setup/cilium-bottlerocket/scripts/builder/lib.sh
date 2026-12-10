@@ -11,6 +11,17 @@ TOOLS=$WORK/tools
 LOCK=$OVERLAY/packages/sources.lock
 TOOLS_LOCK=$OVERLAY/packer/tools.lock
 VARIANT=aws-k8s-1.36-nitro-sandbox
+# The architecture of the build: the builder's own (Bottlerocket is built natively), checked
+# against the NODE_ARCH that packer-stage.sh sends. Neither is trusted alone.
+case "$(uname -m)" in
+  x86_64) host_arch=amd64; BR_ARCH=x86_64; RUSTUP_TRIPLE=x86_64-unknown-linux-gnu; TWOLITER_ARCH=x86_64; TWOLITER_KEY=TWOLITER_SHA256_X86_64
+          BUILDX_ARCH=amd64; BUILDX_KEY=BUILDX_SHA256_LINUX_AMD64; RUSTUP_KEY=RUSTUP_INIT_SHA256_X86_64 ;;
+  aarch64) host_arch=arm64; BR_ARCH=aarch64; RUSTUP_TRIPLE=aarch64-unknown-linux-gnu; TWOLITER_ARCH=aarch64; TWOLITER_KEY=TWOLITER_SHA256_AARCH64
+          BUILDX_ARCH=arm64; BUILDX_KEY=BUILDX_SHA256_LINUX_ARM64; RUSTUP_KEY=RUSTUP_INIT_SHA256_AARCH64 ;;
+  *) echo "ERROR: E_NODE_ARCH: the builder is $(uname -m), not x86_64 or aarch64" >&2; exit 1 ;;
+esac
+export NODE_ARCH="${CB_NODE_ARCH:-$host_arch}"
+[ "$NODE_ARCH" = "$host_arch" ] || { echo "ERROR: E_NODE_ARCH: NODE_ARCH=$NODE_ARCH, but the builder is $host_arch" >&2; exit 1; }
 export RUSTUP_HOME=$TOOLS/rustup CARGO_HOME=$TOOLS/cargo
 export HOME="${HOME:-/root}"   # SSM Run Command may start the script with no HOME
 export PATH=$CARGO_HOME/bin:$PATH
@@ -61,8 +72,8 @@ fetch_verified() {
 # find_images: the OS and data images of the build. Twoliter's imghelper writes one file per
 # image and three links to it; the link without a version names it.
 find_images() {
-  IMG_DIR="$CLONE/build/images/x86_64-$VARIANT/latest"
-  local os="$IMG_DIR/bottlerocket-$VARIANT-x86_64.img.lz4" data="$IMG_DIR/bottlerocket-$VARIANT-x86_64-data.img.lz4"
+  IMG_DIR="$CLONE/build/images/$BR_ARCH-$VARIANT/latest"
+  local os="$IMG_DIR/bottlerocket-$VARIANT-$BR_ARCH.img.lz4" data="$IMG_DIR/bottlerocket-$VARIANT-$BR_ARCH-data.img.lz4"
   [ -d "$IMG_DIR" ] || die "E_IMAGES: no $IMG_DIR"
   [ -f "$os" ] && [ -f "$data" ] || die "E_IMAGES: the build has no $(basename "$os") or $(basename "$data")"
   OS_IMG=$(readlink -f "$os"); DATA_IMG=$(readlink -f "$data")

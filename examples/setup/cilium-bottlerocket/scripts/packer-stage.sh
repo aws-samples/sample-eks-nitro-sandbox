@@ -7,7 +7,7 @@
 #
 # From the template: CB_STAGE, CB_BUILDER_ID (build.ID), CB_PACKER_RUN_UUID
 # (build.PackerRunUUID), RUN_STATE_DIR (must be this run's). From 10-build-ami-packer.sh:
-# RUN_ID, SANDBOX_SLOTS, AWS_REGION and the credentials of the operator shell.
+# RUN_ID, SANDBOX_SLOTS, NODE_ARCH, AWS_REGION and the credentials of the operator shell.
 # Exit 0 done; 1 refused or the command did not succeed; 2 the status could not be read.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -190,12 +190,12 @@ esac
 case "$stage" in
   bind) stage_bind ;;
   upload) stage_upload || exit $? ;;
-  host-setup) ssm_run host-setup 1600 "CB_WORK_VOLUME_ID=$work_vol bash $OVL/10-host-setup.sh" || exit $? ;;
-  fetch-verify) ssm_run fetch-verify 1600 "bash $OVL/20-fetch-verify.sh" || exit $? ;;
-  overlay) ssm_run overlay 700 "CB_SANDBOX_SLOTS=$SANDBOX_SLOTS bash $OVL/30-overlay.sh" || exit $? ;;
-  build) rc=0; ssm_run build 8700 "bash $OVL/40-build.sh" || rc=$?; record_partition_use "$rc"; [ "$rc" = 0 ] || exit "$rc" ;;
+  host-setup) ssm_run host-setup 1600 "CB_WORK_VOLUME_ID=$work_vol CB_NODE_ARCH=$NODE_ARCH bash $OVL/10-host-setup.sh" || exit $? ;;
+  fetch-verify) ssm_run fetch-verify 1600 "CB_NODE_ARCH=$NODE_ARCH bash $OVL/20-fetch-verify.sh" || exit $? ;;
+  overlay) ssm_run overlay 700 "CB_SANDBOX_SLOTS=$SANDBOX_SLOTS CB_NODE_ARCH=$NODE_ARCH bash $OVL/30-overlay.sh" || exit $? ;;
+  build) rc=0; ssm_run build 8700 "CB_NODE_ARCH=$NODE_ARCH bash $OVL/40-build.sh" || rc=$?; record_partition_use "$rc"; [ "$rc" = 0 ] || exit "$rc" ;;
   write-images) ssm_run write-images 1000 "CB_OS_VOLUME_ID=$os_vol CB_DATA_VOLUME_ID=$data_vol bash $OVL/50-write-images.sh" || exit $? ;;
-  verify-root) ssm_run verify-root 700 "CB_OS_VOLUME_ID=$os_vol CB_SANDBOX_SLOTS=$SANDBOX_SLOTS bash $OVL/60-verify-root.sh" || exit $? ;;
+  verify-root) ssm_run verify-root 700 "CB_OS_VOLUME_ID=$os_vol CB_SANDBOX_SLOTS=$SANDBOX_SLOTS CB_NODE_ARCH=$NODE_ARCH bash $OVL/60-verify-root.sh" || exit $? ;;
   release) ssm_run release 180 "CB_OS_VOLUME_ID=$os_vol CB_DATA_VOLUME_ID=$data_vol bash $OVL/70-release.sh" || exit $? ;;
 esac
 ( set -o noclobber; printf 'stage=%s builder=%s utc=%s\n' "$stage" "$id" "$(date -u +%FT%TZ)" > "$PK/stage-$stage.done" ) \

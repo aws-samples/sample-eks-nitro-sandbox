@@ -170,6 +170,14 @@ echo "Source: commit $commit, dirty=$dirty (recorded in $RUN_STATE_DIR/source.lo
 if should_run preflight; then
   python3 "$PY" quota
   python3 "$PY" check-names
+  # The architecture of each type, from EC2: the name check of common.sh is only a guess.
+  for type_var in SYSTEM_INSTANCE_TYPE SANDBOX_INSTANCE_TYPE BUILD_INSTANCE_TYPE; do
+    archs="$(aws ec2 describe-instance-types --region "$AWS_REGION" --instance-types "${!type_var}" \
+      --query 'InstanceTypes[0].ProcessorInfo.SupportedArchitectures' --output text)" \
+      || die E_ARCH_TYPE "could not read ${!type_var} ($type_var)"
+    [[ " ${archs//$'\t'/ } " == *" $EC2_ARCH "* ]] \
+      || die E_ARCH_TYPE "$type_var=${!type_var} supports '$archs', but NODE_ARCH=$NODE_ARCH needs $EC2_ARCH; pick a $NODE_ARCH type"
+  done
   enclave="$(aws ec2 describe-instance-types --region "$AWS_REGION" --instance-types "$SANDBOX_INSTANCE_TYPE" \
     --query 'InstanceTypes[0].NitroEnclavesSupport' --output text)" || die E_ENCLAVE_TYPE "could not read $SANDBOX_INSTANCE_TYPE"
   [[ "$enclave" == supported ]] || die E_ENCLAVE_TYPE "$SANDBOX_INSTANCE_TYPE does not support Nitro Enclaves (got '$enclave')"

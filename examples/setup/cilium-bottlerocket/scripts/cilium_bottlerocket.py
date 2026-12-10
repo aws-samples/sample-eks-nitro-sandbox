@@ -60,6 +60,8 @@ def parser():
     add("check-names", cb_aws.cmd_check_names)
     add("recheck", cb_aws.cmd_recheck, (["kind"], {"choices": sorted(cb_aws.GONE)}), (["ident"], {}))
     add("check-os-image", cb_checks.cmd_check_os_image, group, opt_file)
+    add("check-node-arch", cb_checks.cmd_check_node_arch, group, opt_file)
+    add("check-machine", cb_checks.cmd_check_machine, (["--guest"], {"required": True}), (["--host"], {"required": True}))
     add("check-btf", cb_checks.cmd_check_btf, opt_file)
     add("check-mempool", cb_checks.cmd_check_mempool, (["--cmdline"], {"required": True}),
         (["--kernel-log"], {"required": True}))

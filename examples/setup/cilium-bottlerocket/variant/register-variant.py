@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """register-variant.py: add the aws-k8s-1.36-nitro-sandbox variant to a Bottlerocket clone.
 
-  register-variant.py apply --clone C --overlay V --lock L --slots N
+  register-variant.py apply --clone C --overlay V --lock L --slots N --arch amd64|arm64
   register-variant.py check-lock <Cargo.lock before> <Cargo.lock after>
 
 apply, in this order, and it stops at the first refusal:
@@ -9,7 +9,9 @@ apply, in this order, and it stops at the first refusal:
   2. The stock variants/aws-k8s-1.36/Cargo.toml with the four edits below must equal the
      tracked V/variants/aws-k8s-1.36-nitro-sandbox/Cargo.toml, byte for byte. The edits are the
      name, the nitro-sandbox package, os-image-size-gib and the mempool kernel parameter.
-  3. The external-files SHA-512 values of V/packages/nitro-sandbox/Cargo.toml equal L.
+  3. The external-files SHA-512 values of V/packages/nitro-sandbox/Cargo.toml (Cargo.arm64.toml for
+     --arch arm64) equal the blocks of L for that architecture. The package gets the chosen file as
+     its Cargo.toml and no other Cargo file.
   4. It writes the variant (with the stock amispec.toml link) and the package, with
      pcie_slots = N in nitro-sandbox.toml.
   5. It applies each registration below; each one must match exactly the given number of times.
@@ -146,11 +148,12 @@ def external_files(cargo_text):
     return out
 
 
-def lock_sha512(lock_path):
+def lock_sha512(lock_path, arch):
+    """file -> sha512 of the lock blocks whose arch= is the one asked for or all."""
     out = {}
     for block in read(lock_path).split("\n\n"):
         kv = dict(ln.split("=", 1) for ln in block.splitlines() if re.match(r"^[a-z_0-9]+=", ln))
-        if "file" in kv and "sha512" in kv:
+        if "file" in kv and "sha512" in kv and kv.get("arch") in (arch, "all"):
             out[kv["file"]] = kv["sha512"]
     return out
 
@@ -177,9 +180,11 @@ def cmd_apply(a):
     need(made == tracked, "E_VARIANT_DIFF",
          f"the stock {BASE} Cargo.toml with the four edits is not the tracked {NEW} Cargo.toml")
 
+    need(a.arch in ("amd64", "arm64"), "E_NODE_ARCH", f"--arch must be amd64 or arm64, got {a.arch!r}")
     pkg_src = os.path.join(a.overlay, "packages", PKG)
-    ext = external_files(read(os.path.join(pkg_src, "Cargo.toml")))
-    pinned = lock_sha512(a.lock)
+    cargo_name = "Cargo.toml" if a.arch == "amd64" else "Cargo.arm64.toml"
+    ext = external_files(read(os.path.join(pkg_src, cargo_name)))
+    pinned = lock_sha512(a.lock, a.arch)
     need(len(ext) == 4 and all(pinned.get(k) == v for k, v in ext.items()), "E_PACKAGE_FILES",
          "the package external-files SHA-512 values are not those of sources.lock")
 
@@ -193,7 +198,11 @@ def cmd_apply(a):
     for name in sorted(os.listdir(pkg_src)):
         s = os.path.join(pkg_src, name)
         need(os.path.isfile(s) and not os.path.islink(s), "E_PACKAGE_FILES", f"{name} is not a regular file")
-        if name == "nitro-sandbox.toml":
+        if name.startswith("Cargo.") and name != cargo_name and name.endswith(".toml"):
+            continue   # the other architecture's copy
+        if name == cargo_name and name != "Cargo.toml":
+            write(os.path.join(pdir, "Cargo.toml"), read(s))
+        elif name == "nitro-sandbox.toml":
             t = replace(read(s), "pcie_slots      = @SANDBOX_SLOTS@\n", f"pcie_slots      = {a.slots}\n", 1, name)
             need("@" not in t, "E_PACKAGE_FILES", f"{name} still has a template value")
             write(os.path.join(pdir, name), t)
@@ -209,7 +218,7 @@ def cmd_apply(a):
     diff = difflib.unified_diff(read(stock_path).splitlines(True), tracked.splitlines(True),
                                 f"variants/{BASE}/Cargo.toml", f"variants/{NEW}/Cargo.toml")
     sys.stdout.write("".join(diff))
-    print(f"register-variant variant={NEW} slots={a.slots} os_image_gib={sizes[0]} registrations={len(REGISTRATIONS)} ok")
+    print(f"register-variant variant={NEW} arch={a.arch} slots={a.slots} os_image_gib={sizes[0]} registrations={len(REGISTRATIONS)} ok")
 
 
 def other_blocks(path):
@@ -233,7 +242,7 @@ def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("apply")
-    for k in ("--clone", "--overlay", "--lock", "--slots"):
+    for k in ("--clone", "--overlay", "--lock", "--slots", "--arch"):
         p.add_argument(k, required=True)
     p = sp.add_parser("check-lock")
     p.add_argument("before")

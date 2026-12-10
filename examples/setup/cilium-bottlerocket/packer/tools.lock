@@ -20,18 +20,24 @@ AMAZON_PLUGIN_ZIP_SHA256_DARWIN_ARM64=9944848b18d912d6070b677cb59b7e9e9301209546
 HASHICORP_RELEASES_URL=https://releases.hashicorp.com
 HASHICORP_KEY_URL=https://www.hashicorp.com/.well-known/pgp-key.txt
 HASHICORP_KEY_FPR=C874011F0AB405110D02105534365D9472D7468F
-# Twoliter: the version and x86_64 digest that Makefile.toml of Bottlerocket v1.70.0 sets.
-# The release's own .sha256 file gives the same digest.
+# The builder reads the keys of its own architecture (x86_64 or aarch64, the builder's uname -m).
+# Twoliter: the version and the digests that Makefile.toml of Bottlerocket v1.70.0 sets
+# (TWOLITER_SHA256_X86_64 and TWOLITER_SHA256_AARCH64). The release's own .sha256 file gives the
+# same digest for each.
 TWOLITER_VERSION=v0.27.0
 TWOLITER_SHA256_X86_64=3c0571467304fe0dd9d7a1d0855437cb071103e80a7e9695c57c63f4da772d73
+TWOLITER_SHA256_AARCH64=4050bc3e3c49501574dded889ab55e1d6efc971a2a10a6b1df208bb3ec88232c
 # docker buildx (the BuildKit client that buildsys needs): the digest that the release's
-# checksums.txt lists for buildx-<version>.linux-amd64.
+# checksums.txt lists for buildx-<version>.linux-amd64 and buildx-<version>.linux-arm64.
 BUILDX_VERSION=v0.39.1
 BUILDX_SHA256_LINUX_AMD64=903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4
-# rustup-init: the digest of the published rustup-init.sha256 file. rustup then checks each
-# toolchain component against the SHA-256 values in the Rust channel manifest.
+BUILDX_SHA256_LINUX_ARM64=05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8
+# rustup-init: the digest of the published rustup-init.sha256 file of each architecture
+# (x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu). rustup then checks each toolchain
+# component against the SHA-256 values in the Rust channel manifest.
 RUSTUP_VERSION=1.29.3
-RUSTUP_INIT_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+RUSTUP_INIT_SHA256_X86_64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+RUSTUP_INIT_SHA256_AARCH64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
 RUST_TOOLCHAIN=1.100.0
 # cargo-make: the crate checksum of the crates.io index. cargo checks it, and --locked uses
 # the Cargo.lock inside the crate, which pins the checksum of every dependency.

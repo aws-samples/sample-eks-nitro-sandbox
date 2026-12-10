@@ -101,7 +101,7 @@ source "amazon-ebssurrogate" "bottlerocket" {
 
   ami_name                = var.ami_name
   ami_description         = "Bottlerocket aws-k8s-1.36-nitro-sandbox (cilium-bottlerocket sample)"
-  ami_architecture        = "x86_64"
+  ami_architecture        = var.ami_architecture
   ami_virtualization_type = "hvm"
   ena_support             = true
   sriov_support           = true
