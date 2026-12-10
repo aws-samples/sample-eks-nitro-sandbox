@@ -66,10 +66,10 @@ up (each sleeps for an hour after it prints).
 
 **Step 1: Compute `PCR17` from an annotation.** Three things happen to the annotation value on its
 way to the register. The sandbox's shim decodes it from base64, and unzips it when the bytes start
-with the gzip signature `1f 8b`. The guest agent then hashes those bytes, exactly as they are, with
-SHA-384. The agent extends the register once with that hash: the register becomes the SHA-384 of its
-starting contents (48 bytes of `0x00`) followed by the hash. The Amazon EKS User Guide, *Cedar
-policies*, documents the SHA-384 of the envelope; the rest of the transcript is what the live run
+with the gzip signature `1f 8b`. The bytes that result are the envelope JSON. The guest agent hashes the envelope JSON, exactly as
+it is, with SHA-384, and extends the register once with that hash:
+`PCR17 = SHA-384(48 bytes of 0x00 || SHA-384(envelope JSON))`. The Amazon EKS User Guide, *Cedar
+policies*, documents the SHA-384 of the envelope JSON; the rest of the transcript is what the live run
 below confirms. Here are the same steps by hand, on the annotation of a running pod
 (`iso-generated`, set up in Step 3):
 
@@ -98,10 +98,10 @@ and can show each step:
 ```
 
 ```text
-envelope bytes:   3235
-envelope sha384:  902ba977a3dad8b9706305115f4d69921d877aa5dc48360a0a5757b811fee81c7cba497196b96280003d2d280e3223eb
-register before:  000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-PCR17:            8055931db78dcd50a9540085c35c393c0e501fd89f725ea591cc8b7a114cbd5a2818c1509b8cd2eb3f225bc8be8ca2c6
+envelope JSON bytes:   3235
+envelope JSON sha384:  902ba977a3dad8b9706305115f4d69921d877aa5dc48360a0a5757b811fee81c7cba497196b96280003d2d280e3223eb
+register before:       000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+PCR17:                 8055931db78dcd50a9540085c35c393c0e501fd89f725ea591cc8b7a114cbd5a2818c1509b8cd2eb3f225bc8be8ca2c6
 ```
 
 **Step 2: Check the script on your machine.** No cluster is involved. The checks compare the

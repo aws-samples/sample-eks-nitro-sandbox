@@ -22,8 +22,10 @@ What it reproduces, step by step, from the Nitro sandbox runtime source:
    that both policies are valid Cedar; this script does not, so it can print a value for an
    envelope the agent would refuse.
    It measures the text exactly as received: it does not re-serialize it.
-3. The extend data is SHA-384 of those bytes. The register's contents before the extend
-   are 48 bytes of 0x00, and an extend sets register = SHA-384(register || extend data).
+3. The extend data is SHA-384 of the envelope JSON (the bytes after steps 1 and 2). The
+   register's contents before the extend are 48 bytes of 0x00, and an extend sets
+   register = SHA-384(register || extend data), so
+   PCR17 = SHA-384(48 bytes of 0x00 || SHA-384(envelope JSON)).
 
 An isolated pod with no annotation is measured as one fixed envelope (PERMIT_ALL below).
 A confidential pod with no annotation is refused, so it has no PCR17 to compute.
@@ -159,10 +161,10 @@ def main(argv: list[str] | None = None) -> int:
     extend_data = hashlib.sha384(envelope.encode("utf-8")).digest()
     pcr17 = pcr17_from_envelope(envelope).hex()
     if args.explain:
-        print(f"envelope bytes:   {len(envelope.encode('utf-8'))}")
-        print(f"envelope sha384:  {extend_data.hex()}")
-        print(f"register before:  {REGISTER_START.hex()}")
-        print(f"PCR17:            {pcr17}")
+        print(f"envelope JSON bytes:   {len(envelope.encode('utf-8'))}")
+        print(f"envelope JSON sha384:  {extend_data.hex()}")
+        print(f"register before:       {REGISTER_START.hex()}")
+        print(f"PCR17:                 {pcr17}")
     else:
         print(pcr17)
     sys.stdout.flush()
