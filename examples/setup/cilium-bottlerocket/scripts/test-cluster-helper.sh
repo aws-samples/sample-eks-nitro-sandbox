@@ -331,7 +331,7 @@ check "REJECT a system AMI parameter that is not an AMI ID" 1 "$RC" "$WORK/rsa-b
 world_py 's["ssm"]["parameters"] = {}'
 h "$WORK/rsa-none.log" resolve-system-ami
 check "REJECT a system AMI parameter that cannot be read, as could not check" 2 "$RC" "$WORK/rsa-none.log" '^ERROR: E_RESOLVE_SYSTEM_AMI_UNKNOWN: '
-sysami="$(sed -n 's/^SYSTEM_AMI_NAME=//p' "$SAMPLE_DIR_REAL/scripts/common.sh" | head -n1)"
+sysami=bottlerocket-aws-k8s-1.36-x86_64-v1.70.0-59b0684a
 printf '{"Images": [{"ImageId": "ami-0fa00000000000001", "Name": "%s", "ImageOwnerAlias": "amazon", "Public": true, "State": "available", "Architecture": "x86_64"}]}\n' "$sysami" > "$WORK/sys.json"
 h "$WORK/sa.log" check-system-ami "$WORK/sys.json" --ami ami-0fa00000000000001
 check "ACCEPT the stock Bottlerocket v1.70.0 aws-k8s-1.36 image, owner alias amazon" 0 "$RC" "$WORK/sa.log" '^system AMI ami-0fa00000000000001: '

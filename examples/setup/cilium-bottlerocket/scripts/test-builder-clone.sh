@@ -306,7 +306,7 @@ done <<'CASES'
 cargo-bump|REJECT overlay when cargo update also changes a registry crate in Cargo.lock
 cargo-none|REJECT overlay when cargo update does not add the two new crates
 CASES
-grep -qx 'ERROR: E_LOCK_CHANGED: Cargo.lock changed the package serde' "$WORK/ov-cargo-bump.log"
+grep -qx 'ERROR: E_LOCK_CHANGED: Cargo.lock changed or removed the package serde' "$WORK/ov-cargo-bump.log"
 check "  ... check-lock names the changed crate" 0 $? "$WORK/ov-cargo-bump.log"
 
 mk_tree ov-other "$FETCHED"

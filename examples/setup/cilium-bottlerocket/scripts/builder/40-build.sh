@@ -9,7 +9,7 @@ set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 [ -f "$CLONE/variants/$VARIANT/Cargo.toml" ] || die "E_BUILD: no variant; overlay did not pass"
 
-install -D -m 0755 "$TOOLS/twoliter-x86_64-unknown-linux-musl/twoliter" "$CLONE/tools/twoliter/twoliter"
+install -D -m 0755 "$TOOLS/twoliter-$TWOLITER_ARCH-unknown-linux-musl/twoliter" "$CLONE/tools/twoliter/twoliter"
 # Twoliter sets CARGO_HOME to the clone's .cargo, so cargo-make must be there too.
 install -d "$CLONE/.cargo/bin"
 ln -sf "$CARGO_HOME/bin/cargo-make" "$CLONE/.cargo/bin/cargo-make"
@@ -18,7 +18,7 @@ log "cargo make of $VARIANT started $(date -u +%FT%TZ), log $WORK/build.log"
 set +e
 ( cd "$CLONE" && cargo make \
     -e BUILDSYS_VARIANT="$VARIANT" \
-    -e BUILDSYS_ARCH=x86_64 \
+    -e BUILDSYS_ARCH="$BR_ARCH" \
     -e BUILDSYS_JOBS="$(nproc)" \
     -e TWOLITER_REUSE_EXISTING_INSTALL=true \
     -e TWOLITER_ALLOW_BINARY_INSTALL=false \

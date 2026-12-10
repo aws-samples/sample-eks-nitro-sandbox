@@ -22,10 +22,10 @@ log "work volume $CB_WORK_VOLUME_ID ($dev) mounted at $WORK, $(df -h --output=si
 dnf -y -q install docker git lz4 gcc make openssl-devel pkgconf-pkg-config perl-FindBin perl-lib gdisk xfsprogs \
   || die "E_DNF: the package install failed"
 # The BuildKit client (docker buildx), the pinned release binary: buildsys builds with BuildKit.
-bx_v=$(tool_lock BUILDX_VERSION); bx_sha=$(tool_lock BUILDX_SHA256_LINUX_AMD64)
+bx_v=$(tool_lock BUILDX_VERSION); bx_sha=$(tool_lock "$BUILDX_KEY")
 plugins=$SYSROOT/usr/local/lib/docker/cli-plugins
 install -d -m 0755 "$plugins"
-fetch_verified "https://github.com/docker/buildx/releases/download/$bx_v/buildx-$bx_v.linux-amd64" \
+fetch_verified "https://github.com/docker/buildx/releases/download/$bx_v/buildx-$bx_v.linux-$BUILDX_ARCH" \
   "$plugins/docker-buildx" "$bx_sha"
 chmod 0755 "$plugins/docker-buildx"
 systemctl enable --now docker >/dev/null 2>&1 || die "E_DOCKER: docker did not start"
@@ -39,8 +39,8 @@ esac
 log "docker=$docker_version git=$(git --version | awk '{print $3}') lz4=$(lz4 --version 2>&1 | awk '{print $NF; exit}')"
 
 # --- Rust, by rustup-init with the pinned digest ------------------------------------------
-rustup_v=$(tool_lock RUSTUP_VERSION); rustup_sha=$(tool_lock RUSTUP_INIT_SHA256); toolchain=$(tool_lock RUST_TOOLCHAIN)
-fetch_verified "https://static.rust-lang.org/rustup/archive/$rustup_v/x86_64-unknown-linux-gnu/rustup-init" \
+rustup_v=$(tool_lock RUSTUP_VERSION); rustup_sha=$(tool_lock "$RUSTUP_KEY"); toolchain=$(tool_lock RUST_TOOLCHAIN)
+fetch_verified "https://static.rust-lang.org/rustup/archive/$rustup_v/$RUSTUP_TRIPLE/rustup-init" \
   "$TOOLS/rustup-init" "$rustup_sha"
 chmod 0755 "$TOOLS/rustup-init"
 "$TOOLS/rustup-init" -y -q --no-modify-path --profile minimal --default-toolchain "$toolchain" >/dev/null \
@@ -58,11 +58,11 @@ crate=$(find "$CARGO_HOME/registry/cache" -name "cargo-make-$cm_v.crate" | head 
 log "cargo-make=$cm_v crate_sha256=$cm_sha"
 
 # --- Twoliter, the release binary with the digest that Bottlerocket's Makefile.toml sets --------
-tl_v=$(tool_lock TWOLITER_VERSION); tl_sha=$(tool_lock TWOLITER_SHA256_X86_64)
-fetch_verified "https://github.com/bottlerocket-os/twoliter/releases/download/$tl_v/twoliter-x86_64-unknown-linux-musl.tar.xz" \
+tl_v=$(tool_lock TWOLITER_VERSION); tl_sha=$(tool_lock "$TWOLITER_KEY")
+fetch_verified "https://github.com/bottlerocket-os/twoliter/releases/download/$tl_v/twoliter-$TWOLITER_ARCH-unknown-linux-musl.tar.xz" \
   "$TOOLS/twoliter.tar.xz" "$tl_sha"
-tar -xJf "$TOOLS/twoliter.tar.xz" -C "$TOOLS" twoliter-x86_64-unknown-linux-musl/twoliter
-[ "v$("$TOOLS/twoliter-x86_64-unknown-linux-musl/twoliter" --version | awk '{print $2}')" = "$tl_v" ] \
+tar -xJf "$TOOLS/twoliter.tar.xz" -C "$TOOLS" twoliter-$TWOLITER_ARCH-unknown-linux-musl/twoliter
+[ "v$("$TOOLS/twoliter-$TWOLITER_ARCH-unknown-linux-musl/twoliter" --version | awk '{print $2}')" = "$tl_v" ] \
   || die "E_TWOLITER: the binary does not report $tl_v"
 log "twoliter=$tl_v sha256=$tl_sha"
 log "host-setup ok"

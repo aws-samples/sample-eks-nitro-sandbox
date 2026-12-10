@@ -21,7 +21,9 @@ NS_LABEL = ("app.kubernetes.io/part-of", "cilium-bottlerocket-sample")
 SANDBOX_TAINT_KEY = "sandbox.eks-nitro-sandbox.amazonaws.com/dedicated"
 NODEGROUP_LABEL = "eks.amazonaws.com/nodegroup"
 SANDBOX_NODE_LABEL = ("eks.amazonaws.com/nitro-sandbox", "true")
-SYSTEM_AMI_NAME = "bottlerocket-aws-k8s-1.36-x86_64-v1.70.0-59b0684a"
+# NODE_ARCH -> (EC2 Architecture, Bottlerocket's own spelling in the AMI name). scripts/common.sh
+# validates NODE_ARCH first; ec2_arch() refuses any other value for a caller that skipped it.
+ARCH_NAMES = {"amd64": ("x86_64", "x86_64"), "arm64": ("arm64", "aarch64")}
 SANDBOX_VARIANT = "aws-k8s-1.36-nitro-sandbox"
 CRI_PROXY_ENDPOINT = "unix:///run/nitro-sandbox/cri-proxy.sock"
 NAMESPACE = "cilium-bottlerocket-demo"
@@ -40,6 +42,19 @@ class Unknown(Exception):
 def require(condition, message):
     if not condition:
         raise Reject(message)
+
+
+def ec2_arch():
+    """The EC2 Architecture of NODE_ARCH (x86_64 or arm64)."""
+    arch = os.environ.get("NODE_ARCH") or "amd64"
+    require(arch in ARCH_NAMES, f"NODE_ARCH must be amd64 or arm64, got {arch!r}")
+    return ARCH_NAMES[arch][0]
+
+
+def system_ami_name():
+    """The name of the stock Bottlerocket aws-k8s-1.36 v1.70.0 AMI of NODE_ARCH."""
+    ec2_arch()
+    return f"bottlerocket-aws-k8s-1.36-{ARCH_NAMES[os.environ.get('NODE_ARCH') or 'amd64'][1]}-v1.70.0-59b0684a"
 
 
 def setting(name, required=True):

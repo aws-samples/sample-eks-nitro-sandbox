@@ -108,7 +108,8 @@ for an existing cluster, not creating or managing the cluster itself.
   disposable cluster with Cilium as the only CNI, in ENI mode with kube-proxy replacement, on
   Bottlerocket nodes. The system node uses the stock Bottlerocket AMI. Packer builds the
   sandbox node AMI from a custom Bottlerocket variant that holds the Nitro Sandbox runtime,
-  with no SSH access to the builder. Spec: [#281](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/281).
+  with no SSH access to the builder. `NODE_ARCH=arm64` runs it on Graviton nodes. Specs: [#281](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/281),
+  [#310](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/310).
 
 ### Isolation (`isolation`)
 

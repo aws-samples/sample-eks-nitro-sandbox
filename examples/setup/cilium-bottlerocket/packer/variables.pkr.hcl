@@ -15,11 +15,18 @@ variable "builder_ami_id" {
     error_message = "The builder AMI must be an ami- ID."
   }
 }
+variable "ami_architecture" {
+  type = string
+  validation {
+    condition     = contains(["x86_64", "arm64"], var.ami_architecture)
+    error_message = "The AMI architecture must be x86_64 or arm64."
+  }
+}
 variable "instance_type" {
   type = string
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]*\\.[0-9a-z]+$", var.instance_type))
-    error_message = "The instance type must look like m8i.4xlarge."
+    error_message = "The instance type must look like m8i.4xlarge or m8g.4xlarge."
   }
 }
 variable "subnet_id" {

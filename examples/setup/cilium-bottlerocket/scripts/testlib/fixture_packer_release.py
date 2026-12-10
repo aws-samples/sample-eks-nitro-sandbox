@@ -115,7 +115,7 @@ def main(out, lock_out, case="good"):
         for line in open(real):
             k, _, v = line.strip().partition("=")
             if k and not k.startswith("#") and k in ("TWOLITER_VERSION", "TWOLITER_SHA256_X86_64", "RUSTUP_VERSION",
-                                                     "RUSTUP_INIT_SHA256", "RUST_TOOLCHAIN", "CARGO_MAKE_VERSION",
+                                                     "RUSTUP_INIT_SHA256_X86_64", "RUSTUP_INIT_SHA256_AARCH64", "RUST_TOOLCHAIN", "CARGO_MAKE_VERSION",
                                                      "CARGO_MAKE_CRATE_SHA256"):
                 keep[k] = v
     other_fpr = "0" * 40

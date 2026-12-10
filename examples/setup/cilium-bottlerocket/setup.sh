@@ -133,6 +133,16 @@ echo "Cilium $CILIUM_VERSION, chart $CILIUM_CHART (cilium.lock)"
 rc=0; "$CB_BUILD_AMI_CMD" check-tools || rc=$?
 ((rc == 0)) || die E_AMI_TOOLS "Packer or its Amazon plugin did not pass the pin and signature check (exit $rc)"
 require_caller_account
+# The architecture of each instance type, from EC2, on every invocation (also a resume): the name
+# check of common.sh is only a guess, and a type can change between two invocations. It runs
+# before the run is reserved and before any stage creates anything.
+for type_var in SYSTEM_INSTANCE_TYPE SANDBOX_INSTANCE_TYPE BUILD_INSTANCE_TYPE; do
+  archs="$(aws ec2 describe-instance-types --region "$AWS_REGION" --instance-types "${!type_var}" \
+    --query 'InstanceTypes[0].ProcessorInfo.SupportedArchitectures' --output text)" \
+    || die E_ARCH_TYPE "could not read ${!type_var} ($type_var)"
+  [[ " ${archs//$'\t'/ } " == *" $EC2_ARCH "* ]] \
+    || die E_ARCH_TYPE "$type_var=${!type_var} supports '$archs', but NODE_ARCH=$NODE_ARCH needs $EC2_ARCH; pick a $NODE_ARCH type"
+done
 if [[ -n "${RUN_ID:-}" ]]; then
   require_run_id
   check_run_record
