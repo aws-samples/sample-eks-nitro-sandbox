@@ -465,6 +465,7 @@ lock_field() { # lock_field <id> <field>
     function flush() { if (bid == id && (barch == "all" || barch == arch) && bval != "") val = bval; bid = ""; barch = ""; bval = "" }
     /^$/ { flush(); next }
     $1 == "id" { bid = substr($0, 4) }
+    bid == "" { next }   # a key before the id= of its block is read by no parser
     $1 == "arch" { barch = substr($0, 6) }
     $1 == field { bval = substr($0, length(field) + 2) }
     END { flush(); print val }
@@ -481,6 +482,7 @@ lock_ids_where() { # lock_ids_where <field> <value>
     function flush() { if (bid != "" && hit && (barch == "all" || barch == arch)) print bid; bid = ""; barch = ""; hit = 0 }
     /^$/ { flush(); next }
     $1 == "id" { bid = substr($0, 4) }
+    bid == "" { next }
     $1 == "arch" { barch = substr($0, 6) }
     index($0, f "=") == 1 && substr($0, length(f) + 2) == want { hit = 1 }
     END { flush() }
@@ -502,8 +504,15 @@ lock_check() {
     /^$/ { flush(); next }
     # A key repeated inside one block is refused: the Python parsers keep the first line and these
     # keep the last, so the stages would read different pins (or architectures) from one lock.
-    $0 ~ /^[A-Za-z_][A-Za-z0-9_]*=/ { if (($1 in keys) && bid != "") { printf "sources.lock block id=%s repeats %s=\n", bid, $1 > "/dev/stderr"; bad = 1 } keys[$1] = 1 }
+    # A key before the id= of its block is read by no parser. A second id= with no empty line between
+    # two blocks is a repeated id=; only an exactly empty line ends a block, a whitespace-only one does not.
+    $0 ~ /^[A-Za-z_][A-Za-z0-9_]*=/ {
+      if ($1 != "id" && bid == "") next
+      if ($1 in keys) { printf "sources.lock block id=%s repeats %s=\n", bid, $1 > "/dev/stderr"; bad = 1 }
+      keys[$1] = 1
+    }
     $1 == "id" { bid = substr($0, 4) }
+    bid == "" { next }
     $1 == "arch" { barch = substr($0, 6) }
     END { flush(); exit bad }
   ' "$LOCK_FILE"

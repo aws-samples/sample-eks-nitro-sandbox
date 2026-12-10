@@ -98,13 +98,15 @@ def lock_blocks(path):
     raw, cur = [], None
     with open(path) as f:
         for line in f.read().splitlines():
-            if not line.strip():
+            if not line:  # only an exactly empty line ends a block, as in the shell parsers
                 cur = None
                 continue
             if line.startswith("#") or line.startswith(" ") or "=" not in line:
                 continue
             key, val = line.split("=", 1)
             if key == "id":
+                if cur is not None:
+                    raise Refused(f"sources.lock block id={cur['id']} repeats id= (no empty line before the next block)")
                 cur = {"id": val}
                 raw.append(cur)
             elif cur is not None:

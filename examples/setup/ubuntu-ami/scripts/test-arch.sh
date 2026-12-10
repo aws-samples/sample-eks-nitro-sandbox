@@ -4,7 +4,9 @@
 #   1. instance types: the defaults follow NODE_ARCH; a type of the other architecture is refused
 #      (scripts/lib/common.sh); NODE_ARCH itself must be amd64 or arm64.
 #   2. packages/sources.lock: every per-architecture input has exactly one block per architecture,
-#      and each architecture reads its own runtime release, shim, guest image and Firecracker pins.
+#      and each architecture reads its own runtime release, shim, guest image and Firecracker pins;
+#      the four parsers (shell, bundle-common.sh, runtime_verify.py, verify-image.py) agree on it and
+#      on malformed blocks (a key before its id=, no separator, a whitespace-only separator).
 #   3. packages/lib/runtime_verify.py plans the right inputs per architecture, and refuses a lock that
 #      lacks the architecture's runtime release or has two blocks with one id for it.
 #   4. scripts/lib/image_checks.py reads the guest kernel release out of an x86_64 bzImage and out of
@@ -199,7 +201,8 @@ awk 'BEGIN{RS="";ORS="\n\n"} /(^|\n)id=linux-kernel-source\n/ { sub(/\nref=/, "\
 vi() { NODE_ARCH="$1" python3 -c 'import importlib.util, pathlib, sys
 s = importlib.util.spec_from_file_location("vi", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
 print(len(m.lock_blocks(pathlib.Path(sys.argv[2]))))' "$HERE/verify-image.py" "$2"; }
-bl() { bash -c '. "$1/packages/lib/bundle-common.sh"; bundle_lock_field "$2" "$3" "$4"' _ "$SAMPLE" "$2" "$3" "$4"; }
+bl() { NODE_ARCH="$1" bash -c '. "$1/packages/lib/bundle-common.sh"; bundle_lock_field "$2" "$3" "$4"' _ "$SAMPLE" "$2" "$3" "$4"; }
+bi() { NODE_ARCH="$1" bash -c '. "$1/packages/lib/bundle-common.sh"; bundle_lock_ids "$2"' _ "$SAMPLE" "$2"; }
 for arch in amd64 arm64; do
   t "REJECT the shell parser: a repeated arch= in one block ($arch)" 1 'block id=runtime-shim repeats arch=' \
     common NODE_ARCH=$arch LOCK_FILE="$WORK/rep-arch.lock" -- 'echo reached'
@@ -210,8 +213,58 @@ t "REJECT the shell parser: a repeated ref=" 1 'block id=linux-kernel-source rep
   common LOCK_FILE="$WORK/rep-ref.lock" -- 'echo reached'
 t "REJECT runtime_verify.py: a repeated ref=" 1 'block id=linux-kernel-source repeats ref=' plan amd64 "$WORK/rep-ref.lock" 'len(p)'
 t "REJECT verify-image.py: a repeated ref=" 1 'block id=linux-kernel-source repeats ref=' vi amd64 "$WORK/rep-ref.lock"
-t "REJECT bundle-common.sh: a repeated ref=" 2 'repeats ref=' bl x "$WORK/rep-ref.lock" linux-kernel-source ref
-t "ACCEPT bundle-common.sh reads the real lock's ref" 0 '^6\.18\.56$' bl x "$LOCK" linux-kernel-source ref
+t "REJECT bundle-common.sh: a repeated ref=" 2 'repeats ref=' bl amd64 "$WORK/rep-ref.lock" linux-kernel-source ref
+t "ACCEPT bundle-common.sh reads the real lock's ref" 0 '^6\.18\.56$' bl amd64 "$LOCK" linux-kernel-source ref
+
+# bundle-common.sh (make-bundle.sh and the offline bundle check) selects blocks by NODE_ARCH like the
+# other three parsers: it read the last block with the id, whatever the architecture.
+t "ACCEPT bundle-common.sh: amd64 reads the x86_64 runtime release" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' bl amd64 "$LOCK" runtime-release source
+t "ACCEPT bundle-common.sh: arm64 reads the aarch64 runtime release" 0 '/aarch64/nitro-sandboxes-runtime\.tar\.gz$' bl arm64 "$LOCK" runtime-release source
+t "ACCEPT bundle-common.sh: NODE_ARCH unset is amd64" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' \
+  bash -c 'unset NODE_ARCH; . "$1/packages/lib/bundle-common.sh"; bundle_lock_field "$2" runtime-release source' _ "$SAMPLE" "$LOCK"
+t "REJECT bundle-common.sh: an arm64 block is no answer for a field only amd64 has (no fallback)" 1 '^$' \
+  bash -c '. "$1/packages/lib/bundle-common.sh"; NODE_ARCH=arm64 bundle_lock_field "$2" runtime-release no-such-field' _ "$SAMPLE" "$LOCK"
+t "REJECT bundle-common.sh: NODE_ARCH=aarch64" 2 'NODE_ARCH must be amd64 or arm64' bi aarch64 "$LOCK"
+for arch in amd64 arm64; do
+  t "ACCEPT bundle-common.sh ids ($arch): runtime-release once, and no id twice" 0 '^1 0$' \
+    bash -c 'ids="$(NODE_ARCH=$2 bash -c ". \"\$1/packages/lib/bundle-common.sh\"; bundle_lock_ids \"\$2\"" _ "$1" "$3")"; echo "$(printf "%s\n" "$ids" | grep -c "^runtime-release\$") $(printf "%s\n" "$ids" | sort | uniq -d | wc -l)"' _ "$SAMPLE" "$arch" "$LOCK"
+done
+t "REJECT bundle-common.sh ids: the arm64 duplicate id (arm64)" 2 'two blocks with id=runtime-shim for arm64' bi arm64 "$WORK/dup-shim.lock"
+t "ACCEPT bundle-common.sh ids: the same duplicate lock for amd64" 0 'runtime-shim' bi amd64 "$WORK/dup-shim.lock"
+t "REJECT bundle-common.sh: a block with no arch=" 2 'block id=runtime-release has arch=<missing>' bi arm64 "$WORK/no-arch.lock"
+t "ACCEPT bundle-common.sh: bundle_expected on the real lock for each architecture names the same ids once" 0 '^1$' \
+  bash -c 'a="$(NODE_ARCH=amd64 bash -c ". \"\$1/packages/lib/bundle-common.sh\"; bundle_expected \"\$2\" | cut -d\" \" -f1" _ "$1" "$2" | sort | md5sum)"; b="$(NODE_ARCH=arm64 bash -c ". \"\$1/packages/lib/bundle-common.sh\"; bundle_expected \"\$2\" | cut -d\" \" -f1" _ "$1" "$2" | sort | md5sum)"; [ "$a" = "$b" ] && echo 1' _ "$SAMPLE" "$LOCK"
+
+# Malformed block boundaries, read by all four parsers (shell lock_field, bundle-common.sh, runtime_verify.py,
+# verify-image.py): a key before the id= of its block, a block that follows another with no empty line, and one
+# that follows it with a whitespace-only line. Each is refused or ignored the same way by every parser.
+awk 'BEGIN { RS = ""; ORS = "\n\n" }
+  /(^|\n)id=runtime-release\n/ && /\narch=amd64\n/ { n = split($0, L, "\n"); out = ""; src = ""
+    for (i = 1; i <= n; i++) if (L[i] ~ /^source=/) src = L[i]; else rest = rest L[i] "\n"
+    sub(/\n$/, "", rest); print src "\n" rest; rest = ""; next }
+  { print }' "$LOCK" > "$WORK/key-before-id.lock"
+joiner() { # joiner <separator line, or '' for none> <out>: the lock with the amd64 runtime-release block joined to the next
+  awk -v sep="$1" 'BEGIN { RS = ""; ORS = "" }
+    { if (NR > 1) printf "%s", (join ? "\n" sep (sep == "" ? "" : "\n") : "\n\n"); join = ($0 ~ /(^|\n)id=runtime-release\n/ && $0 ~ /\narch=amd64\n/); printf "%s", $0 }
+    END { printf "\n\n" }' "$LOCK" > "$2"
+}
+joiner "" "$WORK/no-sep.lock"
+joiner "  " "$WORK/ws-sep.lock"
+rv_src() { NODE_ARCH=amd64 python3 -c 'import sys; sys.path.insert(0, sys.argv[1] + "/packages/lib")
+import runtime_verify as r
+print(r.lock_blocks(sys.argv[2])["runtime-release"].get("source", "<none>"))' "$SAMPLE" "$1"; }
+vi_src() { NODE_ARCH=amd64 python3 -c 'import importlib.util, pathlib, sys
+s = importlib.util.spec_from_file_location("vi", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+print(m.lock_blocks(pathlib.Path(sys.argv[2]))["runtime-release"].get("source", "<none>"))' "$HERE/verify-image.py" "$1"; }
+sh_src() { common NODE_ARCH=amd64 LOCK_FILE="$1" -- 'lock_field runtime-release source || echo "<none>"'; }
+bn_src() { local o rc=0; o="$(bl amd64 "$1" runtime-release source)" || rc=$?; case $rc in 0) echo "$o" ;; 1) echo "<none>" ;; *) return 1 ;; esac; }
+for p in sh_src bn_src rv_src vi_src; do
+  t "ACCEPT $p: the real lock names the x86_64 runtime release source" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' "$p" "$LOCK"
+  t "REJECT $p: a source= before the id= of its block is not the block's source" 0 '^<none>$' "$p" "$WORK/key-before-id.lock"
+  t "REJECT $p: a block that follows another with no separator" 1 'block id=runtime-release repeats id=' "$p" "$WORK/no-sep.lock"
+  t "REJECT $p: a block that follows another with a whitespace-only line" 1 'block id=runtime-release repeats id=' "$p" "$WORK/ws-sep.lock"
+done
+
 t "ACCEPT verify-image.py reads the real lock (amd64)" 0 '^[0-9]+$' vi amd64 "$LOCK"
 t "REJECT verify-image.py: two arm64 blocks with one id" 1 'two blocks with id=runtime-shim for arm64' vi arm64 "$WORK/dup-shim.lock"
 t "ACCEPT verify-image.py: the same duplicate lock for amd64 (the duplicate is arm64's)" 0 '^[0-9]+$' vi amd64 "$WORK/dup-shim.lock"

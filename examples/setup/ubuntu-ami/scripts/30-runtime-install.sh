@@ -135,7 +135,7 @@ while IFS= read -r id; do
   [[ "$mode" =~ ^0[0-7]{3}$ ]] || die "sources.lock block $id install mode is not octal: $mode"
   [ -f "$NODE_FILES/$id" ] || die "no verified file for sources.lock block $id in $NODE_FILES"
   specs+=("$id $dest $mode")
-done < <(awk -F= '/^id=/{print substr($0, 4)}' "$LOCK_FILE")
+done < <(awk -F= '/^id=/ { id = substr($0, 4); if (!seen[id]++) print id }' "$LOCK_FILE")
 [ "${#specs[@]}" -gt 0 ] || die "sources.lock names no file to install on the node"
 sudo install -d -m 0755 "$SYSROOT$NITRO_SANDBOX_IMAGE_DIR"
 for s in "${specs[@]}"; do

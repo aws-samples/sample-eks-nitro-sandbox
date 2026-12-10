@@ -64,13 +64,15 @@ def lock_blocks(path):
     arch = os.environ.get("NODE_ARCH", "amd64")
     raw, cur = [], None
     for line in path.read_text().splitlines():
-        if not line.strip():
+        if not line:  # only an exactly empty line ends a block, as in the shell parsers
             cur = None
             continue
         if line.startswith("#") or line.startswith(" ") or "=" not in line:
             continue
         key, val = line.split("=", 1)
         if key == "id":
+            if cur is not None:
+                sys.exit(f"sources.lock block id={cur['id']} repeats id= (no empty line before the next block)")
             cur = {"id": val}
             raw.append(cur)
         elif cur is not None:

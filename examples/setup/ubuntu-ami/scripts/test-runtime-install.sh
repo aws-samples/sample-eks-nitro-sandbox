@@ -110,6 +110,14 @@ lockvar badmode "/usr/bin/extra 755"
 lockvar nofile "/usr/bin/extra 0755"
 mkdir -p "$WORK/locks/badsig"
 python3 "$HERE/testlib/fixture_inputs.py" "$WORK/fx-badsig" "$WORK/locks/badsig/sources.lock" bad-sig
+# The good lock plus an arm64 copy of every amd64 block (same id, other ref and SHA-256), as the real
+# sources.lock holds one block per architecture for each per-architecture file.
+mkdir -p "$WORK/locks/botharch"; cp -- "$WORK/lock/fixture-runtime-v1.pub" "$WORK/locks/botharch/"
+awk -v b64="$(printf 'b%.0s' $(seq 64))" 'BEGIN { RS = ""; ORS = "\n\n" }
+  { print } /\narch=amd64(\n|$)/ { sub(/\narch=amd64/, "\narch=arm64"); sub(/\nref=[^\n]*/, "\nref=armref"); sub(/\nsha256=[0-9a-f]+/, "\nsha256=" b64); print }' \
+  "$GOOD_LOCK" > "$WORK/locks/botharch/sources.lock"
+[ "$(grep -c '^id=runtime-shim$' "$WORK/locks/botharch/sources.lock")" = 2 ]
+ok "the both-architectures lock holds two runtime-shim blocks (amd64 and arm64)" $?
 
 # inst <case> [VAR=value...]: run the REAL stage into the case's fixture root $WORK/<case>/root
 # (made on first use: /dev/nitro_enclaves and /dev/net/tun as links to /dev/null, the system
@@ -122,7 +130,7 @@ inst() {
     ln -s /dev/null "$r/dev/nitro_enclaves"; ln -s /dev/null "$r/dev/net/tun"
   fi
   env SYSROOT="$r" LOCK_FILE="${LOCK:-$GOOD_LOCK}" ISSUE10_RUN_DIR="$WORK/$c/run" STUB_LOG="$WORK/$c" "$@" \
-    bash "$HERE/30-runtime-install.sh" >> "$WORK/$c.log" 2>&1
+    bash "${INSTALL_HERE:-$HERE}/30-runtime-install.sh" >> "$WORK/$c.log" 2>&1
 }
 # untouched <case>: the stage wrote nothing into the fixture root (only the fixture's own dev links)
 untouched() { [ -z "$(cd "$WORK/$1/root" && find . -path ./dev -prune -o \( -type f -o -type l \) -print)" ]; }
@@ -175,6 +183,19 @@ check "ACCEPT SHIM_DEBUG=true" 0 "$rc" "$WORK/debug.log" 'shim config debug=true
 grep -qx 'debug           = true' "$WORK/debug/root/etc/containerd/nitro-sandbox.toml" \
   && SHIM_DEBUG=true "$PY" "$HERE/lib/image_checks.py" shim "$WORK/debug/root/etc/containerd/nitro-sandbox.toml" > "$WORK/debug-shim.log" 2>&1
 ok "  ... and its shim config says debug = true and passes the shim check with SHIM_DEBUG=true" $?
+# One lock with an amd64 and an arm64 block for each per-architecture file: every file installs once.
+rc=0; LOCK="$WORK/locks/botharch/sources.lock" inst both || rc=$?
+check "ACCEPT a lock that holds both architectures' blocks (the amd64 ones are read)" 0 "$rc" "$WORK/both.log" 'installed from their public sources'
+BM="$WORK/both/root/etc/ubuntu-ami-sample-manifest"
+[ "$(grep -c '^installed /' "$BM")" = 5 ] && [ "$(grep '^installed /' "$BM" | awk '{print $2}' | sort | uniq -d | wc -l)" = 0 ] && ! grep -q 'armref\|bbbbbbbb' "$BM"
+ok "  ... exactly five install records, one per file, none from an arm64 block" $?
+# The same run with the iterator as it was (every raw id= line) writes ten records: the check above fails on it.
+cp -r "$SAMPLE" "$WORK/mutsample" && sed -i 's/if (!seen\[id\]++) print id/print id/' "$WORK/mutsample/scripts/30-runtime-install.sh"
+! cmp -s "$HERE/30-runtime-install.sh" "$WORK/mutsample/scripts/30-runtime-install.sh"
+ok "  ... the mutant (each id read once per raw id= line) differs from the real script" $?
+rc=0; INSTALL_HERE="$WORK/mutsample/scripts" LOCK="$WORK/locks/botharch/sources.lock" inst bothmut || rc=$?
+[ "$(grep -c '^installed /' "$WORK/bothmut/root/etc/ubuntu-ami-sample-manifest")" = 10 ]
+ok "REJECT the mutant: it writes 10 install records, not 5, so the count check above would fail" $?
 
 echo
 echo "== 2/3 refusals before anything is installed ================================================"

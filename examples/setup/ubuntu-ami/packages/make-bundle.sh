@@ -71,6 +71,7 @@ cmd_build() {
 
   bundle_log "building dependency bundle from $LOCK_FILE into $out_dir"
   [[ -s "$LOCK_FILE" ]] || bundle_die "missing or empty lock file: $LOCK_FILE"
+  bundle_lock_ids "$LOCK_FILE" >/dev/null || bundle_die "$LOCK_FILE is malformed (see above)"
 
   local bundled_ids=()
   local id kind status
