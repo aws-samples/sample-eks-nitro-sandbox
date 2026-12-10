@@ -21,6 +21,12 @@ elif [[ "$label" != ABSENT ]]; then
   skip "namespace $NAMESPACE is not labeled app.kubernetes.io/managed-by=$SAMPLE, so its contents are left alone"
 fi
 if [[ $NS_OWNED == 1 ]]; then
+  # The Sandboxes of step 24 first: each takes its pod and its claim with it.
+  if crd="$(kc get crd sandboxes.agents.x-k8s.io --ignore-not-found -o name)"; then
+    [[ -z "$crd" ]] || kc -n "$NAMESPACE" delete sandbox strands-stash-sbx-a strands-stash-sbx-b --ignore-not-found --wait=true || skip "the Sandboxes"
+  else
+    skip "could not determine whether agent-sandbox is installed"
+  fi
   kc -n "$NAMESPACE" delete pod strands-stash strands-stash-box ordinary strands-stash-session-b --ignore-not-found --wait=true
   kc -n "$NAMESPACE" delete pvc stash-session-a stash-session-b --ignore-not-found --wait=true
   kc -n "$NAMESPACE" delete configmap stash-configs --ignore-not-found
@@ -29,7 +35,7 @@ fi
 
 say "session volumes"
 if [[ "$label" == "$SAMPLE" || "$label" == ABSENT ]]; then
-  for s in session-a session-b; do
+  for s in session-a session-b sbx-a sbx-b; do
     pv="strands-stash-$NAMESPACE-$s"
     if kc_present pv "$pv"; then
       if [[ "$(kc get pv "$pv" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')" == "$SAMPLE" ]]; then

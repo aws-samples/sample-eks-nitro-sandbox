@@ -75,7 +75,8 @@ applies there.
   [network policy](../../isolation/network-policy/README.md) blueprint.
 - **Session storage is durable, and each session has its own.** `/stash` is an Amazon S3 Files volume
   with one access point for each session: a container restart and a deleted pod both keep the mounts and
-  the notes, and a second session's pod sees none of the first one's files (step 14).
+  the notes, and a second session's pod sees none of the first one's files (step 14). Step 24 is an optional
+  variant that runs a session as an agent-sandbox `Sandbox`, with an expiry and a pause.
 - **The agent's own process can be boxed.** Step 17 runs the same agent inside Strands Box: it reads the
   mount, it cannot write to it, and what it can run, read and connect to is listed in the box's configuration.
   The pod that runs Box has privileged containers, and the box limits what the agent can run, read and connect to.
@@ -104,6 +105,7 @@ This folder was built against these releases:
 | [strands-stash-memory-manager](https://pypi.org/project/strands-stash-memory-manager/) | 0.1.1 |
 | [strands-stash-plugin](https://pypi.org/project/strands-stash-plugin/) | 0.1.1 |
 | [Claude Code](https://github.com/anthropics/claude-code), in step 23 | 2.1.337 |
+| [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox), a shared install, only for the optional step 24 | v1.0.10 |
 | [Strands Box](https://github.com/strands-agents/box) Core, in step 17 | `v0.4.0`, Linux x86-64, checked against its SHA-256 in the [`Dockerfile`](Dockerfile) |
 | [Strands Agents](https://pypi.org/project/strands-agents/) | 1.65.0, the same pin as the [Strands Box blueprint](../../subagent-security/strands-box/README.md) |
 | [MCP Python SDK](https://pypi.org/project/mcp/) | 2.3.0 |
@@ -121,6 +123,7 @@ The files:
 | [`deploy/pod.yaml`](deploy/pod.yaml) | The sandbox pod |
 | [`scripts/s3files.sh`](scripts/s3files.sh), [`scripts/session.sh`](scripts/session.sh) | The session storage: the S3 Files file system, one access point per session, and a second session, step 14 |
 | [`deploy/session-volume.yaml`](deploy/session-volume.yaml), [`deploy/session-pod.yaml`](deploy/session-pod.yaml) | A session's volume and claim, and the second session's pod |
+| [`scripts/sandbox.sh`](scripts/sandbox.sh), [`scripts/sandbox-bench.sh`](scripts/sandbox-bench.sh), [`deploy/session-sandbox.yaml`](deploy/session-sandbox.yaml), [`deploy/sandbox-volume.yaml`](deploy/sandbox-volume.yaml) | Optional step 24: a session as a Sandbox, its volume, and the start-time comparison |
 | [`deploy/s3f-fs-policy.json`](deploy/s3f-fs-policy.json), [`deploy/s3f-bucket-policy.json`](deploy/s3f-bucket-policy.json), [`deploy/s3f-sync-trust.json`](deploy/s3f-sync-trust.json), [`deploy/s3f-sync-policy.json`](deploy/s3f-sync-policy.json) | The file system policy, the bucket policy, and the role S3 Files uses to keep the bucket in sync |
 | [`deploy/ordinary-pod.yaml`](deploy/ordinary-pod.yaml) | The same image as an ordinary pod, for the comparison in step 2 |
 | [`deploy/role-policy.json`](deploy/role-policy.json), [`deploy/pod-identity-trust.json`](deploy/pod-identity-trust.json) | The Pod Identity role |
@@ -2429,6 +2432,230 @@ also has agent skills for setting Stash up, importing the MCP servers a harness 
 does not work in a folder (`/stash-diagnose`) and measuring Stash against native tools on your own work
 (`/stash-run-eval`); step 15 does its own comparison.
 
+**Step 24 (optional): A session as a Sandbox.** Steps 1 to 23 run each session as a plain pod, and that stays
+the way to run this blueprint. This step runs a session as a `Sandbox`, the resource of
+[agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox), on the same S3 Files volume. A `Sandbox` is one
+object per session that owns the pod and the claim of the session's volume. It adds three things a bare pod does
+not have: an expiry (`shutdownTime`), a pause that keeps the volume (`operatingMode: Suspended`), and one delete
+that removes the pod and its claim and leaves the volume and its files. It does not start faster, and the numbers
+below show that.
+
+agent-sandbox is a shared install, and this step only reads it. The script checks for it and, when it is missing,
+stops with the install command. The step was run with the `agent-sandbox-controller` at v1.0.10. For other samples
+that use agent-sandbox, including its warm pools, see [examples/agent-sandbox](../../agent-sandbox/pause-resume/README.md).
+
+[`deploy/session-sandbox.yaml`](deploy/session-sandbox.yaml) is the pod of [`deploy/session-pod.yaml`](deploy/session-pod.yaml) inside a
+`Sandbox`. The differences are these:
+
+```yaml
+spec:
+  shutdownTime: "<EXPIRES>"   # the Sandbox expires at this time
+  shutdownPolicy: Delete      # and is then deleted, with its pod
+  volumeClaimTemplates:
+    - metadata:
+        name: stash
+      spec:
+        accessModes: [ReadWriteMany]
+        storageClassName: ""
+        volumeName: strands-stash-<NAMESPACE>-<SESSION>   # the session's volume, by name
+        resources:
+          requests:
+            storage: 5Gi
+  podTemplate:
+    spec:
+      containers:
+        - name: agent
+          readinessProbe:
+            # A pod whose volume did not mount can still report Ready, so the probe reads the volume too.
+            exec: {command: [sh, -c, "ls /stash >/dev/null && stash daemon status | grep -q 'daemon: running'"]}
+```
+
+The volume is [`deploy/sandbox-volume.yaml`](deploy/sandbox-volume.yaml), the volume of step 14 without its claim. The
+Sandbox creates the claim, named `stash-<Sandbox name>`, and the volume's `claimRef` names that claim, so a claim of
+another name or namespace cannot take the volume. No StorageClass is created or changed. Start session `sbx-a`:
+
+```bash
+./scripts/sandbox.sh up sbx-a
+```
+
+```text
+account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context sandbox-demo, namespace strands-stash
+  agent-sandbox controller agent-sandbox-controller:v1.0.10 (read, not changed)
+  access point strands-stash-sbx-a is available
+persistentvolume/strands-stash-strands-stash-sbx-a created
+  session sbx-a: access point fsap-09b0c3a7c7f9e0aa9, volume strands-stash-strands-stash-sbx-a
+sandbox.agents.x-k8s.io/strands-stash-sbx-a created
+sandbox.agents.x-k8s.io/strands-stash-sbx-a condition met
+pod/strands-stash-sbx-a condition met
+  Sandbox strands-stash-sbx-a: pod Ready after 68.4 s
+```
+
+That run needed a new node, which is most of the 68 seconds; the comparison below keeps the node. The Sandbox, its pod
+and its claim, and a file written through the pod (the output is abridged: the first pod's line is left out):
+
+```bash
+kubectl -n $NAMESPACE get sandbox,pod,pvc -L strands-stash/session
+kubectl get pv strands-stash-$NAMESPACE-sbx-a
+kubectl -n $NAMESPACE get sandbox strands-stash-sbx-a -o jsonpath='expires {.spec.shutdownTime}, policy {.spec.shutdownPolicy}{"\n"}'
+kubectl -n $NAMESPACE exec strands-stash-sbx-a -- sh -c 'echo "written under the Sandbox" > /stash/note.txt; ls /stash'
+```
+
+```text
+NAME                                          READY   REASON              AGE   SESSION
+sandbox.agents.x-k8s.io/strands-stash-sbx-a   True    DependenciesReady   67s   sbx-a
+
+NAME                      READY   STATUS    RESTARTS   AGE     SESSION
+pod/strands-stash-sbx-a   1/1     Running   0          67s
+
+NAME                                              STATUS   VOLUME                                  CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE     SESSION
+persistentvolumeclaim/stash-strands-stash-sbx-a   Bound    strands-stash-strands-stash-sbx-a       5Gi        RWX                           <unset>                 68s
+
+NAME                                CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS   CLAIM                                     STORAGECLASS   VOLUMEATTRIBUTESCLASS   REASON   AGE
+strands-stash-strands-stash-sbx-a   5Gi        RWX            Retain           Bound    strands-stash/stash-strands-stash-sbx-a                  <unset>                          73s
+expires 2026-12-11T01:06:14Z, policy Delete
+data
+home
+note.txt
+results
+```
+
+**Delete the Sandbox, and bring the files back.** `sandbox.sh down` deletes the Sandbox. Its pod and claim go with it,
+because the Sandbox owns them. The volume has the reclaim policy `Retain`, so it stays, and the files stay on it. A
+claim named for a different object cannot take the released volume either: the check below creates a claim named
+`intruder` for it, and the volume stays with its own claim name. A new Sandbox of the same name binds again.
+`sandbox.sh up` clears the `uid` of the released volume's `claimRef` (not its name or namespace), which is what lets the new claim bind.
+
+```bash
+./scripts/sandbox.sh down sbx-a
+kubectl -n $NAMESPACE create -f - <<'YAML'   # a claim of another name for the same volume
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: intruder}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: strands-stash-strands-stash-sbx-a
+  resources: {requests: {storage: 5Gi}}
+YAML
+kubectl -n $NAMESPACE get pvc intruder; kubectl -n $NAMESPACE describe pvc intruder | tail -3
+kubectl -n $NAMESPACE delete pvc intruder
+./scripts/sandbox.sh up sbx-a
+kubectl -n $NAMESPACE exec strands-stash-sbx-a -- cat /stash/note.txt
+```
+
+```text
+sandbox.agents.x-k8s.io "strands-stash-sbx-a" deleted from strands-stash namespace
+pod/strands-stash-sbx-a condition met
+  Sandbox strands-stash-sbx-a is gone; volume strands-stash-strands-stash-sbx-a is Released
+persistentvolumeclaim/intruder created
+NAME       STATUS    VOLUME                              CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+intruder   Pending   strands-stash-strands-stash-sbx-a   0                                        <unset>                 17s
+  Type     Reason         Age               From                         Message
+  ----     ------         ----              ----                         -------
+  Warning  FailedBinding  6s (x2 over 18s)  persistentvolume-controller  volume "strands-stash-strands-stash-sbx-a" already bound to a different claim.
+persistentvolumeclaim "intruder" deleted from strands-stash namespace
+  volume strands-stash-strands-stash-sbx-a was Released; cleared the uid of its claimRef
+sandbox.agents.x-k8s.io/strands-stash-sbx-a created
+sandbox.agents.x-k8s.io/strands-stash-sbx-a condition met
+pod/strands-stash-sbx-a condition met
+  Sandbox strands-stash-sbx-a: pod Ready after 7.2 s
+written under the Sandbox
+```
+
+(The output is abridged: the account line and the controller line, which each `sandbox.sh` run prints, are left out.)
+
+**A second session sees none of it.** Session `sbx-b` has its own access point and volume, so its Sandbox's pod
+sees its own folder and not the file of `sbx-a`. The path of the first session's folder is not in the pod's file system:
+
+```bash
+./scripts/sandbox.sh up sbx-b
+kubectl -n $NAMESPACE exec strands-stash-sbx-b -- sh -c 'ls -A /stash; ls /stash/note.txt; ls /sessions'
+```
+
+```text
+  session sbx-b: access point fsap-02223774ea56e61c8, volume strands-stash-strands-stash-sbx-b
+  Sandbox strands-stash-sbx-b: pod Ready after 78.9 s
+data
+home
+results
+ls: cannot access '/stash/note.txt': No such file or directory
+ls: cannot access '/sessions': No such file or directory
+command terminated with exit code 2
+```
+
+(Abridged: the lines that `sandbox.sh` prints for the checks, the volume and the waits are left out.)
+
+**Pause, and expiry.** `operatingMode: Suspended` deletes the pod and keeps the Sandbox and its volume. Setting it back to
+`Running` starts a new pod on the same files. `shutdownTime` with `shutdownPolicy: Delete` deletes the Sandbox, and its
+pod, when the time comes. Here the time was moved to 60 seconds ahead:
+
+```bash
+kubectl -n $NAMESPACE exec strands-stash-sbx-b -- sh -c 'echo before-suspend > /stash/note.txt'
+kubectl -n $NAMESPACE patch sandbox strands-stash-sbx-b --type=merge -p '{"spec":{"operatingMode":"Suspended"}}'
+kubectl -n $NAMESPACE wait pod/strands-stash-sbx-b --for=delete --timeout=180s
+kubectl -n $NAMESPACE patch sandbox strands-stash-sbx-b --type=merge -p '{"spec":{"operatingMode":"Running"}}'
+# ... wait for the pod to be Ready, then:
+kubectl -n $NAMESPACE exec strands-stash-sbx-b -- cat /stash/note.txt
+kubectl -n $NAMESPACE patch sandbox strands-stash-sbx-b --type=merge -p '{"spec":{"shutdownTime":"<60 seconds from now>"}}'
+```
+
+```text
+sandbox.agents.x-k8s.io/strands-stash-sbx-b patched
+pod/strands-stash-sbx-b condition met
+suspended: pod gone after 31.4 s
+Suspended=True (PodTerminated)
+Ready=False (SandboxSuspended)
+sandbox.agents.x-k8s.io/strands-stash-sbx-b patched
+resumed: pod Ready after 4.6 s
+before-suspend
+now 23:11:08Z, expires 2026-12-10T23:12:08Z
+sandbox.agents.x-k8s.io/strands-stash-sbx-b patched
+Sandbox gone at 23:12:10Z
+pod/strands-stash-sbx-b condition met
+NAME                                CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS     CLAIM                                     STORAGECLASS   VOLUMEATTRIBUTESCLASS   REASON   AGE
+strands-stash-strands-stash-sbx-b   5Gi        RWX            Retain           Released   strands-stash/stash-strands-stash-sbx-b                  <unset>                          3m36s
+```
+
+(Abridged and joined: the timing lines were printed by a small wrapper that times the commands above; the `Suspended` and `Ready` lines are the Sandbox's conditions while it was suspended.) The suspend took about 30 seconds, which is the pod's termination. The resume time is the time to a Ready pod on a node that was already there.
+
+**Start time: the same as a plain pod.** `sandbox-bench.sh` creates a plain pod on session `session-b`'s claim and a Sandbox on
+`sbx-a`'s volume in turn, five times, and waits for each pod to be Ready with the same client (`kubectl get`, every
+0.5 seconds). It needs session `session-b` (`./scripts/session.sh session-b`, then delete its pod) and the volume of `sbx-a`
+(`sandbox.sh up sbx-a`, then `sandbox.sh down sbx-a`).
+
+```bash
+./scripts/sandbox-bench.sh 5
+```
+
+```text
+run 1: plain pod 8.7 s (node 534 s old), Sandbox 8.1 s (node 577 s old)
+run 2: plain pod 8.3 s (node 619 s old), Sandbox 8.3 s (node 662 s old)
+run 3: plain pod 8.3 s (node 703 s old), Sandbox 8.3 s (node 747 s old)
+run 4: plain pod 8.4 s (node 788 s old), Sandbox 8.3 s (node 831 s old)
+run 5: plain pod 8.3 s (node 872 s old), Sandbox 8.3 s (node 915 s old)
+```
+
+On a node that is already there, both take about 8 seconds. A pod that needs a new node waits for the node: a Sandbox pod
+took 68.4 and 78.9 seconds in this run, and a plain pod 77.1 seconds in an earlier run of the same script (one measurement). A
+`Sandbox` with `volumeClaimTemplates` starts a new pod each time, so it is not a faster start, and this step makes no such
+claim.
+
+Three things this step found about the Sandbox, as run here:
+
+- **The core `Sandbox` adds no network policy and no DNS setting.** The pod had `dnsPolicy=ClusterFirst`, the namespace had no
+  NetworkPolicy, and both the pod and the claim were owned by the Sandbox. The S3 Files mount worked and a file written
+  under it came back. (agent-sandbox's separate template resource has a managed network policy that
+  can be turned off; this step does not use it.)
+- **The readiness probe reads the volume.** A pod whose volume did not mount can still report Ready if its probe only
+  checks the daemon, so the probe here also runs `ls /stash`. The case of a volume that fails to mount, and the probe then failing, was
+  not tested.
+- **`sandbox.sh down` keeps the volume.** The files stay on S3 Files until the clean up. The volume's `claimRef`
+  names the claim, so the control that keeps a session's files to its own claim is the `claimRef` and the access point's root folder,
+  as in step 14.
+
+The main path is unchanged: steps 1 to 23 run plain pods, and nothing in them needs agent-sandbox. `./scripts/clean.sh`
+deletes the two Sandboxes (`sbx-a`, `sbx-b`) before the claims and volumes, and leaves agent-sandbox itself as it was.
+
 ## Good to know
 
 - **Stash is a preview release.** The page reports what version 0.1.0 did on this cluster.
@@ -2531,7 +2758,7 @@ namespace "strands-stash" deleted
 clean up complete
 ```
 
-The script deletes the pods (including `strands-stash-box` and the second session's pod), the claims and volumes of the
+The script deletes the Sandboxes of step 24 first, then the pods (including `strands-stash-box` and the second session's pod), the claims and volumes of the
 sessions, the S3 Files storage (the access points, the mount targets, the file system, its security group, its
 synchronization role, and the bucket with every object version in it, so the session files are deleted), the Pod
 Identity association, the role, the Gateway
@@ -2540,7 +2767,7 @@ bucket, both memories (and waits until their names are free again), the ECR repo
 the namespace with its Secret, each only when it
 carries the `ManagedBy=strands-stash` mark or label, and exits non-zero when it skipped or
 could not check something. A mount target cannot be tagged, so it is removed with the file system that carries
-the mark. It removes nothing else: the cluster, its runtime classes, the EFS CSI driver, its Pod Identity
+the mark. It removes nothing else: the cluster, its runtime classes, agent-sandbox, the EFS CSI driver, its Pod Identity
 association and the role `strands-stash-efs-csi-node` from the prerequisites stay as they were (remove them by
 exact name, as the prerequisites say, when nothing else on the cluster mounts through the driver). If this is the last blueprint you ran, follow the
 [hello sandbox](../../getting-started/hello-sandbox/README.md#clean-up) clean up to remove

@@ -140,10 +140,10 @@ s3f_up() {
   echo "  S3 Files file system $S3F_FS_ID is available, with its policy"
 }
 
-# s3f_session <id>: one access point rooted at /sessions/<id> and the volume and claim that use it.
-# Idempotent. Sets S3F_AP_ID.
+# s3f_session <id> [volume file]: one access point rooted at /sessions/<id> and the volume and claim that
+# use it (session-volume.yaml), or the volume alone (sandbox-volume.yaml, step 24). Idempotent. Sets S3F_AP_ID.
 s3f_session() {
-  local sid="$1" ap name="strands-stash-$1"
+  local sid="$1" ap name="strands-stash-$1" vol="${2:-session-volume.yaml}"
   [[ "$sid" =~ $S3F_ID_RE ]] || die "the session id '$sid' must be lower case letters, digits and dashes, 31 characters at most"
   s3f_names
   ap="$(aws s3files list-access-points --file-system-id "$S3F_FS_ID" \
@@ -165,9 +165,10 @@ s3f_session() {
     [[ "$(kc get pv "strands-stash-$NAMESPACE-$sid" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')" == "$SAMPLE" ]] ||
       die "volume strands-stash-$NAMESPACE-$sid exists and is not marked as this sample's; not reusing it"
   else
-    render "$SAMPLE_DIR/deploy/session-volume.yaml" | kc create -f -
+    render "$SAMPLE_DIR/deploy/$vol" | kc create -f -
   fi
-  echo "  session $sid: access point $ap, claim stash-$sid"
+  if [[ "$vol" == session-volume.yaml ]]; then echo "  session $sid: access point $ap, claim stash-$sid"
+  else echo "  session $sid: access point $ap, volume strands-stash-$NAMESPACE-$sid"; fi
 }
 
 # s3f_down: removes, in order, the access points, the mount targets, the file system, the security
