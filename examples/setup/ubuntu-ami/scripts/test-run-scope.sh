@@ -964,9 +964,17 @@ t = {x["Key"]: x["Value"] for x in b["Tags"]}
 assert t["ManagedBy"] == "ubuntu-ami-sample" and t["RunId"] == "testrun1", t
 assert sorted(b["objects"]) == ["testrun1/stage-a.tgz", "testrun1/stage-b.zip"], b
 assert set(b["config"]) == {"put-public-access-block", "put-bucket-encryption", "put-bucket-policy"}, b
+assert b["object_tagging"] == {k: "ManagedBy=ubuntu-ami-sample&RunId=testrun1" for k in b["objects"]}, b["object_tagging"]
 assert list(s["iam"]["roles"]["ubuntu-ami-sample-testrun1-build"]["Inline"]) == ["ubuntu-ami-sample-testrun1-stage-read"]
 PY
 ! grep -q 'staging create failed' "$WORK/cr-ok.log" && [ -s "$SENV" ]; ok "  ... and stage.env records the bucket" $?
+# The optional extra tag reaches the staged objects, URL-encoded (a / : @ + in a tag is not a bare query character).
+st cr-extra; cp "$WORK/cr-base.json" "$FAKE_AWS_STATE"; rm -f "$SENV"
+rc=0; EXTRA_TAG_KEY=auto-delete EXTRA_TAG_VALUE=a/b:c@d+e cr cr-extra || rc=$?
+check "ACCEPT a create with an extra tag" 0 "$rc" "$WORK/cr-extra.log" '^STAGE_BUCKET='
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); (b,)=s["s3"]["buckets"].values(); sys.exit(0 if set(b["object_tagging"].values()) == {"ManagedBy=ubuntu-ami-sample&RunId=testrun1&auto-delete=a%2Fb%3Ac%40d%2Be"} and len(b["object_tagging"]) == 2 else 1)' "$FAKE_AWS_STATE"
+ok "  ... both staged objects carry ManagedBy, RunId and the extra tag, URL-encoded" $?
+rm -f "$SENV"
 while IFS='@' read -r name rule why; do
   [ -n "$name" ] || continue
   st "$name"; cp "$WORK/cr-base.json" "$FAKE_AWS_STATE"; rm -f "$SENV"; export FAKE_AWS_FAIL="$rule"

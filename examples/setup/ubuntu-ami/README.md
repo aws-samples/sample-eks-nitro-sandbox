@@ -237,6 +237,13 @@ pins live, with a note on how each was obtained and verified. The plain-text
 | Guest image EIF, amd64 | `1.36.5/2026-11-06` | `bcbf2e9da531ffaee6691db5661c75b3564f151cb411227c5a7f9a530db72182` | [`nitro-sandbox-guest.eif`](https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/amd64/nitro-sandbox-guest.eif) in Amazon S3, with its `.sha256` sidecar |
 | Guest image disk, amd64 | `1.36.5/2026-11-06` | `08f8e6d2d032829bff9c4c4907cd44242f46bcf6b1bbc2e6aea691c82bee902c` | [`nitro-sandbox-guest-disk.img`](https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/amd64/nitro-sandbox-guest-disk.img) in Amazon S3, with its `.sha256` sidecar |
 | Firecracker and jailer | `v1.18.0` | `1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd` | [`firecracker-v1.18.0-x86_64.tgz`](https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz) on GitHub, with its `.sha256.txt` |
+| Ubuntu 24.04 EKS base AMI, arm64 | Kubernetes 1.36 | n/a (signed AMI) | The `arm64` path of the same Canonical SSM parameter, `/aws/service/canonical/ubuntu/eks/24.04/1.36/stable/current/arm64/hvm/ebs-gp3/ami-id` |
+| Nitro Sandbox runtime release, aarch64 | `0.1.4274.0` | `b1b5d62260b0a56ab6c8d04a3fd92d97a44e74781f56d87bf6eec26d013c7907` | [`nitro-sandboxes-runtime.tar.gz`](https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/nitro-sandboxes-runtime.tar.gz), with its signed [`SHA256SUM`](https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/SHA256SUM) (`5619221756c14cf90444bbabe9fa6546ac6b849f585dbbcbb59ebcf207cf7920`) and [`SHA256SUM.sig`](https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/SHA256SUM.sig), checked against the same signing key |
+| Guest image EIF, arm64 | `1.36.5/2026-11-06` | `ce4cf5a276c2378e8d5111f7b7eab29a3e3d129d8e5be720ef34915d375be3fe` | [`nitro-sandbox-guest.eif`](https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest.eif) in Amazon S3, with its `.sha256` sidecar |
+| Guest image disk, arm64 | `1.36.5/2026-11-06` | `1ba6fe4ca9448df99fc528c56b40fa48291bb88ac5a35dbf1a984b90bf86f9a2` | [`nitro-sandbox-guest-disk.img`](https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest-disk.img) in Amazon S3, with its `.sha256` sidecar |
+| Firecracker and jailer, aarch64 | `v1.18.0` | `2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2` | [`firecracker-v1.18.0-aarch64.tgz`](https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-aarch64.tgz) on GitHub, with its `.sha256.txt` |
+| Installed binaries, x86_64 | shim, `firecracker`, `jailer` | `fe86bb80bdd69443135300105ce20bc2d1e6f24ef97591f9a5da7ab56a3c67c3`, `b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba`, `ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460` | Members of the two archives above; installed to `/usr/sbin/containerd-shim-nitro-sandbox-v2`, `/usr/bin/firecracker`, `/usr/bin/jailer` |
+| Installed binaries, arm64 | shim, `firecracker`, `jailer` | `1350961e87657f6519d91e581d8cf3f8e09f58b673a9608cca61c930ac084df9`, `6f9e08df0a0072e3e7086c51ff434c034d705845e349175a01beb3f9cc025ce3`, `7ea8f46abdc6f1d1a0b58ce89ce6ca38be8a292a43d7e61cf88275318263c540` | Members of the two aarch64 archives above; installed to the same paths |
 | Distro packages | capability-asserted, versions recorded from the run | verified by `apt`'s signed repository metadata | Ubuntu `apt` repositories |
 
 How each pin was checked:
@@ -427,7 +434,7 @@ $ bash scripts/test-arch.sh
   PASS  REJECT NODE_ARCH=amd64 with a Graviton verification type
   PASS  ACCEPT a1, a Graviton family without a g, under arm64
 ...
-passed 150, failed 0
+passed 162, failed 0
 ```
 
 ## Build

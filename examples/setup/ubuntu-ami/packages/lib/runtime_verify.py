@@ -99,7 +99,9 @@ def lock_blocks(path):
     if arch not in ("amd64", "arm64"):
         raise Refused(f"NODE_ARCH must be amd64 or arm64, got {arch!r}")
     raw, cur = [], None
-    with open(path) as f:
+    # newline="" keeps a bare CR inside its line, and surrogateescape reads an invalid UTF-8 byte as the shell
+    # readers (raw bytes) do: one record grammar in all four readers.
+    with open(path, newline="", errors="surrogateescape") as f:
         for line in f.read().split("\n"):
             line = line[:-1] if line.endswith("\r") else line  # one trailing CR, as the shell parsers strip
             if not line:  # only an exactly empty line ends a block, as in the shell parsers

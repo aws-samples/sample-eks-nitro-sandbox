@@ -656,6 +656,7 @@ def handle(state, service, op, sub, opts):
             k_ = one(opts, "key")
             if k_ not in bk.setdefault("objects", []):
                 bk["objects"].append(k_)
+            bk.setdefault("object_tagging", {})[k_] = one(opts, "tagging", "")
             return {"ChecksumSHA256": one(opts, "checksum-sha256", "")}
         if op == "list-objects-v2":
             objs = bk.get("objects", [])

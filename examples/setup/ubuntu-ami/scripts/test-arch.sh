@@ -279,6 +279,16 @@ for p in sh_src bn_src rv_src vi_src; do
   t "REJECT $p: status= with an empty value" 1 'empty value: status=' "$p" "$WORK/empty-status.lock"
   t "REJECT $p: id= with an empty value" 1 'empty value: id=' "$p" "$WORK/empty-id.lock"
 done
+# Raw records in every reader: a bare CR is a character of its line (not a line end), and an invalid UTF-8 byte
+# in an ignored line is no error.
+sed '/^id=runtime-release$/,/^$/s/^source=.*/source=a\rb/' "$LOCK" > "$WORK/cr-in-value.lock"
+awk -v RS= -v ORS= '{ printf "%s%s", (NR > 1 ? "\r" : ""), $0 } END { printf "\n" }' "$LOCK" > "$WORK/bare-cr-sep.lock"
+{ printf '# a comment with an invalid UTF-8 byte \377\n'; cat "$LOCK"; } > "$WORK/bad-utf8.lock"
+for p in sh_src bn_src rv_src vi_src; do
+  t "ACCEPT $p: source=a<CR>b keeps its CR" 0 '^a.b$' "$p" "$WORK/cr-in-value.lock"
+  t "REJECT $p: blocks joined by a bare CR are one block with repeated keys" 1 'repeats [a-z_]+=' "$p" "$WORK/bare-cr-sep.lock"
+  t "ACCEPT $p: an invalid UTF-8 byte in an ignored comment" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' "$p" "$WORK/bad-utf8.lock"
+done
 t "REJECT verify-image.py: NODE_ARCH=aarch64" 1 'NODE_ARCH must be amd64 or arm64' vi aarch64 "$LOCK"
 t "ACCEPT verify-image.py reads the real lock (amd64)" 0 '^[0-9]+$' vi amd64 "$LOCK"
 t "REJECT verify-image.py: two arm64 blocks with one id" 1 'two blocks with id=runtime-shim for arm64' vi arm64 "$WORK/dup-shim.lock"
