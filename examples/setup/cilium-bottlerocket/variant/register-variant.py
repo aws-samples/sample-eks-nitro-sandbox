@@ -127,15 +127,12 @@ def git(clone, *args):
     return r.stdout.strip()
 
 
-def source_block(lock_path):
-    text = read(lock_path)
-    for block in text.split("\n\n"):
-        kv = dict(ln.split("=", 1) for ln in block.splitlines() if re.match(r"^[a-z_0-9]+=", ln))
-        if kv.get("id") == "bottlerocket-source":
-            for k in ("ref", "commit", "tag_object", "base_variant"):
-                need(re.fullmatch(r"[0-9A-Za-z._-]+", kv.get(k, "")) is not None, "E_LOCK_FILE", f"bottlerocket-source has no {k}")
-            return kv
-    raise Refused("E_LOCK_FILE", "no bottlerocket-source block")
+def source_block(blocks):
+    kv = blocks.get("bottlerocket-source")
+    need(kv is not None, "E_LOCK_FILE", "no bottlerocket-source block")
+    for k in ("ref", "commit", "tag_object", "base_variant"):
+        need(re.fullmatch(r"[0-9A-Za-z._-]+", kv.get(k, "")) is not None, "E_LOCK_FILE", f"bottlerocket-source has no {k}")
+    return kv
 
 
 def external_files(cargo_text):
@@ -148,10 +145,11 @@ def external_files(cargo_text):
     return out
 
 
-def lock_sha512(lock_path, arch):
-    """file -> sha512 of the lock blocks for arch (and all), read by the strict parser of
+def source_lock_blocks(lock_path, arch):
+    """The blocks of the lock for arch (and all), by id, from the strict parser of
     packages/lib/runtime_verify.py that the builder uses: a block with no or an unknown arch=, a
-    repeated key or a repeated id is refused here too."""
+    repeated key or a repeated id is refused here too, and one architecture never reads the
+    other's block (the Bottlerocket source pin included)."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packages", "lib"))
     try:
         import runtime_verify
@@ -159,16 +157,21 @@ def lock_sha512(lock_path, arch):
         raise Refused("E_LOCK_FILE", f"cannot read packages/lib/runtime_verify.py beside variant/: {e}", 2)
     os.environ["NODE_ARCH"] = arch
     try:
-        blocks = runtime_verify.parse_lock(lock_path)
+        return runtime_verify.parse_lock(lock_path)
     except runtime_verify.Refused as e:
         raise Refused("E_LOCK_FILE", str(e).split(": ", 2)[-1], e.code)
+
+
+def lock_sha512(blocks):
     return {b["file"]: b["sha512"] for b in blocks.values() if "file" in b and "sha512" in b}
 
 
 def cmd_apply(a):
     need(re.fullmatch(r"[1-9][0-9]{0,2}", a.slots or "") is not None and 1 <= int(a.slots) <= 250,
          "E_INPUT_SANDBOX_SLOTS", f"--slots must be an integer from 1 to 250, got {a.slots!r}")
-    src = source_block(a.lock)
+    need(a.arch in ("amd64", "arm64"), "E_NODE_ARCH", f"--arch must be amd64 or arm64, got {a.arch!r}")
+    blocks = source_lock_blocks(a.lock, a.arch)
+    src = source_block(blocks)
     need(src["base_variant"] == BASE, "E_LOCK_FILE", f"base_variant is {src['base_variant']}, not {BASE}")
     c = a.clone
     need(git(c, "rev-parse", "HEAD") == src["commit"], "E_CLONE_COMMIT", f"the clone is not at {src['commit']}")
@@ -187,11 +190,10 @@ def cmd_apply(a):
     need(made == tracked, "E_VARIANT_DIFF",
          f"the stock {BASE} Cargo.toml with the four edits is not the tracked {NEW} Cargo.toml")
 
-    need(a.arch in ("amd64", "arm64"), "E_NODE_ARCH", f"--arch must be amd64 or arm64, got {a.arch!r}")
     pkg_src = os.path.join(a.overlay, "packages", PKG)
     cargo_name = "Cargo.toml" if a.arch == "amd64" else "Cargo.arm64.toml"
     ext = external_files(read(os.path.join(pkg_src, cargo_name)))
-    pinned = lock_sha512(a.lock, a.arch)
+    pinned = lock_sha512(blocks)
     need(len(ext) == 4 and all(pinned.get(k) == v for k, v in ext.items()), "E_PACKAGE_FILES",
          "the package external-files SHA-512 values are not those of sources.lock")
 

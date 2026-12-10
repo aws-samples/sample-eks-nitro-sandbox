@@ -78,6 +78,22 @@ apply "$WORK/locknoarch.log" --slots 58
 check "REJECT a lock block with no arch=" 1 "$RC" "$WORK/locknoarch.log" '^ERROR: E_LOCK_FILE: extra: a block has no arch='
 fresh lockbadarch; sed -i '0,/^arch=amd64$/s//arch=amr64/' "$L"; apply "$WORK/lockbadarch.log" --slots 58
 check "REJECT a lock block with a misspelled arch=" 1 "$RC" "$WORK/lockbadarch.log" '^ERROR: E_LOCK_FILE: .*arch=amr64'
+# One architecture never reads the other's Bottlerocket source pin: the arm64 block pins another commit.
+dual_source() { python3 - "$L" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+b = [x for x in t.split("\n\n") if x.startswith("id=bottlerocket-source\n")][0]
+amd = b.replace("arch=all", "arch=amd64")
+arm = b.replace("arch=all", "arch=arm64")
+import re
+arm = re.sub(r"(?m)^commit=.*$", "commit=" + "a" * 40, arm)
+open(sys.argv[1], "w").write(t.replace(b, amd + "\n\n" + arm))
+PY
+}
+fresh dualsrc; dual_source; NODE_ARCH=amd64 apply "$WORK/dualsrc-amd.log" --slots 58
+check "ACCEPT apply for amd64 with an arm64 source pin of another commit in the lock (the amd64 block is the one read)" 0 "$RC" "$WORK/dualsrc-amd.log" ' ok$'
+fresh dualsrc2; dual_source; NODE_ARCH=arm64 apply "$WORK/dualsrc-arm.log" --slots 58
+check "REJECT apply for arm64 when the arm64 source block pins a commit that the clone is not at" 1 "$RC" "$WORK/dualsrc-arm.log" '^ERROR: E_CLONE_COMMIT: the clone is not at a{40}'
 
 echo "== 2/4 apply: inputs, clone and variant =========================================="
 for s in 0 251 abc 058; do
