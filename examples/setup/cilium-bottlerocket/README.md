@@ -1894,8 +1894,8 @@ is an estimate:
   one NAT gateway and one public IPv4 address.
 - The EBS volumes and snapshots add less than USD 0.10 when `clean.sh` runs on the same day.
 
-In the fresh run, `setup.sh` took 43 min 4 s. `test.sh` took 6 min 10 s, and 66 of 66
-assertions passed. `clean.sh` took 16 min 15 s. The resources of the run cost USD 1.19:
+In the earlier x86_64 run that this table measured, `setup.sh` took 43 min 4 s. `test.sh` took 6 min 10 s, and 66 of 66
+assertions passed (`test.sh` has 69 assertions now, as [Architecture](#architecture-x86_64-and-arm64) shows). `clean.sh` took 16 min 15 s. The resources of the run cost USD 1.19:
 
 ```text
 | Item | Time (UTC) | Hours | USD |
@@ -1918,6 +1918,29 @@ The cost calculation uses these `us-west-2` on-demand list prices in USD:
 - Public IPv4 address: 0.005 for each hour.
 - `m8i.xlarge`: 0.21168 for each hour. `m8i.4xlarge`: 0.84672 for each hour.
 - gp3 volumes: 0.08 for each GiB-month. Snapshots: 0.05 for each GB-month.
+
+The arm64 run used the Graviton types below. The default builder type is `m8g.4xlarge`; this run used `m7g.4xlarge` (see
+[Architecture](#architecture-x86_64-and-arm64)). The table has the resources of that run. The
+run waited about 50 minutes for `m8g.xlarge` capacity in one zone before it went on, so the EKS
+control plane and the NAT gateway have more hours than a run with no wait. The NAT data was not
+measured in this run. The run's `clean.sh` ended with "nothing left behind".
+
+```text
+| Item | Time (UTC) | Hours | USD |
+|---|---|---|---|
+| EKS control plane | 02:20:12 to 04:24:35 | 2.07 | 0.21 |
+| NAT gateway (hours) | the same | 2.07 | 0.09 |
+| Public IPv4 address | the same | 2.07 | 0.01 |
+| system node m8g.xlarge with 32 GiB gp3 | 03:12:07 to 03:59:38 | 0.79 | 0.14 |
+| sandbox node m8g.xlarge with 84 GiB gp3 | 03:38:07 to 03:56:15 | 0.30 | 0.05 |
+| builder m7g.4xlarge with 202 GiB gp3 | 03:17:15 to 03:29:55 | 0.21 | 0.14 |
+| AMI snapshots, at most 22 GB, and the gp3 volumes | to 04:24:35 | | 0.01 |
+| **Total, without NAT data** | | | **0.65** |
+```
+
+The arm64 prices are the `us-west-2` on-demand list prices that the AWS Price List API gave on
+the day of the run, in USD for each hour: `m8g.xlarge` 0.17952, `m8g.4xlarge` 0.71808 and
+`m7g.4xlarge` 0.6528.
 
 The script logs give the time ranges in the table. Each range can be a few minutes longer
 than the time that the resource existed. CloudWatch gives the NAT data.
