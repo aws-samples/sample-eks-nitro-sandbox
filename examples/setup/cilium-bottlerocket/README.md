@@ -1673,7 +1673,7 @@ other value stops every script with `E_NODE_ARCH` before anything is created.
 | Builder AMI (SSM parameter) | `al2023-ami-kernel-default-x86_64` | `al2023-ami-kernel-default-arm64` |
 | Architecture of the sandbox AMI | `x86_64` | `arm64` |
 | Runtime, guest image and Firecracker | the `arch=amd64` blocks of `packages/sources.lock` | the `arch=arm64` blocks |
-| Build tool digests | the `X86_64` and `AMD64` keys of `packer/tools.lock` | the `AARCH64` and `ARM64` keys |
+| Build tool digests | the `X86_64` and `AMD64` builder-host keys of `packer/tools.lock` (Twoliter, buildx, rustup) | the `AARCH64` and `ARM64` keys |
 | Package files of the variant | `variant/packages/nitro-sandbox/Cargo.toml` | `Cargo.arm64.toml`, installed as `Cargo.toml` |
 
 The builder has the architecture of the AMI, because Bottlerocket is built natively on it. The
@@ -1778,8 +1778,8 @@ of the x86_64 run has no counterpart here. The `test.sh` assertions do not read 
 
 **Capacity.** The default builder type for arm64 is `m8g.4xlarge`. In this run EC2 had no
 `m8g.4xlarge` capacity in two zones (`InsufficientInstanceCapacity`), so the run used a
-`m7g.4xlarge` builder (`BUILD_INSTANCE_TYPE`). The builder only builds the image; any Graviton
-type with Nitro Enclaves support and enough memory works. Put another zone first in
+`m7g.4xlarge` builder (`BUILD_INSTANCE_TYPE`). The builder only builds the image. The successful run used `m7g.4xlarge`;
+other arm64 builder families were not tested. Put another zone first in
 `AVAILABILITY_ZONES` when a zone reports it.
 
 **Not covered.** `runtimeClassName: confidential-sandbox`, mixed-architecture clusters and

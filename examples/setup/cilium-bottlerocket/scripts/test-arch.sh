@@ -37,7 +37,7 @@ cover accept E_NODE_ARCH E_ARCH_TYPE
 t2 "$WORK/badarch.log" 'echo unreachable' NODE_ARCH=x86_64
 check "REJECT NODE_ARCH=x86_64 (the values are amd64 and arm64), before anything is created" 1 "$RC" "$WORK/badarch.log" "^ERROR: E_NODE_ARCH: NODE_ARCH must be amd64 or arm64, got 'x86_64'"
 t2 "$WORK/emptyarch.log" 'echo "arch=$NODE_ARCH"' NODE_ARCH=
-check "ACCEPT an empty NODE_ARCH as the default amd64" 0 "$RC" "$WORK/emptyarch.log" '^arch=amd64$'
+check "REJECT an empty NODE_ARCH (only an unset one is the default amd64)" 1 "$RC" "$WORK/emptyarch.log" "^ERROR: E_NODE_ARCH: NODE_ARCH must be amd64 or arm64, got ''"
 t2 "$WORK/arm-on-x86.log" 'echo unreachable' NODE_ARCH=arm64 SANDBOX_INSTANCE_TYPE=m8i.xlarge
 check "REJECT a x86_64 sandbox type with NODE_ARCH=arm64" 1 "$RC" "$WORK/arm-on-x86.log" '^ERROR: E_ARCH_TYPE: SANDBOX_INSTANCE_TYPE=m8i.xlarge is a amd64 instance type, but NODE_ARCH=arm64'
 t2 "$WORK/x86-on-arm.log" 'echo unreachable' SYSTEM_INSTANCE_TYPE=m8g.xlarge

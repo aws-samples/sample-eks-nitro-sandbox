@@ -58,7 +58,7 @@ fi
 # The architecture: amd64 (x86_64, the default) or arm64 (Graviton). It is validated here, once,
 # and every script that sources this file stops on another value before it makes a call. The
 # instance type defaults follow it, and a type of the other architecture is refused.
-: "${NODE_ARCH:=amd64}"
+: "${NODE_ARCH=amd64}"   # an empty value is not the default: it stops below
 case "$NODE_ARCH" in
   amd64) : "${SYSTEM_INSTANCE_TYPE:=m8i.xlarge}"; : "${SANDBOX_INSTANCE_TYPE:=m8i.xlarge}"; : "${BUILD_INSTANCE_TYPE:=m8i.4xlarge}"
          EC2_ARCH=x86_64; BR_ARCH=x86_64; BR_SSM_ARCH=x86_64; AL2023_SSM_ARCH=x86_64 ;;
