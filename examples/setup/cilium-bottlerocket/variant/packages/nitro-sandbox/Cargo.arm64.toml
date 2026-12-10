@@ -1,0 +1,45 @@
+[package]
+name = "nitro-sandbox"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "../build.rs"
+
+[lib]
+path = "../packages.rs"
+
+# The arm64 copy of Cargo.toml: the same four files for NODE_ARCH=arm64 (register-variant.py apply
+# --arch arm64 installs it as Cargo.toml). Edit the two together.
+# The builder downloads and verifies these files before the build
+# (packages/lib/runtime_verify.py: SHA-256 and the signed SHA256SUM) and puts them in this
+# folder. buildsys then checks each SHA-512 again and does not download a file that matches.
+# The values must equal packages/sources.lock; scripts/builder/30-overlay.sh compares them.
+[[package.metadata.build-package.external-files]]
+path = "nitro-sandboxes-runtime.tar.gz"
+url = "https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/nitro-sandboxes-runtime.tar.gz"
+sha512 = "a95b29266ae6af58640183e982b15bc73e15f613d5de730c5de664c74c3a4b3c8011f4157fd3d39ecf0c9751e015c55fc562884b7d7acc90f2eea4cf64fb7414"  # pragma: allowlist secret
+force-upstream = true
+
+[[package.metadata.build-package.external-files]]
+path = "firecracker-v1.18.0-aarch64.tgz"
+url = "https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-aarch64.tgz"
+sha512 = "28e97ff632596588f2de90b8f8114838055f99ec6c321d8456469a5db61020efb4c1632e4534fa4cd7cf2b562d043ac146e851f33b853d804d76bfc6ea253668"  # pragma: allowlist secret
+force-upstream = true
+
+[[package.metadata.build-package.external-files]]
+path = "nitro-sandbox-guest.eif"
+url = "https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest.eif"
+sha512 = "7576eed8385d3c5a379870152e8b6e8fc6f3b794b4649dc065da6e82fe548ff6cad10e33df717dcf97972f47959160bebe92ed95e2704929ae2cc86c2e0bf11c"  # pragma: allowlist secret
+force-upstream = true
+
+[[package.metadata.build-package.external-files]]
+path = "nitro-sandbox-guest-disk.img"
+url = "https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest-disk.img"
+sha512 = "56ef5b396e803d211e21f1900889fd2b8dd7b5593090ce8fa6e16380dcf7aabf4fe5617a98217f5cd19c24a10ead48db6cab4036a1280fde22e5af4ccd64e085"  # pragma: allowlist secret
+force-upstream = true
+
+# RPM BuildRequires
+[build-dependencies]
+
+# RPM Requires
+[dependencies]

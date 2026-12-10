@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """register-variant.py: add the aws-k8s-1.36-nitro-sandbox variant to a Bottlerocket clone.
 
-  register-variant.py apply --clone C --overlay V --lock L --slots N
+  register-variant.py apply --clone C --overlay V --lock L --slots N --arch amd64|arm64
   register-variant.py check-lock <Cargo.lock before> <Cargo.lock after>
 
 apply, in this order, and it stops at the first refusal:
@@ -9,7 +9,9 @@ apply, in this order, and it stops at the first refusal:
   2. The stock variants/aws-k8s-1.36/Cargo.toml with the four edits below must equal the
      tracked V/variants/aws-k8s-1.36-nitro-sandbox/Cargo.toml, byte for byte. The edits are the
      name, the nitro-sandbox package, os-image-size-gib and the mempool kernel parameter.
-  3. The external-files SHA-512 values of V/packages/nitro-sandbox/Cargo.toml equal L.
+  3. The external-files SHA-512 values of V/packages/nitro-sandbox/Cargo.toml (Cargo.arm64.toml for
+     --arch arm64) equal the blocks of L for that architecture. The package gets the chosen file as
+     its Cargo.toml and no other Cargo file.
   4. It writes the variant (with the stock amispec.toml link) and the package, with
      pcie_slots = N in nitro-sandbox.toml.
   5. It applies each registration below; each one must match exactly the given number of times.
@@ -19,6 +21,7 @@ check-lock: the after file must hold the before file's packages unchanged, plus 
 two new path crates. Exit 0 accepted; 1 refused; 2 a read failed. Refusals: ERROR: E_<TAG>: ...
 """
 import argparse
+import collections
 import difflib
 import os
 import re
@@ -108,14 +111,15 @@ REGISTRATIONS = [
 
 
 def lock_blocks(path):
-    blocks = {}
+    """Every [[package]] block as (name, text), in file order: Cargo.lock can hold several versions of one crate."""
+    blocks = []
     for block in [b for b in read(path).split("\n\n") if b.strip()]:
         lines = block.strip().splitlines()
         if lines[0].strip() != "[[package]]":
             continue
         name = next((ln for ln in lines if ln.startswith("name = ")), None)
         need(name is not None, "E_LOCK_FILE", f"{path}: a package block has no name", 2)
-        blocks[name[7:].strip('"')] = "\n".join(lines)
+        blocks.append((name[7:].strip('"'), "\n".join(lines)))
     return blocks
 
 
@@ -125,15 +129,12 @@ def git(clone, *args):
     return r.stdout.strip()
 
 
-def source_block(lock_path):
-    text = read(lock_path)
-    for block in text.split("\n\n"):
-        kv = dict(ln.split("=", 1) for ln in block.splitlines() if re.match(r"^[a-z_0-9]+=", ln))
-        if kv.get("id") == "bottlerocket-source":
-            for k in ("ref", "commit", "tag_object", "base_variant"):
-                need(re.fullmatch(r"[0-9A-Za-z._-]+", kv.get(k, "")) is not None, "E_LOCK_FILE", f"bottlerocket-source has no {k}")
-            return kv
-    raise Refused("E_LOCK_FILE", "no bottlerocket-source block")
+def source_block(blocks):
+    kv = blocks.get("bottlerocket-source")
+    need(kv is not None, "E_LOCK_FILE", "no bottlerocket-source block")
+    for k in ("ref", "commit", "tag_object", "base_variant"):
+        need(re.fullmatch(r"[0-9A-Za-z._-]+", kv.get(k, "")) is not None, "E_LOCK_FILE", f"bottlerocket-source has no {k}")
+    return kv
 
 
 def external_files(cargo_text):
@@ -142,23 +143,38 @@ def external_files(cargo_text):
         p = re.search(r'^path = "([^"]+)"$', block, re.M)
         s = re.search(r'^sha512 = "([0-9a-f]{128})"(?:  # pragma: allowlist secret)?$', block, re.M)
         need(p is not None and s is not None, "E_PACKAGE_FILES", "an external-files entry has no path or sha512")
+        need(p.group(1) not in out, "E_PACKAGE_FILES", f"external-files path {p.group(1)} is listed twice")
         out[p.group(1)] = s.group(1)
     return out
 
 
-def lock_sha512(lock_path):
-    out = {}
-    for block in read(lock_path).split("\n\n"):
-        kv = dict(ln.split("=", 1) for ln in block.splitlines() if re.match(r"^[a-z_0-9]+=", ln))
-        if "file" in kv and "sha512" in kv:
-            out[kv["file"]] = kv["sha512"]
-    return out
+def source_lock_blocks(lock_path, arch):
+    """The blocks of the lock for arch (and all), by id, from the strict parser of
+    packages/lib/runtime_verify.py that the builder uses: a block with no or an unknown arch=, a
+    repeated key or a repeated id is refused here too, and one architecture never reads the
+    other's block (the Bottlerocket source pin included)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packages", "lib"))
+    try:
+        import runtime_verify
+    except ImportError as e:
+        raise Refused("E_LOCK_FILE", f"cannot read packages/lib/runtime_verify.py beside variant/: {e}", 2)
+    os.environ["NODE_ARCH"] = arch
+    try:
+        return runtime_verify.parse_lock(lock_path)
+    except runtime_verify.Refused as e:
+        raise Refused("E_LOCK_FILE", str(e).split(": ", 2)[-1], e.code)
+
+
+def lock_sha512(blocks):
+    return {b["file"]: b["sha512"] for b in blocks.values() if "file" in b and "sha512" in b}
 
 
 def cmd_apply(a):
     need(re.fullmatch(r"[1-9][0-9]{0,2}", a.slots or "") is not None and 1 <= int(a.slots) <= 250,
          "E_INPUT_SANDBOX_SLOTS", f"--slots must be an integer from 1 to 250, got {a.slots!r}")
-    src = source_block(a.lock)
+    need(a.arch in ("amd64", "arm64"), "E_NODE_ARCH", f"--arch must be amd64 or arm64, got {a.arch!r}")
+    blocks = source_lock_blocks(a.lock, a.arch)
+    src = source_block(blocks)
     need(src["base_variant"] == BASE, "E_LOCK_FILE", f"base_variant is {src['base_variant']}, not {BASE}")
     c = a.clone
     need(git(c, "rev-parse", "HEAD") == src["commit"], "E_CLONE_COMMIT", f"the clone is not at {src['commit']}")
@@ -178,8 +194,9 @@ def cmd_apply(a):
          f"the stock {BASE} Cargo.toml with the four edits is not the tracked {NEW} Cargo.toml")
 
     pkg_src = os.path.join(a.overlay, "packages", PKG)
-    ext = external_files(read(os.path.join(pkg_src, "Cargo.toml")))
-    pinned = lock_sha512(a.lock)
+    cargo_name = "Cargo.toml" if a.arch == "amd64" else "Cargo.arm64.toml"
+    ext = external_files(read(os.path.join(pkg_src, cargo_name)))
+    pinned = lock_sha512(blocks)
     need(len(ext) == 4 and all(pinned.get(k) == v for k, v in ext.items()), "E_PACKAGE_FILES",
          "the package external-files SHA-512 values are not those of sources.lock")
 
@@ -193,7 +210,11 @@ def cmd_apply(a):
     for name in sorted(os.listdir(pkg_src)):
         s = os.path.join(pkg_src, name)
         need(os.path.isfile(s) and not os.path.islink(s), "E_PACKAGE_FILES", f"{name} is not a regular file")
-        if name == "nitro-sandbox.toml":
+        if name.startswith("Cargo.") and name != cargo_name and name.endswith(".toml"):
+            continue   # the other architecture's copy
+        if name == cargo_name and name != "Cargo.toml":
+            write(os.path.join(pdir, "Cargo.toml"), read(s))
+        elif name == "nitro-sandbox.toml":
             t = replace(read(s), "pcie_slots      = @SANDBOX_SLOTS@\n", f"pcie_slots      = {a.slots}\n", 1, name)
             need("@" not in t, "E_PACKAGE_FILES", f"{name} still has a template value")
             write(os.path.join(pdir, name), t)
@@ -209,6 +230,7 @@ def cmd_apply(a):
     diff = difflib.unified_diff(read(stock_path).splitlines(True), tracked.splitlines(True),
                                 f"variants/{BASE}/Cargo.toml", f"variants/{NEW}/Cargo.toml")
     sys.stdout.write("".join(diff))
+    print(f"register-variant arch={a.arch}")
     print(f"register-variant variant={NEW} slots={a.slots} os_image_gib={sizes[0]} registrations={len(REGISTRATIONS)} ok")
 
 
@@ -219,12 +241,13 @@ def other_blocks(path):
 
 def cmd_check_lock(a):
     need(other_blocks(a.before) == other_blocks(a.after), "E_LOCK_CHANGED", "the Cargo.lock header or version changed")
-    before, after = lock_blocks(a.before), lock_blocks(a.after)
-    for name, block in before.items():
-        need(after.get(name) == block, "E_LOCK_CHANGED", f"Cargo.lock changed the package {name}")
-    added = sorted(set(after) - set(before))
+    before, after = collections.Counter(lock_blocks(a.before)), collections.Counter(lock_blocks(a.after))
+    for (name, _), n in (before - after).items():
+        need(False, "E_LOCK_CHANGED", f"Cargo.lock changed or removed the package {name}")
+    new = list((after - before).elements())
+    added = sorted(name for name, _ in new)
     need(added == sorted([VARIANT_CRATE, PKG]), "E_LOCK_CHANGED", f"Cargo.lock added {added}")
-    need(not re.search(r"^source = ", after[VARIANT_CRATE] + after[PKG], re.M), "E_LOCK_CHANGED",
+    need(not any(re.search(r"^source = ", blk, re.M) for _, blk in new), "E_LOCK_CHANGED",
          "a new crate has a registry source")
     print(f"register-variant cargo-lock added={','.join(added)} ok")
 
@@ -233,7 +256,7 @@ def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("apply")
-    for k in ("--clone", "--overlay", "--lock", "--slots"):
+    for k in ("--clone", "--overlay", "--lock", "--slots", "--arch"):
         p.add_argument(k, required=True)
     p = sp.add_parser("check-lock")
     p.add_argument("before")

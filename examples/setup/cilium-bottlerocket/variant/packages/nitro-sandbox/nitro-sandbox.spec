@@ -21,7 +21,7 @@ URL: https://docs.aws.amazon.com/eks/latest/userguide/sandboxing.html
 AutoReqProv: no
 
 Source0: nitro-sandboxes-runtime.tar.gz
-Source1: firecracker-v%{firecracker_version}-x86_64.tgz
+Source1: firecracker-v%{firecracker_version}-%{_cross_arch}.tgz
 Source2: nitro-sandbox-guest.eif
 Source3: nitro-sandbox-guest-disk.img
 Source10: nitro-sandbox.toml
@@ -32,7 +32,7 @@ Source14: 00-nitro-sandbox-eni-unmanaged.network
 Source15: nitro-sandbox-tmpfiles.conf
 Source16: nitro-sandbox-modules-load.conf
 
-ExclusiveArch: x86_64
+ExclusiveArch: x86_64 aarch64
 Requires: %{_cross_os}glibc
 Requires: %{_cross_os}libgcc
 Requires: %{_cross_os}containerd
@@ -47,12 +47,12 @@ Requires: %{_cross_os}erofs-utils
 %setup -q -c -T
 tar -xzf %{S:0} containerd-shim-nitro-sandbox-v2 nitro-sandbox-shim-logger-wrapper LICENSE ATTRIBUTION
 tar -xzf %{S:1} \
-  release-v%{firecracker_version}-x86_64/firecracker-v%{firecracker_version}-x86_64 \
-  release-v%{firecracker_version}-x86_64/jailer-v%{firecracker_version}-x86_64 \
-  release-v%{firecracker_version}-x86_64/LICENSE \
-  release-v%{firecracker_version}-x86_64/NOTICE
-mv release-v%{firecracker_version}-x86_64/LICENSE LICENSE-firecracker
-mv release-v%{firecracker_version}-x86_64/NOTICE NOTICE-firecracker
+  release-v%{firecracker_version}-%{_cross_arch}/firecracker-v%{firecracker_version}-%{_cross_arch} \
+  release-v%{firecracker_version}-%{_cross_arch}/jailer-v%{firecracker_version}-%{_cross_arch} \
+  release-v%{firecracker_version}-%{_cross_arch}/LICENSE \
+  release-v%{firecracker_version}-%{_cross_arch}/NOTICE
+mv release-v%{firecracker_version}-%{_cross_arch}/LICENSE LICENSE-firecracker
+mv release-v%{firecracker_version}-%{_cross_arch}/NOTICE NOTICE-firecracker
 
 %build
 # The build must not run with the template value: scripts/builder/30-overlay.sh writes the
@@ -64,8 +64,8 @@ if grep -q '@' %{S:10}; then exit 1; fi
 install -d %{buildroot}%{_cross_bindir}
 install -p -m 0755 containerd-shim-nitro-sandbox-v2 %{buildroot}%{_cross_bindir}/containerd-shim-nitro-sandbox-v2
 install -p -m 0755 nitro-sandbox-shim-logger-wrapper %{buildroot}%{_cross_bindir}/nitro-sandbox-shim-logger-wrapper
-install -p -m 0755 release-v%{firecracker_version}-x86_64/firecracker-v%{firecracker_version}-x86_64 %{buildroot}%{_cross_bindir}/firecracker
-install -p -m 0755 release-v%{firecracker_version}-x86_64/jailer-v%{firecracker_version}-x86_64 %{buildroot}%{_cross_bindir}/jailer
+install -p -m 0755 release-v%{firecracker_version}-%{_cross_arch}/firecracker-v%{firecracker_version}-%{_cross_arch} %{buildroot}%{_cross_bindir}/firecracker
+install -p -m 0755 release-v%{firecracker_version}-%{_cross_arch}/jailer-v%{firecracker_version}-%{_cross_arch} %{buildroot}%{_cross_bindir}/jailer
 
 install -d %{buildroot}%{_cross_datadir}/nitro-sandbox
 install -p -m 0644 %{S:2} %{buildroot}%{_cross_datadir}/nitro-sandbox/latest.eif

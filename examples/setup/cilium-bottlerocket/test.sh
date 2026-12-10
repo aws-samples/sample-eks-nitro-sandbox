@@ -114,8 +114,12 @@ instance_ami() { # instance_ami <node> <want>
 check "the system node runs the stock Bottlerocket AMI that setup.sh recorded" instance_ami "$SYSTEM_NODE" "$(state_get SYSTEM_AMI_ID)"
 check "the sandbox node runs the sandbox AMI of the run" instance_ami "$SANDBOX_NODE" "$(state_get SANDBOX_AMI_ID)"
 
+save "$OUT/node-system.json" kc get node "$SYSTEM_NODE" -o json
+check "the system node is $NODE_ARCH (label kubernetes.io/arch and nodeInfo.architecture)" pyc check-node-arch system "$OUT/node-system.json"
+
 step "3. the sandbox node: runtime, SELinux, networkd, containerd, density"
 save "$OUT/node-sandbox.json" kc get node "$SANDBOX_NODE" -o json
+check "the sandbox node is $NODE_ARCH (label kubernetes.io/arch and nodeInfo.architecture)" pyc check-node-arch sandbox "$OUT/node-sandbox.json"
 save "$OUT/configz-sandbox.json" kc get --raw "/api/v1/nodes/$SANDBOX_NODE/proxy/configz"
 probe_start "$probe" "$SANDBOX_NODE"
 probe_capture "$probe" "$OUT/probe-sandbox"
@@ -269,6 +273,10 @@ guest="$(in_pod cb-sandbox uname -rv)"; host="$(in_pod cb-ordinary-sandbox-node 
 printf 'sandbox pod  uname -rv: %s\nordinary pod uname -rv: %s\n' "$guest" "$host"
 differ() { [[ -n "$1" && -n "$2" && "$1" != "$2" ]]; }
 check "the sandbox pod has its own kernel build" differ "$guest" "$host"
+save "$OUT/uname-m-guest.txt" in_pod cb-sandbox uname -m
+save "$OUT/uname-m-node.txt" in_pod cb-ordinary-sandbox-node uname -m
+check "uname -m of the sandbox pod and of the node is the machine of $NODE_ARCH" \
+  pyc check-machine --guest "$OUT/uname-m-guest.txt" --host "$OUT/uname-m-node.txt"
 up_guest="$(in_pod cb-sandbox cut -d. -f1 /proc/uptime)"; up_host="$(in_pod cb-ordinary-sandbox-node cut -d. -f1 /proc/uptime)"
 printf 'sandbox pod uptime %ss, ordinary pod (node) uptime %ss\n' "$up_guest" "$up_host"
 younger() { [[ "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9]+$ ]] || return 2; (($1 < $2)); }

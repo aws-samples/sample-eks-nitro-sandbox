@@ -33,7 +33,8 @@ KINDS = {
     "sidecar-file": ("file", "sha256", "sha512", "sidecar"),
     "archive-member": ("archive", "member", "sha256"),
 }
-REQUIRED = ("id", "kind", "ref", "source", "status")
+REQUIRED = ("id", "kind", "ref", "arch", "source", "status")
+ARCHES = ("amd64", "arm64")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX128 = re.compile(r"[0-9a-f]{128}")
 URL = re.compile(r"(https|file)://[^\s'\"]+")
@@ -50,8 +51,17 @@ def need(cond, tag, text, code=1):
         raise Refused(tag, text, code)
 
 
+def node_arch():
+    """NODE_ARCH, the one setting that picks the architecture: amd64 (default) or arm64."""
+    arch = os.environ.get("NODE_ARCH") or "amd64"
+    need(arch in ARCHES, "E_NODE_ARCH", f"NODE_ARCH must be amd64 or arm64, got {arch!r}")
+    return arch
+
+
 def parse_lock(path):
-    """Blocks of key=value lines. An indented line continues the value before it."""
+    """Blocks of key=value lines. An indented line continues the value before it. Every block
+    names arch= (amd64, arm64 or all); only the blocks of NODE_ARCH and all are returned."""
+    want = node_arch()
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().split("\n")
@@ -80,11 +90,16 @@ def parse_lock(path):
     ids = {}
     for b in blocks:
         for k in REQUIRED:
-            need(b.get(k), "E_LOCK_FORMAT", f"a block has no {k}")
+            need(b.get(k), "E_LOCK_FORMAT", f"a block has no {k}" if k != "arch" else
+                 f"{b.get('id', '?')}: a block has no arch= (amd64, arm64 or all)")
+        need(b["arch"] in ARCHES + ("all",), "E_LOCK_ARCH",
+             f"{b['id']}: arch={b['arch']} must be amd64, arm64 or all")
+        if b["arch"] not in ("all", want):
+            continue
         need(b["kind"] in KINDS, "E_LOCK_KIND", f"{b['id']}: unknown kind {b['kind']}")
         for k in KINDS[b["kind"]]:
             need(b.get(k), "E_LOCK_FORMAT", f"{b['id']}: {k} is missing")
-        need(b["id"] not in ids, "E_LOCK_DUPLICATE_ID", f"{b['id']} twice")
+        need(b["id"] not in ids, "E_LOCK_DUPLICATE_ID", f"{b['id']} twice for {want}")
         for k in ("sha256", "manifest_sha256", "public_key_sha256"):
             if k in b:
                 need(HEX64.fullmatch(b[k]) is not None, "E_LOCK_FORMAT", f"{b['id']}: {k} is not 64 hex")
@@ -93,7 +108,7 @@ def parse_lock(path):
         if "file" in b:
             need(re.fullmatch(r"[A-Za-z0-9._-]+", b["file"]) is not None, "E_LOCK_FORMAT", f"{b['id']}: bad file name")
         ids[b["id"]] = b
-    for b in blocks:
+    for b in ids.values():
         if b["kind"] == "archive-member":
             need(b["archive"] in ids and ids[b["archive"]]["kind"] in ("signed-archive", "sidecar-file"),
                  "E_LOCK_FORMAT", f"{b['id']}: archive {b['archive']} is not a file block")

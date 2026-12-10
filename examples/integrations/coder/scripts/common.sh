@@ -48,6 +48,7 @@ step() { printf '\n== %s ==\n' "$*"; }
 [[ "$NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "NAMESPACE '$NAMESPACE' is not a valid namespace name"
 [[ "$WORKSPACE_NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "WORKSPACE_NAMESPACE '$WORKSPACE_NAMESPACE' is not a valid namespace name"
 [[ "$NAMESPACE" != "$WORKSPACE_NAMESPACE" ]] || die "NAMESPACE and WORKSPACE_NAMESPACE must differ"
+[[ -z "$KUBE_CONTEXT" || "$KUBE_CONTEXT" =~ ^[A-Za-z0-9][A-Za-z0-9@._:/=-]*$ ]] || die "KUBE_CONTEXT '$KUBE_CONTEXT' is not a kube context name"
 [[ "$CLUSTER_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]] || die "CLUSTER_NAME '$CLUSTER_NAME' is not a valid EKS cluster name"
 [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS_REGION '$AWS_REGION' is not a Region name"
 [[ "$BEDROCK_MODEL_ID" =~ ^[a-z0-9][a-z0-9.:-]*$ ]] || die "BEDROCK_MODEL_ID '$BEDROCK_MODEL_ID' is not an inference profile ID"
@@ -210,6 +211,26 @@ state_load() {
   for k in VPC_ID ALB_SG_ID ALB_ARN VPC_ORIGIN_ID CF_SG_ID DISTRIBUTION_ID DOMAIN; do
     [[ -n "${!k}" ]] || printf -v "$k" '%s' "$(state_get "$k")"
   done
+}
+# The state file belongs to one install: this cluster, Region and pair of namespaces. A file
+# left by another install holds that install's ids, and a clean up that read them would
+# delete that install's distribution and load balancer, so setup replaces such a file and
+# clean up ignores it (and finds the blueprint's resources by name instead).
+STATE_INSTALL="$CLUSTER_NAME/$AWS_REGION/$NAMESPACE/$WORKSPACE_NAMESPACE"
+state_is_ours() { [[ -f "$STATE_FILE" && "$(state_get INSTALL)" == "$STATE_INSTALL" ]]; }
+# state_begin : setup only. Starts a state file for this install, keeping an earlier file of
+# the same install so a run that stopped part way can pick up where it was. The names are
+# recorded for the page's commands, which read this file.
+state_begin() {
+  if [[ -f "$STATE_FILE" ]] && ! state_is_ours; then
+    echo "$(rel "$STATE_FILE") belongs to another install ($(state_get INSTALL)); starting a new one"
+    rm -f "$STATE_FILE" || die "could not remove $(rel "$STATE_FILE")"
+  fi
+  state_set INSTALL "$STATE_INSTALL"
+  state_set CLUSTER_NAME "$CLUSTER_NAME"; state_set AWS_REGION "$AWS_REGION"
+  state_set NAMESPACE "$NAMESPACE"; state_set WORKSPACE_NAMESPACE "$WORKSPACE_NAMESPACE"
+  # The context in use, also when .env leaves it empty, so the page's commands reach this cluster.
+  state_set KUBE_CONTEXT "${KUBE_CONTEXT:-$(kc_cluster config current-context)}"
 }
 
 # ---- Kubernetes ownership --------------------------------------------------------------
@@ -394,13 +415,34 @@ role_holds_only_bedrock() {
   [[ -z "$extra" ]] || die "IAM role $ROLE_NAME has inline policies other than bedrock-invoke ($extra); delete them, or delete the role, then run ./scripts/setup.sh again"
 }
 
+# restore_files_from_secret <name> <--from-file=key=path>... : the Secret already holds the
+# values the cluster uses. A local file that is missing, or was generated again because
+# LOCAL_DIR was deleted or setup ran from another clone, would show a password that does not
+# work, so the file is rewritten from the Secret (mode 600, no trailing newline).
+restore_files_from_secret() {
+  local name=$1 spec key path want have
+  shift
+  for spec in "$@"; do
+    key="${spec#--from-file=}"; path="${key#*=}"; key="${key%%=*}"
+    want="$(kc get secret "$name" -o go-template="{{index .data \"$key\" | base64decode}}")" \
+      || die "could not read key $key of secret/$name"
+    [[ -n "$want" ]] || die "key $key of secret/$name is empty; not writing it over $(rel "$path")"
+    have="$(cat "$path" 2>/dev/null || true)"
+    [[ "$have" == "$want" ]] && continue
+    ( umask 077; printf '%s' "$want" >"$path" ) || die "could not write $(rel "$path")"
+    chmod 600 "$path" || die "could not set mode 600 on $(rel "$path")"
+    echo "  $(rel "$path") did not match secret/$name; rewrote it from the Secret"
+  done
+}
+
 # secret_from_files <name> <--from-file=...>... : create a Secret once, labelled.
 secret_from_files() {
   local name=$1 rc=0
   shift
   resource_exists kc "secret/$name" || rc=$?
   case $rc in
-    0) echo "secret/$name already exists; keeping it"; return 0 ;;
+    0) echo "secret/$name already exists; keeping it"
+       restore_files_from_secret "$name" "$@"; return 0 ;;
     2) die "could not read secret/$name" ;;
   esac
   kc create secret generic "$name" "$@" >/dev/null || die "could not create secret/$name"
@@ -476,6 +518,28 @@ wait_url() {
   echo "$1 answers $2"
 }
 
+# kexec <deploy> <container> <args...> : kubectl exec into a pod, standard input passed on.
+# A pod on a node that is only seconds old can answer "error dialing backend: tls: internal
+# error" because the kubelet's serving certificate is not issued yet. Nothing has run in the
+# pod then, so the call is repeated, for up to 5 minutes; any other failure, or the last
+# one, is printed and returned.
+kexec() {
+  local d=$1 c=$2 input err out rc start=$SECONDS
+  shift 2
+  input="$(cat)"
+  err="$(mktemp)" || die "could not make a temporary file"
+  while :; do
+    rc=0
+    out="$(printf '%s' "$input" | kc exec -i "$d" -c "$c" -- "$@" 2>"$err")" || rc=$?
+    if [[ $rc -eq 0 ]]; then cat "$err" >&2; rm -f "$err"; printf '%s' "$out"; [[ -z "$out" ]] || echo; return 0; fi
+    if grep -qF 'error dialing backend: tls: internal error' "$err" && (( SECONDS - start < 300 )); then
+      echo "  $d is not reachable yet (the node's kubelet certificate may still be issued); trying again in 10 seconds" >&2
+      sleep 10; continue
+    fi
+    cat "$err" >&2; rm -f "$err"; return $rc
+  done
+}
+
 # in_coder <program> [args] : run a shell program inside the coderd container. The program
 # text holds no secret; anything secret arrives on standard input.
-in_coder() { kc exec -i deploy/coder -c coder -- sh -c "$@"; }
+in_coder() { kexec deploy/coder coder sh -c "$@"; }

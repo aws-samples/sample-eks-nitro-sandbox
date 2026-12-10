@@ -87,7 +87,9 @@ such as AWS KMS would check before releasing a secret, but this blueprint does n
 | [`policy/confidential-profile.yaml`](policy/confidential-profile.yaml) | The generator profile: the confidential posture, reduced for the preview guest schema |
 | [`policy/policy.generated.yaml`](policy/policy.generated.yaml) | The generated Cedar policy, committed so the page can show it without a run |
 | [`scripts/setup.sh`](scripts/setup.sh) | Generate the policy, attach it, apply the pod, wait for Ready |
-| [`scripts/clean.sh`](scripts/clean.sh) | Delete the pod and the namespace, and verify they are gone |
+| [`deploy/deployment.yaml`](deploy/deployment.yaml) | The same workload as a three-replica Deployment, for the replicas section |
+| [`scripts/replicas.sh`](scripts/replicas.sh) | Generate one policy from the Deployment and run its replicas under it |
+| [`scripts/clean.sh`](scripts/clean.sh) | Delete the pods, the replicas and the namespace, and verify they are gone |
 
 ## How it works
 
@@ -380,12 +382,205 @@ cluster-wide network policy enforcement to turn on.
 A blueprint whose sandbox does need a network restricts its egress with a network policy instead;
 the [coding agent](../../getting-started/coding-agent/README.md) blueprint shows that shape.
 
+## Optional: replicas from a Deployment
+
+The generator also reads controller manifests: a Deployment, StatefulSet, DaemonSet,
+ReplicaSet, Job or CronJob (Amazon EKS User Guide, *Cedar policies*). It reads the pod
+template and writes one policy, and every replica the controller creates from that template
+carries the same policy annotation. The policy is one document, so its predicted PCR17 is one
+value for every replica, and a KMS key condition written for it covers them all.
+
+The field that needs thought is the hostname, because the default profile pins it and replica
+names are generated. A fixed `spec.hostname` in the template is copied to every replica, so the
+policy pins it exactly. Without one, each replica is named after its pod and the policy matches
+the controller's name as a prefix.
+
+*Figure 2: One policy for every replica. The operator generates one Cedar policy from the
+Deployment's pod template. Every replica carries that policy in its annotation and the same
+hostname, and the guest admits each one. A pod started from the same policy with a different
+hostname is refused when the guest sets up its sandbox.*
+
+![On the left, a Deployment document with one pod template feeds the policy generator, which produces one Cedar policy with one PCR17 for every replica. Solid arrows run from that policy into an Amazon EKS cluster in the AWS Cloud, to three Nitro sandbox replicas, each labelled admitted with hostname cedar-replicas. A red dashed arrow runs from the same policy to a fourth, dashed replica with hostname other-host, labelled refused because the guest denied SetupSandbox.](images/figure-2-replicas.png)
+
+[`deploy/deployment.yaml`](deploy/deployment.yaml) runs the same confidential
+container as `pod.yaml`, as a Deployment with three replicas. Unlike `pod.yaml`, it is not
+network-isolated: a confidential workload usually reaches a service such as AWS KMS over the
+network, so the replicas boot with one. This page ships no network policy for them; the
+[network policy](../../isolation/network-policy/README.md) blueprint shows how to restrict a
+sandbox's egress. The policy annotation goes in the
+pod template, `spec.template.metadata.annotations`, because the pods are created from the
+template:
+
+```yaml
+spec:
+  replicas: 3
+  template:
+    metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+    spec:
+      runtimeClassName: confidential-sandbox
+      hostname: cedar-replicas
+```
+
+[`scripts/replicas.sh`](scripts/replicas.sh) generates the policy from that manifest, puts it in
+the pod template, applies the workload in the `cedar-policy-sample` namespace and prints, for
+each replica, a hash of its policy annotation and the hostname the guest reports in its log.
+
+**Run the replicas with a fixed hostname.** The policy pins `context.hostname ==
+"cedar-replicas"`, and all three replicas start under it:
+
+```bash
+./scripts/replicas.sh fixed
+```
+
+```text
+== 1/3 generate one policy from the Deployment (fixed) ==
+--- Predicted PCR17 ---
+35fb6c1dbf6782e9b758e5e325b37837d495288ad262135fa11b224680256b0a74dc62a8489b4ced5284a8a431de2f09
+  the policy pins: context.hostname == "cedar-replicas"
+== 2/3 put that policy in the pod template ==
+  pod template hostname: cedar-replicas
+== 3/3 apply it and read the replicas ==
+namespace/cedar-policy-sample created
+deployment.apps/cedar-replicas created
+...
+deployment "cedar-replicas" successfully rolled out
+
+POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST                IFACES
+cedar-replicas-6868bd9c5f-2njxr  Running  41416f2424913d87  cedar-replicas                   dummy0 eth0 lo
+cedar-replicas-6868bd9c5f-8cnln  Running  41416f2424913d87  cedar-replicas                   dummy0 eth0 lo
+cedar-replicas-6868bd9c5f-v5j47  Running  41416f2424913d87  cedar-replicas                   dummy0 eth0 lo
+```
+
+Abridged: the rollout's progress lines are left out. The pod names differ, as Kubernetes
+generates them, but the policy annotation is byte for byte the same on every replica, and the
+guest of each one reports the template's hostname. The policy holds no pod name, so it does
+not change as the controller replaces pods. Each replica also has its own `eth0`: the pods
+have a network, so the policy permits egress (`context.deny_all_egress == false`) and the
+guest-metadata actions a pod with a network uses.
+
+**Run them without a fixed hostname.** Drop `spec.hostname` and the generator matches the
+Deployment's name as a prefix instead, `context.hostname like "cedar-replicas-*"`. Each replica's
+hostname is then its own pod name, and each one matches:
+
+```bash
+./scripts/replicas.sh prefix
+```
+
+```text
+== 1/3 generate one policy from the Deployment (prefix) ==
+--- Predicted PCR17 ---
+3c1a72df5163dd30a6b3390300253322ce1f079ba0915e2eed75a060ae5f6fa304e94b6dc29790359d6f33616203e4b6
+  the policy pins: context.hostname like "cedar-replicas-*"
+== 2/3 put that policy in the pod template ==
+  pod template hostname: <not set>
+== 3/3 apply it and read the replicas ==
+deployment.apps/cedar-replicas created
+...
+deployment "cedar-replicas" successfully rolled out
+
+POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST                IFACES
+cedar-replicas-647c5995ff-bk455  Running  f364663274225a1d  cedar-replicas-647c5995ff-bk455  dummy0 eth0 lo
+cedar-replicas-647c5995ff-prckx  Running  f364663274225a1d  cedar-replicas-647c5995ff-prckx  dummy0 eth0 lo
+cedar-replicas-647c5995ff-qzj6f  Running  f364663274225a1d  cedar-replicas-647c5995ff-qzj6f  dummy0 eth0 lo
+```
+
+Abridged as above. This is a different policy from the fixed-hostname one, with its own PCR17,
+and it is still one policy for all three replicas. The prefix accepts any hostname that starts
+with `cedar-replicas-`, including a pod of another workload whose name starts the same way, so a
+fixed `spec.hostname` is the tighter pin.
+
+**A StatefulSet works the same way.** Its pods are named `<name>-0`, `<name>-1` and so on, which
+the same prefix matches. The generator writes the same policy for it as for the Deployment of
+the same name: the PCR17 and the annotation hash below match the `prefix` run.
+
+```bash
+./scripts/replicas.sh statefulset
+```
+
+```text
+== 1/3 generate one policy from the StatefulSet (statefulset) ==
+--- Predicted PCR17 ---
+3c1a72df5163dd30a6b3390300253322ce1f079ba0915e2eed75a060ae5f6fa304e94b6dc29790359d6f33616203e4b6
+  the policy pins: context.hostname like "cedar-replicas-*"
+...
+partitioned roll out complete: 3 new pods have been updated...
+
+POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST                IFACES
+cedar-replicas-0                 Running  f364663274225a1d  cedar-replicas-0                 dummy0 eth0 lo
+cedar-replicas-1                 Running  f364663274225a1d  cedar-replicas-1                 dummy0 eth0 lo
+cedar-replicas-2                 Running  f364663274225a1d  cedar-replicas-2                 dummy0 eth0 lo
+```
+
+**A different hostname is refused.** Here the policy is the fixed-hostname one, and the pods are
+started with `hostname: other-host`. The guest checks the hostname when it sets up the sandbox,
+before any container is created, and denies it:
+
+```bash
+./scripts/replicas.sh mismatch
+```
+
+```text
+== 1/3 generate one policy from the Deployment (mismatch) ==
+--- Predicted PCR17 ---
+35fb6c1dbf6782e9b758e5e325b37837d495288ad262135fa11b224680256b0a74dc62a8489b4ced5284a8a431de2f09
+  the policy pins: context.hostname == "cedar-replicas"
+== 2/3 put that policy in the pod template ==
+  pod template hostname: other-host
+== 3/3 apply it and read the replicas ==
+deployment.apps/cedar-replicas created
+Waiting for deployment "cedar-replicas" rollout to finish: 0 of 3 updated replicas are available...
+error: timed out waiting for the condition
+  (not all replicas became Ready)
+
+POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST                IFACES
+cedar-replicas-5dd5657687-5bvl8  Pending  41416f2424913d87  <did not start>
+  -> policy denied SetupSandbox
+cedar-replicas-5dd5657687-rtmv9  Pending  41416f2424913d87  <did not start>
+  -> policy denied SetupSandbox
+cedar-replicas-5dd5657687-xdb42  Pending  41416f2424913d87  <did not start>
+  -> policy denied SetupSandbox
+```
+
+The pods stay in `ContainerCreating`, and their events carry the guest's decision, `policy denied
+SetupSandbox`. The same happens with the prefix policy when the template sets a hostname that does
+not start with the prefix.
+
+**Values that differ per replica.** Replicas of one template differ in their pod name, and in
+this workload the hostname is where that name reaches the policy. A field whose value Kubernetes fills in per pod at run time, such as an
+environment variable from the downward API (`valueFrom.fieldRef: metadata.name`), cannot be
+predicted, and the generator stops rather than guess it:
+
+```text
+error: policy generation failed: manifest contains dynamic env vars (valueFrom) whose values are resolved at runtime and cannot be predicted by genpolicy:
+  - container "main": env var "POD_NAME"
+Use --allow-dynamic-env (service links disabled) or --allow-additional-env (service links enabled)
+```
+
+With `--allow-dynamic-env`, the policy pins the variable's name, in `context.env_names`, and
+not its value. With that flag and a fixed hostname, three replicas of this Deployment with a
+`POD_NAME` variable started under one policy, each guest reporting the template's hostname and
+its own pod name:
+
+```text
+pod/cedar-replicas-5b78597b47-2vls2: hostname: cedar-replicas POD_NAME: cedar-replicas-5b78597b47-2vls2 replica-ready
+pod/cedar-replicas-5b78597b47-5pfgq: hostname: cedar-replicas POD_NAME: cedar-replicas-5b78597b47-5pfgq replica-ready
+pod/cedar-replicas-5b78597b47-lmz6g: hostname: cedar-replicas POD_NAME: cedar-replicas-5b78597b47-lmz6g replica-ready
+```
+
+These two blocks are from a separate run of the same Deployment with the variable added; that
+variant is not in the repository.
+
 ## Good to know
 
 - **This blueprint shows policy enforcement inside the guest only.** It makes no attestation and
   no key-release decision. The generator predicts the policy's PCR17 measurement, which an
   external verifier such as AWS KMS would check before releasing a secret, but this blueprint does
   not use it. The planned Confidential section's attested-decryption blueprints show that step.
+- **One policy per pod template.** A controller's replicas share the policy and its PCR17
+  only while they share the template. A change to the template that the policy pins, such as a
+  new image or a different hostname, needs a policy regenerated from the new template.
 - **The policy and the workload travel together.** The policy annotation is immutable on a
   running pod, so `setup.sh` recreates the pod to apply a regenerated policy. A pod left from an
   earlier run keeps enforcing the earlier policy.
@@ -407,8 +602,8 @@ the [coding agent](../../getting-started/coding-agent/README.md) blueprint shows
 Set the variables again in a new shell if needed, then remove the blueprint:
 
 ```bash
-./scripts/clean.sh                   # delete the pod and the namespace
-./scripts/clean.sh --keep-namespace  # delete the pod, keep the namespace
+./scripts/clean.sh                   # delete the pods, the replicas and the namespace
+./scripts/clean.sh --keep-namespace  # delete the pods and the replicas, keep the namespace
 ```
 
 `clean.sh` deletes the namespace only after confirming it carries this blueprint's managed-by
