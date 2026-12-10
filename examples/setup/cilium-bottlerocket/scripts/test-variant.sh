@@ -61,6 +61,16 @@ fresh archbad; apply "$WORK/archbad.log" --slots 58 --arch sparc
 check "REJECT --arch sparc" 1 "$RC" "$WORK/archbad.log" '^ERROR: E_NODE_ARCH: --arch must be amd64 or arm64'
 fresh x86onarm; cp "$O/packages/nitro-sandbox/Cargo.toml" "$O/packages/nitro-sandbox/Cargo.arm64.toml"; NODE_ARCH=arm64 apply "$WORK/x86onarm.log" --slots 58
 check "REJECT arm64 with the x86_64 Cargo file (its SHA-512 values are not the arm64 blocks')" 1 "$RC" "$WORK/x86onarm.log" '^ERROR: E_PACKAGE_FILES: '
+fresh extdup; python3 - "$O/packages/nitro-sandbox/Cargo.arm64.toml" <<'PY'
+import sys
+p = sys.argv[1]
+t = open(p).read()
+tag = "[[package.metadata.build-package.external-files]]"
+b = tag + t.split(tag)[1].split("\n\n")[0].split("\n[")[0]
+open(p, "w").write(t.rstrip("\n") + "\n\n" + b.rstrip("\n") + "\n")
+PY
+NODE_ARCH=arm64 apply "$WORK/extdup.log" --slots 58
+check "REJECT arm64 when Cargo.arm64.toml lists one external file twice" 1 "$RC" "$WORK/extdup.log" '^ERROR: E_PACKAGE_FILES: external-files path .* is listed twice'
 fresh lockdup; python3 - "$L" <<'PY'
 import sys
 t = open(sys.argv[1]).read()
@@ -178,6 +188,17 @@ s/^version = 3$/version = 4/|REJECT a Cargo.lock whose version line changed
 $a\\n[[package]]\nname = "gamma"\nversion = "0.1.0"|REJECT a Cargo.lock that adds a third crate
 /^name = "nitro-sandbox"$/a source = "registry+https://github.com/rust-lang/crates.io-index"|REJECT a new crate with a registry source
 CASES
+# Two versions of one crate (Cargo.lock allows it): a change to the first one, and a registry crate named like a new one.
+printf '# header\nversion = 3\n\n[[package]]\nname = "dup"\nversion = "1.0.0"\n\n[[package]]\nname = "dup"\nversion = "2.0.0"\n' > "$WORK/lock/dbefore"
+{ cat "$WORK/lock/dbefore"; printf '\n[[package]]\nname = "aws-k8s-1_36-nitro-sandbox"\nversion = "0.1.0"\n\n[[package]]\nname = "nitro-sandbox"\nversion = "0.1.0"\n'; } > "$WORK/lock/dafter"
+run_real "$WORK/cl-dok.log" python3 "$RV" check-lock "$WORK/lock/dbefore" "$WORK/lock/dafter"
+check "ACCEPT a Cargo.lock with two versions of one crate, both kept" 0 "$RC" "$WORK/cl-dok.log" ' ok$'
+sed 's/^version = "1.0.0"$/version = "1.0.1"/' "$WORK/lock/dafter" > "$WORK/lock/dbad"
+run_real "$WORK/cl-dbad.log" python3 "$RV" check-lock "$WORK/lock/dbefore" "$WORK/lock/dbad"
+check "REJECT a change to the first of two same-name packages" 1 "$RC" "$WORK/cl-dbad.log" '^ERROR: E_LOCK_CHANGED: '
+{ cat "$WORK/lock/dbefore"; printf '\n[[package]]\nname = "nitro-sandbox"\nversion = "9.9.9"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n\n[[package]]\nname = "aws-k8s-1_36-nitro-sandbox"\nversion = "0.1.0"\n\n[[package]]\nname = "nitro-sandbox"\nversion = "0.1.0"\n'; } > "$WORK/lock/dreg"
+run_real "$WORK/cl-dreg.log" python3 "$RV" check-lock "$WORK/lock/dbefore" "$WORK/lock/dreg"
+check "REJECT a registry crate named nitro-sandbox added before the local one" 1 "$RC" "$WORK/cl-dreg.log" '^ERROR: E_LOCK_CHANGED: '
 { cat "$WORK/lock/after"; printf '\n[[package]]\nversion = "1"\n'; } > "$WORK/lock/noname"
 run_real "$WORK/cl-noname.log" python3 "$RV" check-lock "$WORK/lock/before" "$WORK/lock/noname"
 check "REJECT a Cargo.lock package block with no name, as could not check (exit 2)" 2 "$RC" "$WORK/cl-noname.log" '^ERROR: E_LOCK_FILE: '

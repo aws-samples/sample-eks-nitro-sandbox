@@ -21,6 +21,7 @@ check-lock: the after file must hold the before file's packages unchanged, plus 
 two new path crates. Exit 0 accepted; 1 refused; 2 a read failed. Refusals: ERROR: E_<TAG>: ...
 """
 import argparse
+import collections
 import difflib
 import os
 import re
@@ -110,14 +111,15 @@ REGISTRATIONS = [
 
 
 def lock_blocks(path):
-    blocks = {}
+    """Every [[package]] block as (name, text), in file order: Cargo.lock can hold several versions of one crate."""
+    blocks = []
     for block in [b for b in read(path).split("\n\n") if b.strip()]:
         lines = block.strip().splitlines()
         if lines[0].strip() != "[[package]]":
             continue
         name = next((ln for ln in lines if ln.startswith("name = ")), None)
         need(name is not None, "E_LOCK_FILE", f"{path}: a package block has no name", 2)
-        blocks[name[7:].strip('"')] = "\n".join(lines)
+        blocks.append((name[7:].strip('"'), "\n".join(lines)))
     return blocks
 
 
@@ -141,6 +143,7 @@ def external_files(cargo_text):
         p = re.search(r'^path = "([^"]+)"$', block, re.M)
         s = re.search(r'^sha512 = "([0-9a-f]{128})"(?:  # pragma: allowlist secret)?$', block, re.M)
         need(p is not None and s is not None, "E_PACKAGE_FILES", "an external-files entry has no path or sha512")
+        need(p.group(1) not in out, "E_PACKAGE_FILES", f"external-files path {p.group(1)} is listed twice")
         out[p.group(1)] = s.group(1)
     return out
 
@@ -238,12 +241,13 @@ def other_blocks(path):
 
 def cmd_check_lock(a):
     need(other_blocks(a.before) == other_blocks(a.after), "E_LOCK_CHANGED", "the Cargo.lock header or version changed")
-    before, after = lock_blocks(a.before), lock_blocks(a.after)
-    for name, block in before.items():
-        need(after.get(name) == block, "E_LOCK_CHANGED", f"Cargo.lock changed the package {name}")
-    added = sorted(set(after) - set(before))
+    before, after = collections.Counter(lock_blocks(a.before)), collections.Counter(lock_blocks(a.after))
+    for (name, _), n in (before - after).items():
+        need(False, "E_LOCK_CHANGED", f"Cargo.lock changed or removed the package {name}")
+    new = list((after - before).elements())
+    added = sorted(name for name, _ in new)
     need(added == sorted([VARIANT_CRATE, PKG]), "E_LOCK_CHANGED", f"Cargo.lock added {added}")
-    need(not re.search(r"^source = ", after[VARIANT_CRATE] + after[PKG], re.M), "E_LOCK_CHANGED",
+    need(not any(re.search(r"^source = ", blk, re.M) for _, blk in new), "E_LOCK_CHANGED",
          "a new crate has a registry source")
     print(f"register-variant cargo-lock added={','.join(added)} ok")
 
