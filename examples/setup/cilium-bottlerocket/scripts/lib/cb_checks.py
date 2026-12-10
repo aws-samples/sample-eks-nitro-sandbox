@@ -58,10 +58,10 @@ def cmd_check_node_arch(args):
 
 
 def cmd_check_machine(args):
-    """`uname -m` of the sandbox pod's own guest kernel and of the node's kernel (an ordinary pod)
+    """`uname -m` captures (files) of the sandbox pod's own guest kernel and of the node's kernel (an ordinary pod)
     is the machine of NODE_ARCH: x86_64 or aarch64."""
     want = ARCH_NAMES[node_arch()][1]
-    got = {"guest": args.guest.strip(), "node": args.host.strip()}
+    got = {"guest": read_input(args.guest).strip(), "node": read_input(args.host).strip()}
     require(all(v == want for v in got.values()), f"uname -m: guest {got['guest']!r}, node {got['node']!r}, want {want!r} (NODE_ARCH)")
     print(f"uname -m: guest {got['guest']}, node {got['node']}")
 

@@ -108,15 +108,21 @@ check "REJECT an amd64 node with NODE_ARCH=arm64" 1 "$RC" "$WORK/na-wrong.log" '
 nc "$WORK/na-mixed.log" arm64 check-node-arch sandbox "$WORK/node-mixed.json"
 check "REJECT a node whose label says arm64 but whose nodeInfo says amd64" 1 "$RC" "$WORK/na-mixed.log" '^ERROR: E_NODE_ARCH: sandbox node: label kubernetes.io/arch='
 entry scripts/cilium_bottlerocket.py:check-machine
-nc "$WORK/cm-x86.log" amd64 check-machine --guest x86_64 --host x86_64
+printf 'x86_64\n' > "$WORK/m-x86"; printf 'aarch64\n' > "$WORK/m-arm"
+nc "$WORK/cm-x86.log" amd64 check-machine --guest "$WORK/m-x86" --host "$WORK/m-x86"
 check "ACCEPT uname -m x86_64 in the guest and on the node with NODE_ARCH=amd64" 0 "$RC" "$WORK/cm-x86.log" '^uname -m: guest x86_64, node x86_64$'
-nc "$WORK/cm-arm.log" arm64 check-machine --guest aarch64 --host aarch64
+nc "$WORK/cm-arm.log" arm64 check-machine --guest "$WORK/m-arm" --host "$WORK/m-arm"
 check "ACCEPT uname -m aarch64 in the guest and on the node with NODE_ARCH=arm64" 0 "$RC" "$WORK/cm-arm.log" '^uname -m: guest aarch64, node aarch64$'
 cover accept E_MACHINE
-nc "$WORK/cm-bad.log" arm64 check-machine --guest x86_64 --host aarch64
+nc "$WORK/cm-bad.log" arm64 check-machine --guest "$WORK/m-x86" --host "$WORK/m-arm"
 check "REJECT a x86_64 guest on an arm64 run" 1 "$RC" "$WORK/cm-bad.log" "^ERROR: E_MACHINE: uname -m: guest 'x86_64', node 'aarch64', want 'aarch64'"
-nc "$WORK/cm-bad2.log" amd64 check-machine --guest x86_64 --host aarch64
+nc "$WORK/cm-bad2.log" amd64 check-machine --guest "$WORK/m-x86" --host "$WORK/m-arm"
 check "REJECT an aarch64 node on an amd64 run" 1 "$RC" "$WORK/cm-bad2.log" "^ERROR: E_MACHINE: uname -m: guest 'x86_64', node 'aarch64', want 'x86_64'"
+
+nc "$WORK/na-missing.log" amd64 check-node-arch sandbox "$WORK/does-not-exist.json"
+check "REJECT a node capture that is missing as could not check (exit 2), never as a pass" 2 "$RC" "$WORK/na-missing.log" '^ERROR: E_NODE_ARCH_UNKNOWN: '
+nc "$WORK/cm-missing.log" amd64 check-machine --guest "$WORK/does-not-exist" --host "$WORK/m-x86"
+check "REJECT a uname -m capture that is missing as could not check (exit 2)" 2 "$RC" "$WORK/cm-missing.log" '^ERROR: E_MACHINE_UNKNOWN: '
 
 echo "== 4/4 scripts/builder/lib.sh: the builder's architecture is NODE_ARCH ========================"
 entry scripts/builder/lib.sh
