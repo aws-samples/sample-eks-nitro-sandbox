@@ -197,6 +197,21 @@ rc=0; INSTALL_HERE="$WORK/mutsample/scripts" LOCK="$WORK/locks/botharch/sources.
 [ "$(grep -c '^installed /' "$WORK/bothmut/root/etc/ubuntu-ami-sample-manifest")" = 10 ]
 ok "REJECT the mutant: it writes 10 install records, not 5, so the count check above would fail" $?
 
+# The same two-architecture shape under NODE_ARCH=arm64: the arm64 blocks hold the verified pins and the
+# amd64 blocks hold a SHA-256 no file has, so only a run that reads the arm64 blocks installs anything.
+mkdir -p "$WORK/locks/botharm"; cp -- "$WORK/lock/fixture-runtime-v1.pub" "$WORK/locks/botharm/"
+awk -v b64="$(printf 'b%.0s' $(seq 64))" 'BEGIN { RS = ""; ORS = "\n\n" }
+  /\narch=amd64(\n|$)/ { a = $0; sub(/\narch=amd64/, "\narch=arm64"); sub(/\nref=[^\n]*/, "\nref=armref"); print
+    $0 = a; sub(/\nsha256=[0-9a-f]+/, "\nsha256=" b64); print; next } { print }' \
+  "$GOOD_LOCK" > "$WORK/locks/botharm/sources.lock"
+rc=0; LOCK="$WORK/locks/botharm/sources.lock" inst arm NODE_ARCH=arm64 || rc=$?
+check "ACCEPT NODE_ARCH=arm64: the arm64 blocks are the ones read" 0 "$rc" "$WORK/arm.log" 'installed from their public sources'
+AM="$WORK/arm/root/etc/ubuntu-ami-sample-manifest"
+[ "$(grep -c '^installed /' "$AM")" = 5 ] && [ "$(grep '^installed /' "$AM" | awk '{print $2}' | sort | uniq -d | wc -l)" = 0 ]
+ok "  ... exactly five install records, one per file" $?
+rc=0; LOCK="$WORK/locks/botharm/sources.lock" inst armwrong NODE_ARCH=amd64 || rc=$?
+check "REJECT the same lock under NODE_ARCH=amd64: its amd64 blocks pin a SHA-256 no file has" 1 "$rc" "$WORK/armwrong.log" 'lists runtime\.tar\.gz as [0-9a-f]{64}, not the bbbbbbbb'
+
 echo
 echo "== 2/3 refusals before anything is installed ================================================"
 # case|VAR=value (one, or none)|lock (good when empty)|regex the log must match|description

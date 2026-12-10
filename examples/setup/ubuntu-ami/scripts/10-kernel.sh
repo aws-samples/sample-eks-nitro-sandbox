@@ -180,7 +180,10 @@ cp "/boot/config-$(uname -r)" .config || die "no /boot/config-$(uname -r): this 
                  --enable DEBUG_INFO_DWARF4 --disable DEBUG_INFO_DWARF5 \
                  --disable DEBUG_INFO_REDUCED --disable DEBUG_INFO_SPLIT \
                  --enable DEBUG_INFO_BTF --enable DEBUG_INFO_BTF_MODULES
-mapfile -t archflags < <(arch_config_flags "$(uname -m)")
+# Captured first: a failure inside `mapfile < <(...)` is lost, and the build would go on.
+archflags_text="$(arch_config_flags "$(uname -m)")" || die "unsupported kernel build architecture '$(uname -m)'"
+archflags=()
+[ -z "$archflags_text" ] || mapfile -t archflags <<<"$archflags_text"
 [ "${#archflags[@]}" -eq 0 ] || ./scripts/config "${archflags[@]}"
 make olddefconfig
 cp .config "$LOG_DIR/kernel-${KREL}.config"

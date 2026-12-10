@@ -265,6 +265,21 @@ for p in sh_src bn_src rv_src vi_src; do
   t "REJECT $p: a block that follows another with a whitespace-only line" 1 'block id=runtime-release repeats id=' "$p" "$WORK/ws-sep.lock"
 done
 
+# One grammar in all four readers: one trailing CR is stripped; a key line is [A-Za-z_][A-Za-z0-9_]*=, and any
+# other line (bad-key=, a tab-indented bad=, a comment) is ignored; an empty value is refused.
+sed 's/$/\r/' "$LOCK" > "$WORK/crlf.lock"
+sed '/^id=runtime-release$/a bad-key=1\nbad-key=2' "$LOCK" > "$WORK/bad-key.lock"
+sed '/^id=runtime-release$/a \\tbad=1\n\\tbad=2' "$LOCK" > "$WORK/tab-key.lock"
+sed '/^id=runtime-release$/a status=' "$LOCK" > "$WORK/empty-status.lock"
+{ cat "$LOCK"; printf '\nid=\narch=all\n'; } > "$WORK/empty-id.lock"
+for p in sh_src bn_src rv_src vi_src; do
+  t "ACCEPT $p: a CRLF lock reads as the LF lock does" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' "$p" "$WORK/crlf.lock"
+  t "ACCEPT $p: a repeated bad-key= is no key, so it is ignored" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' "$p" "$WORK/bad-key.lock"
+  t "ACCEPT $p: a repeated tab-indented bad= is ignored" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' "$p" "$WORK/tab-key.lock"
+  t "REJECT $p: status= with an empty value" 1 'empty value: status=' "$p" "$WORK/empty-status.lock"
+  t "REJECT $p: id= with an empty value" 1 'empty value: id=' "$p" "$WORK/empty-id.lock"
+done
+t "REJECT verify-image.py: NODE_ARCH=aarch64" 1 'NODE_ARCH must be amd64 or arm64' vi aarch64 "$LOCK"
 t "ACCEPT verify-image.py reads the real lock (amd64)" 0 '^[0-9]+$' vi amd64 "$LOCK"
 t "REJECT verify-image.py: two arm64 blocks with one id" 1 'two blocks with id=runtime-shim for arm64' vi arm64 "$WORK/dup-shim.lock"
 t "ACCEPT verify-image.py: the same duplicate lock for amd64 (the duplicate is arm64's)" 0 '^[0-9]+$' vi amd64 "$WORK/dup-shim.lock"
@@ -277,6 +292,29 @@ t "ACCEPT x86_64: no extra flag" 0 '^$' \
   bash -c 'bash "$1/10-kernel.sh" --arch-config-flags x86_64' _ "$HERE"
 t "REJECT any other machine" 1 "unsupported machine 'riscv64'" \
   bash "$HERE/10-kernel.sh" --arch-config-flags riscv64
+
+# The production path: the real arch_config_flags and the real lines that call it, cut out of 10-kernel.sh and
+# run with a stub uname, ./scripts/config and make. An unsupported machine must stop before `make olddefconfig`.
+KB="$WORK/kernel-block"; mkdir -p "$KB/scripts"
+{ echo 'set -euo pipefail'
+  echo 'die() { echo "FATAL: $*" >&2; exit 1; }'
+  echo 'uname() { echo "$FAKE_MACHINE"; }'
+  echo 'make() { echo "MAKE-CALLED $*"; }'
+  sed -n '/^arch_config_flags() {/,/^}/p' "$HERE/10-kernel.sh"
+  sed -n '/^# Captured first/,/^make olddefconfig/p' "$HERE/10-kernel.sh"
+} > "$KB/prod.sh"
+printf '#!/bin/sh\necho "CONFIG-CALLED $*"\n' > "$KB/scripts/config"; chmod +x "$KB/scripts/config"
+# The previous caller, `mapfile < <(...)`, as the mutant the test must reject.
+sed -e '/^archflags_text=/d' -e '/^archflags=()/d' -e 's|^\[ -z "\$archflags_text" \].*|mapfile -t archflags < <(arch_config_flags "$(uname -m)")|' "$KB/prod.sh" > "$KB/prod-old.sh"
+prod() { (cd "$KB" && FAKE_MACHINE="$2" bash "$1"); }
+t "ACCEPT production path: aarch64 sets EFI_ZBOOT off, then runs make olddefconfig" 0 'CONFIG-CALLED --disable EFI_ZBOOT[[:space:]]*MAKE-CALLED olddefconfig' \
+  bash -c 'prod() { (cd "$1" && FAKE_MACHINE="$3" bash "$2"); }; prod "$@" | paste -sd" "' _ "$KB" prod.sh aarch64
+t "ACCEPT production path: x86_64 adds no flag and runs make olddefconfig" 0 '^MAKE-CALLED olddefconfig$' prod prod.sh x86_64
+t "REJECT production path: riscv64 stops before make olddefconfig" 1 "FATAL: unsupported kernel build architecture 'riscv64'" prod prod.sh riscv64
+t "REJECT production path: riscv64 never prints MAKE-CALLED" 0 '^0$' \
+  bash -c 'cd "$1" && FAKE_MACHINE=riscv64 bash prod.sh 2>/dev/null | grep -c MAKE-CALLED || true' _ "$KB"
+t "REJECT mutant: the old mapfile caller does reach make olddefconfig on riscv64" 0 '^1$' \
+  bash -c 'cd "$1" && FAKE_MACHINE=riscv64 bash prod-old.sh 2>/dev/null | grep -c MAKE-CALLED || true' _ "$KB"
 
 echo
 echo "passed $pass, failed $fail"

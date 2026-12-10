@@ -42,9 +42,11 @@ _bundle_lock_read() {
       }
       bid = ""; barch = ""; bval = ""; delete keys
     }
+    { sub(/\r$/, "") }   # one trailing CR, as the Python parsers strip
     /^$/ { flush(); next }
     /^[A-Za-z_][A-Za-z0-9_]*=/ {
       k = $0; sub(/=.*/, "", k)
+      if (length($0) == length(k) + 1) bad("has an empty value: " k "=")
       if (k != "id" && bid == "") next
       if (k in keys) bad("block id=" bid " repeats " k "=")
       keys[k] = 1

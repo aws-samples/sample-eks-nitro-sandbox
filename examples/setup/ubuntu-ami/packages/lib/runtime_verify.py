@@ -89,6 +89,9 @@ def sha256(path):
     return h.hexdigest()
 
 
+KEY_LINE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
 def lock_blocks(path):
     """sources.lock as {id: {key: first-line value}}, the rule scripts/lib/common.sh's lock_field uses.
     Every block names arch= (amd64, arm64 or all); it is read only when that is NODE_ARCH (default amd64) or all."""
@@ -97,13 +100,16 @@ def lock_blocks(path):
         raise Refused(f"NODE_ARCH must be amd64 or arm64, got {arch!r}")
     raw, cur = [], None
     with open(path) as f:
-        for line in f.read().splitlines():
+        for line in f.read().split("\n"):
+            line = line[:-1] if line.endswith("\r") else line  # one trailing CR, as the shell parsers strip
             if not line:  # only an exactly empty line ends a block, as in the shell parsers
                 cur = None
                 continue
-            if line.startswith("#") or line.startswith(" ") or "=" not in line:
+            if not KEY_LINE.match(line):  # one grammar, [A-Za-z_][A-Za-z0-9_]*=; any other line is ignored
                 continue
             key, val = line.split("=", 1)
+            if val == "":
+                raise Refused(f"sources.lock has an empty value: {key}=")
             if key == "id":
                 if cur is not None:
                     raise Refused(f"sources.lock block id={cur['id']} repeats id= (no empty line before the next block)")

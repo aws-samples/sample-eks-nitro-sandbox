@@ -463,6 +463,7 @@ lock_field() { # lock_field <id> <field>
   local val
   val="$(awk -F= -v id="$1" -v field="$2" -v arch="$NODE_ARCH" '
     function flush() { if (bid == id && (barch == "all" || barch == arch) && bval != "") val = bval; bid = ""; barch = ""; bval = "" }
+    { sub(/\r$/, "") }   # one trailing CR, as the Python parsers strip
     /^$/ { flush(); next }
     $1 == "id" { bid = substr($0, 4) }
     bid == "" { next }   # a key before the id= of its block is read by no parser
@@ -480,6 +481,7 @@ lock_field() { # lock_field <id> <field>
 lock_ids_where() { # lock_ids_where <field> <value>
   awk -F= -v f="$1" -v want="$2" -v arch="$NODE_ARCH" '
     function flush() { if (bid != "" && hit && (barch == "all" || barch == arch)) print bid; bid = ""; barch = ""; hit = 0 }
+    { sub(/\r$/, "") }   # one trailing CR, as the Python parsers strip
     /^$/ { flush(); next }
     $1 == "id" { bid = substr($0, 4) }
     bid == "" { next }
@@ -501,12 +503,14 @@ lock_check() {
       else if (barch == "all" || barch == arch) { if (seen[bid]++) { printf "sources.lock has two blocks with id=%s for %s\n", bid, arch > "/dev/stderr"; bad = 1 } }
       bid = ""; barch = ""; delete keys
     }
+    { sub(/\r$/, "") }   # one trailing CR, as the Python parsers strip
     /^$/ { flush(); next }
     # A key repeated inside one block is refused: the Python parsers keep the first line and these
     # keep the last, so the stages would read different pins (or architectures) from one lock.
     # A key before the id= of its block is read by no parser. A second id= with no empty line between
     # two blocks is a repeated id=; only an exactly empty line ends a block, a whitespace-only one does not.
     $0 ~ /^[A-Za-z_][A-Za-z0-9_]*=/ {
+      if (substr($0, length($1) + 2) == "") { printf "sources.lock has an empty value: %s=\n", $1 > "/dev/stderr"; bad = 1 }
       if ($1 != "id" && bid == "") next
       if ($1 in keys) { printf "sources.lock block id=%s repeats %s=\n", bid, $1 > "/dev/stderr"; bad = 1 }
       keys[$1] = 1
