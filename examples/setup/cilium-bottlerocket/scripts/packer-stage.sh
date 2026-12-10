@@ -194,9 +194,9 @@ case "$stage" in
   fetch-verify) ssm_run fetch-verify 1600 "CB_NODE_ARCH=$NODE_ARCH bash $OVL/20-fetch-verify.sh" || exit $? ;;
   overlay) ssm_run overlay 700 "CB_SANDBOX_SLOTS=$SANDBOX_SLOTS CB_NODE_ARCH=$NODE_ARCH bash $OVL/30-overlay.sh" || exit $? ;;
   build) rc=0; ssm_run build 8700 "CB_NODE_ARCH=$NODE_ARCH bash $OVL/40-build.sh" || rc=$?; record_partition_use "$rc"; [ "$rc" = 0 ] || exit "$rc" ;;
-  write-images) ssm_run write-images 1000 "CB_OS_VOLUME_ID=$os_vol CB_DATA_VOLUME_ID=$data_vol bash $OVL/50-write-images.sh" || exit $? ;;
+  write-images) ssm_run write-images 1000 "CB_OS_VOLUME_ID=$os_vol CB_DATA_VOLUME_ID=$data_vol CB_NODE_ARCH=$NODE_ARCH bash $OVL/50-write-images.sh" || exit $? ;;
   verify-root) ssm_run verify-root 700 "CB_OS_VOLUME_ID=$os_vol CB_SANDBOX_SLOTS=$SANDBOX_SLOTS CB_NODE_ARCH=$NODE_ARCH bash $OVL/60-verify-root.sh" || exit $? ;;
-  release) ssm_run release 180 "CB_OS_VOLUME_ID=$os_vol CB_DATA_VOLUME_ID=$data_vol bash $OVL/70-release.sh" || exit $? ;;
+  release) ssm_run release 180 "CB_OS_VOLUME_ID=$os_vol CB_DATA_VOLUME_ID=$data_vol CB_NODE_ARCH=$NODE_ARCH bash $OVL/70-release.sh" || exit $? ;;
 esac
 ( set -o noclobber; printf 'stage=%s builder=%s utc=%s\n' "$stage" "$id" "$(date -u +%FT%TZ)" > "$PK/stage-$stage.done" ) \
   || die E_STAGE_REPEAT "stage $stage already ran"

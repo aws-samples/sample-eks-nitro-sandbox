@@ -235,6 +235,12 @@ stage "$WORK/wi.log" write-images
 check "ACCEPT stage write-images: the command names the OS and data volumes by ID" 0 "$RC" "$WORK/wi.log" '^packer-stage write-images command_id=[0-9a-f-]{36} status=Success$'
 grep -q "CB_OS_VOLUME_ID=$(st OS_VOLUME_ID) CB_DATA_VOLUME_ID=$(st DATA_VOLUME_ID)" "$PK/private/ssm-write-images.json"
 check "  ... with CB_OS_VOLUME_ID and CB_DATA_VOLUME_ID from the bound builder" 0 $? "$PK/private/ssm-write-images.json"
+grep -q "CB_DATA_VOLUME_ID=$(st DATA_VOLUME_ID) CB_NODE_ARCH=amd64 bash /opt/cilium-bottlerocket/overlay/scripts/builder/50-write-images.sh" "$PK/private/ssm-write-images.json"
+check "  ... and with CB_NODE_ARCH=amd64, the architecture of the run" 0 $? "$PK/private/ssm-write-images.json"
+prep; stage "$WORK/r-bind5b.log" bind; done_upto release
+stage "$WORK/rel.log" release
+grep -q "CB_NODE_ARCH=amd64 bash /opt/cilium-bottlerocket/overlay/scripts/builder/70-release.sh" "$PK/private/ssm-release.json"
+check "ACCEPT stage release: the command passes CB_NODE_ARCH=amd64, the architecture of the run" 0 $? "$PK/private/ssm-release.json"
 prep; stage "$WORK/r-bind6.log" bind; done_upto overlay
 stage "$WORK/ov.log" overlay
 grep -q "CB_SANDBOX_SLOTS=58 CB_NODE_ARCH=amd64 bash /opt/cilium-bottlerocket/overlay/scripts/builder/30-overlay.sh" "$PK/private/ssm-overlay.json"
