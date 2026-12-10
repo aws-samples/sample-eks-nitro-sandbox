@@ -18,7 +18,6 @@ spec:
         app.kubernetes.io/name: cedar-replicas
       annotations:
         karpenter.sh/do-not-disrupt: "true"
-        sandbox.amazonaws.com/network-isolated: "true"
     spec:
       runtimeClassName: confidential-sandbox
       # Every replica gets this hostname, so the policy can pin it exactly. Delete the
@@ -43,6 +42,7 @@ spec:
             - -c
             - >-
               echo "hostname: $(uname -n)";
+              echo "ifaces: $(ls /sys/class/net | tr '\n' ' ')";
               echo replica-ready;
               exec sleep 3600
           securityContext:

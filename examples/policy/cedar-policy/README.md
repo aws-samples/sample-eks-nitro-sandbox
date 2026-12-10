@@ -402,8 +402,12 @@ hostname is refused when the guest sets up its sandbox.*
 
 ![On the left, a Deployment document with one pod template feeds the policy generator, which produces one Cedar policy with one PCR17 for every replica. Solid arrows run from that policy into an Amazon EKS cluster in the AWS Cloud, to three Nitro sandbox replicas, each labelled admitted with hostname cedar-replicas. A red dashed arrow runs from the same policy to a fourth, dashed replica with hostname other-host, labelled refused because the guest denied SetupSandbox.](images/figure-2-replicas.png)
 
-[`deploy/deployment.yaml`](deploy/deployment.yaml) is the same confidential, network-isolated
-workload as `pod.yaml`, as a Deployment with three replicas. The policy annotation goes in the
+[`deploy/deployment.yaml`](deploy/deployment.yaml) runs the same confidential
+container as `pod.yaml`, as a Deployment with three replicas. Unlike `pod.yaml`, it is not
+network-isolated: a confidential workload usually reaches a service such as AWS KMS over the
+network, so the replicas boot with one. This page ships no network policy for them; the
+[network policy](../../isolation/network-policy/README.md) blueprint shows how to restrict a
+sandbox's egress. The policy annotation goes in the
 pod template, `spec.template.metadata.annotations`, because the pods are created from the
 template:
 
@@ -414,7 +418,6 @@ spec:
     metadata:
       annotations:
         karpenter.sh/do-not-disrupt: "true"
-        sandbox.amazonaws.com/network-isolated: "true"
     spec:
       runtimeClassName: confidential-sandbox
       hostname: cedar-replicas
@@ -434,7 +437,7 @@ each replica, a hash of its policy annotation and the hostname the guest reports
 ```text
 == 1/3 generate one policy from the Deployment (fixed) ==
 --- Predicted PCR17 ---
-96d3775e3c6816a7a1e15bd44b8648f58a78d93ee4e663345e706e34030e1ab3f1640e9d399c3c7842e23b4e1117be4a
+35fb6c1dbf6782e9b758e5e325b37837d495288ad262135fa11b224680256b0a74dc62a8489b4ced5284a8a431de2f09
   the policy pins: context.hostname == "cedar-replicas"
 == 2/3 put that policy in the pod template ==
   pod template hostname: cedar-replicas
@@ -444,16 +447,18 @@ deployment.apps/cedar-replicas created
 ...
 deployment "cedar-replicas" successfully rolled out
 
-POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST
-cedar-replicas-8457966cf9-6q9hf  Running  dc572e0040c73e55  cedar-replicas
-cedar-replicas-8457966cf9-lppbc  Running  dc572e0040c73e55  cedar-replicas
-cedar-replicas-8457966cf9-pq2kr  Running  dc572e0040c73e55  cedar-replicas
+POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST                IFACES
+cedar-replicas-6868bd9c5f-2njxr  Running  41416f2424913d87  cedar-replicas                   dummy0 eth0 lo
+cedar-replicas-6868bd9c5f-8cnln  Running  41416f2424913d87  cedar-replicas                   dummy0 eth0 lo
+cedar-replicas-6868bd9c5f-v5j47  Running  41416f2424913d87  cedar-replicas                   dummy0 eth0 lo
 ```
 
 Abridged: the rollout's progress lines are left out. The pod names differ, as Kubernetes
 generates them, but the policy annotation is byte for byte the same on every replica, and the
 guest of each one reports the template's hostname. The policy holds no pod name, so it does
-not change as the controller replaces pods.
+not change as the controller replaces pods. Each replica also has its own `eth0`: the pods
+have a network, so the policy permits egress (`context.deny_all_egress == false`) and the
+guest-metadata actions a pod with a network uses.
 
 **Run them without a fixed hostname.** Drop `spec.hostname` and the generator matches the
 Deployment's name as a prefix instead, `context.hostname like "cedar-replicas-*"`. Each replica's
@@ -466,7 +471,7 @@ hostname is then its own pod name, and each one matches:
 ```text
 == 1/3 generate one policy from the Deployment (prefix) ==
 --- Predicted PCR17 ---
-4e34c81068f03f529caf092ee41924d1b90fe27378ce32b89956986374d14135773f9b687d032b41266f0dcfc273e1ae
+3c1a72df5163dd30a6b3390300253322ce1f079ba0915e2eed75a060ae5f6fa304e94b6dc29790359d6f33616203e4b6
   the policy pins: context.hostname like "cedar-replicas-*"
 == 2/3 put that policy in the pod template ==
   pod template hostname: <not set>
@@ -475,10 +480,10 @@ deployment.apps/cedar-replicas created
 ...
 deployment "cedar-replicas" successfully rolled out
 
-POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST
-cedar-replicas-69558c9fc7-9tdn9  Running  56f9a03233ca786e  cedar-replicas-69558c9fc7-9tdn9
-cedar-replicas-69558c9fc7-gc4kk  Running  56f9a03233ca786e  cedar-replicas-69558c9fc7-gc4kk
-cedar-replicas-69558c9fc7-n4qj6  Running  56f9a03233ca786e  cedar-replicas-69558c9fc7-n4qj6
+POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST                IFACES
+cedar-replicas-647c5995ff-bk455  Running  f364663274225a1d  cedar-replicas-647c5995ff-bk455  dummy0 eth0 lo
+cedar-replicas-647c5995ff-prckx  Running  f364663274225a1d  cedar-replicas-647c5995ff-prckx  dummy0 eth0 lo
+cedar-replicas-647c5995ff-qzj6f  Running  f364663274225a1d  cedar-replicas-647c5995ff-qzj6f  dummy0 eth0 lo
 ```
 
 Abridged as above. This is a different policy from the fixed-hostname one, with its own PCR17,
@@ -497,15 +502,15 @@ the same name: the PCR17 and the annotation hash below match the `prefix` run.
 ```text
 == 1/3 generate one policy from the StatefulSet (statefulset) ==
 --- Predicted PCR17 ---
-4e34c81068f03f529caf092ee41924d1b90fe27378ce32b89956986374d14135773f9b687d032b41266f0dcfc273e1ae
+3c1a72df5163dd30a6b3390300253322ce1f079ba0915e2eed75a060ae5f6fa304e94b6dc29790359d6f33616203e4b6
   the policy pins: context.hostname like "cedar-replicas-*"
 ...
 partitioned roll out complete: 3 new pods have been updated...
 
-POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST
-cedar-replicas-0                 Running  56f9a03233ca786e  cedar-replicas-0
-cedar-replicas-1                 Running  56f9a03233ca786e  cedar-replicas-1
-cedar-replicas-2                 Running  56f9a03233ca786e  cedar-replicas-2
+POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST                IFACES
+cedar-replicas-0                 Running  f364663274225a1d  cedar-replicas-0                 dummy0 eth0 lo
+cedar-replicas-1                 Running  f364663274225a1d  cedar-replicas-1                 dummy0 eth0 lo
+cedar-replicas-2                 Running  f364663274225a1d  cedar-replicas-2                 dummy0 eth0 lo
 ```
 
 **A different hostname is refused.** Here the policy is the fixed-hostname one, and the pods are
@@ -519,7 +524,7 @@ before any container is created, and denies it:
 ```text
 == 1/3 generate one policy from the Deployment (mismatch) ==
 --- Predicted PCR17 ---
-96d3775e3c6816a7a1e15bd44b8648f58a78d93ee4e663345e706e34030e1ab3f1640e9d399c3c7842e23b4e1117be4a
+35fb6c1dbf6782e9b758e5e325b37837d495288ad262135fa11b224680256b0a74dc62a8489b4ced5284a8a431de2f09
   the policy pins: context.hostname == "cedar-replicas"
 == 2/3 put that policy in the pod template ==
   pod template hostname: other-host
@@ -529,12 +534,12 @@ Waiting for deployment "cedar-replicas" rollout to finish: 0 of 3 updated replic
 error: timed out waiting for the condition
   (not all replicas became Ready)
 
-POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST
-cedar-replicas-6b4d4b444c-5p2dh  Pending  dc572e0040c73e55  <did not start>
+POD                              PHASE    POLICY-SHA256     HOSTNAME-IN-GUEST                IFACES
+cedar-replicas-5dd5657687-5bvl8  Pending  41416f2424913d87  <did not start>
   -> policy denied SetupSandbox
-cedar-replicas-6b4d4b444c-75tpc  Pending  dc572e0040c73e55  <did not start>
+cedar-replicas-5dd5657687-rtmv9  Pending  41416f2424913d87  <did not start>
   -> policy denied SetupSandbox
-cedar-replicas-6b4d4b444c-rxg6x  Pending  dc572e0040c73e55  <did not start>
+cedar-replicas-5dd5657687-xdb42  Pending  41416f2424913d87  <did not start>
   -> policy denied SetupSandbox
 ```
 
@@ -559,9 +564,9 @@ not its value. With that flag and a fixed hostname, three replicas of this Deplo
 its own pod name:
 
 ```text
-pod/cedar-replicas-6d9457d7d6-bhdlt: hostname: cedar-replicas POD_NAME: cedar-replicas-6d9457d7d6-bhdlt replica-ready
-pod/cedar-replicas-6d9457d7d6-tqns6: hostname: cedar-replicas POD_NAME: cedar-replicas-6d9457d7d6-tqns6 replica-ready
-pod/cedar-replicas-6d9457d7d6-xxgd8: hostname: cedar-replicas POD_NAME: cedar-replicas-6d9457d7d6-xxgd8 replica-ready
+pod/cedar-replicas-5b78597b47-2vls2: hostname: cedar-replicas POD_NAME: cedar-replicas-5b78597b47-2vls2 replica-ready
+pod/cedar-replicas-5b78597b47-5pfgq: hostname: cedar-replicas POD_NAME: cedar-replicas-5b78597b47-5pfgq replica-ready
+pod/cedar-replicas-5b78597b47-lmz6g: hostname: cedar-replicas POD_NAME: cedar-replicas-5b78597b47-lmz6g replica-ready
 ```
 
 These two blocks are from a separate run of the same Deployment with the variable added; that

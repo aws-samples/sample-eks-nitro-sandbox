@@ -185,7 +185,7 @@ global_settings:
       expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
       path: 'examples/policy/cedar-policy/deploy/deployment.yaml'
-      reason: 'Replicas are network-isolated: no network to restrict (AGENTS.md, Security rules)'
+      reason: 'Confidential replicas keep their network, as a workload that reaches KMS would; the blueprint ships no network policy (AGENTS.md, Security rules)'
       expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
       path: 'examples/storage/ebs/deploy/statefulset-ebs.yaml'

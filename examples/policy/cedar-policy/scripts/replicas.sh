@@ -88,13 +88,15 @@ wait_for=10m
 kc rollout status "${kind,,}/$NAME" -n "$NAMESPACE" --timeout="$wait_for" || echo "  (not all replicas became Ready)"
 
 echo
-printf '%-32s %-8s %-17s %s\n' POD PHASE POLICY-SHA256 HOSTNAME-IN-GUEST
+printf '%-32s %-8s %-17s %-32s %s\n' POD PHASE POLICY-SHA256 HOSTNAME-IN-GUEST IFACES
 kc get pods -n "$NAMESPACE" -l "app.kubernetes.io/name=$NAME" -o json | jq -r '.items[]
   | [.metadata.name, .status.phase, .metadata.annotations["sandbox.amazonaws.com/policy"]] | @tsv' \
 | while IFS=$'\t' read -r pod phase ann; do
     sha="$(printf %s "$ann" | sha256sum | cut -c1-16)"
-    host="$(kc logs "$pod" -n "$NAMESPACE" -c main 2>/dev/null | sed -n 's/^hostname: //p' || true)"
-    printf '%-32s %-8s %-17s %s\n' "$pod" "$phase" "$sha" "${host:-<did not start>}"
+    log="$(kc logs "$pod" -n "$NAMESPACE" -c main 2>/dev/null || true)"
+    host="$(sed -n 's/^hostname: //p' <<<"$log")"
+    ifaces="$(sed -n 's/^ifaces: //p' <<<"$log")"
+    printf '%-32s %-8s %-17s %-32s %s\n' "$pod" "$phase" "$sha" "${host:-<did not start>}" "$ifaces"
     if [[ -z "$host" ]]; then
       kc get events -n "$NAMESPACE" --field-selector "involvedObject.name=$pod" -o json \
         | jq -r '[.items[] | select(.type == "Warning") | .message
