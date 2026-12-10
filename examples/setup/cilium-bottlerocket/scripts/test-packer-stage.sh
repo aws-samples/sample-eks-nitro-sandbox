@@ -237,6 +237,6 @@ grep -q "CB_OS_VOLUME_ID=$(st OS_VOLUME_ID) CB_DATA_VOLUME_ID=$(st DATA_VOLUME_I
 check "  ... with CB_OS_VOLUME_ID and CB_DATA_VOLUME_ID from the bound builder" 0 $? "$PK/private/ssm-write-images.json"
 prep; stage "$WORK/r-bind6.log" bind; done_upto overlay
 stage "$WORK/ov.log" overlay
-grep -q "CB_SANDBOX_SLOTS=58 bash /opt/cilium-bottlerocket/overlay/scripts/builder/30-overlay.sh" "$PK/private/ssm-overlay.json"
+grep -q "CB_SANDBOX_SLOTS=58 CB_NODE_ARCH=amd64 bash /opt/cilium-bottlerocket/overlay/scripts/builder/30-overlay.sh" "$PK/private/ssm-overlay.json"
 check "ACCEPT stage overlay: the command passes CB_SANDBOX_SLOTS=58, the one density value" 0 $? "$PK/private/ssm-overlay.json"
 finish

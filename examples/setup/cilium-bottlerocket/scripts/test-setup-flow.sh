@@ -86,6 +86,9 @@ check "REJECT a sandbox instance type without Nitro Enclaves support (m8i.large)
 world_reset; unset RUN_ID
 FAKE_FAIL='aws|ec2 describe-instance-types||RequestLimitExceeded' setup "$WORK/pre-enclave-read.log" --stop-after preflight
 check "REJECT preflight when the instance type cannot be read" 1 "$RC" "$WORK/pre-enclave-read.log" '^ERROR: E_ENCLAVE_TYPE: could not read'
+world_reset; unset RUN_ID; config_set 'SANDBOX_INSTANCE_TYPE="m8x.xlarge"'
+setup "$WORK/pre-arch.log" --stop-after preflight
+check "REJECT a sandbox type whose name looks amd64 but that EC2 lists as arm64 (m8x.xlarge), before anything is created" 1 "$RC" "$WORK/pre-arch.log" "^ERROR: E_ARCH_TYPE: SANDBOX_INSTANCE_TYPE=m8x.xlarge supports 'arm64', but NODE_ARCH=amd64 needs x86_64"
 # A malformed CLUSTER_NAME stops preflight first: before the Packer tool check, any AWS call
 # (the caller account read among them) and the run folder of reserve_run.
 world_reset; unset RUN_ID; rm -rf "$CB_RUN_DIR/runs" "$CB_RUN_DIR/current-run" "$WORK/ami-stub-name.log"; config_set 'CLUSTER_NAME="Bad_Name"'

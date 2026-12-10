@@ -218,7 +218,8 @@ def cmd_apply(a):
     diff = difflib.unified_diff(read(stock_path).splitlines(True), tracked.splitlines(True),
                                 f"variants/{BASE}/Cargo.toml", f"variants/{NEW}/Cargo.toml")
     sys.stdout.write("".join(diff))
-    print(f"register-variant variant={NEW} arch={a.arch} slots={a.slots} os_image_gib={sizes[0]} registrations={len(REGISTRATIONS)} ok")
+    print(f"register-variant arch={a.arch}")
+    print(f"register-variant variant={NEW} slots={a.slots} os_image_gib={sizes[0]} registrations={len(REGISTRATIONS)} ok")
 
 
 def other_blocks(path):

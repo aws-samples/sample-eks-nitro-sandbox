@@ -23,7 +23,7 @@ fresh() {
   cp -r "$SAMPLE_DIR_REAL/variant" "$d/overlay"
   C="$d/clone" L="$d/sources.lock" O="$d/overlay"
 }
-apply() { local log="$1"; shift; run_real "$log" python3 "$RV" apply --clone "$C" --overlay "$O" --lock "$L" "$@"; }
+apply() { local log="$1"; shift; run_real "$log" python3 "$RV" apply --clone "$C" --overlay "$O" --lock "$L" --arch "${NODE_ARCH:-amd64}" "$@"; }
 gitc() { git -C "$C" -c user.name=offline-test -c user.email=offline-test@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
 
 echo "== 1/4 apply: the good overlay ===================================================="
@@ -82,7 +82,7 @@ sed -i "s/^commit=[0-9a-f]\{40\}$/commit=$(gitc rev-parse HEAD)/" "$L"; gitc tag
 sed -i "s/^tag_object=[0-9a-f]\{40\}$/tag_object=$(gitc rev-parse refs/tags/v1.70.0)/" "$L"
 apply "$WORK/readme.log" --slots 58
 check "REJECT a registration that does not match exactly once (README.md)" 1 "$RC" "$WORK/readme.log" '^ERROR: E_EDIT: README.md'
-fresh noread; run_real "$WORK/noread.log" python3 "$RV" apply --clone "$C" --overlay "$WORK/noread/missing" --lock "$L" --slots 58
+fresh noread; run_real "$WORK/noread.log" python3 "$RV" apply --clone "$C" --overlay "$WORK/noread/missing" --lock "$L" --slots 58 --arch amd64
 check "REJECT an overlay that cannot be read, as could not check (exit 2)" 2 "$RC" "$WORK/noread.log" '^ERROR: E_READ: '
 
 echo "== 3/4 apply: the package digests (E_PACKAGE_FILES) ========================"

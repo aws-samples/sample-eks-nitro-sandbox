@@ -39,8 +39,9 @@ The AWS account must have these items:
   `us-west-2`. `setup.sh` examines this quota before it creates a resource. For the NAT
   gateway, it compares all the NAT gateways in the Region with the quota for one zone.
   Because of this, the check can stop a run when the zone has quota.
-- EC2 capacity for one `m8i.4xlarge` builder and two `m8i.xlarge` nodes. The sandbox node
-  uses Nitro Enclaves.
+- EC2 capacity for one `m8i.4xlarge` builder and two `m8i.xlarge` nodes. With `NODE_ARCH=arm64`
+  (see [Architecture: x86_64 and arm64](#architecture-x86_64-and-arm64)) it is one `m8g.4xlarge`
+  builder and two `m8g.xlarge` Graviton nodes. The sandbox node uses Nitro Enclaves.
 
 One run with the default settings and no pause costs about USD 2 at list prices. The
 blueprint creates every resource that costs money, and [Cost](#cost) gives the details.
@@ -99,8 +100,8 @@ This folder uses these releases:
 | Packer plugin for Amazon ([releases](https://github.com/hashicorp/packer-plugin-amazon/releases)) | 1.8.4 |
 | rustup, Rust toolchain and cargo-make, on the builder | rustup 1.29.3, Rust 1.100.0 and cargo-make 0.37.24 |
 | Docker buildx, the BuildKit client, on the builder ([releases](https://github.com/docker/buildx/releases)) | v0.39.1 |
-| Builder AMI | Amazon Linux 2023 x86_64, from the public SSM parameter `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64`. Each run records the AMI ID. |
-| System node AMI | The stock Bottlerocket `aws-k8s-1.36` v1.70.0 AMI, from the public SSM parameter `/aws/service/bottlerocket/aws-k8s-1.36/x86_64/1.70.0/image_id`. `setup.sh` records the AMI ID. |
+| Builder AMI | Amazon Linux 2023, from the public SSM parameter `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64` (`NODE_ARCH=amd64`) or `...-arm64` (`NODE_ARCH=arm64`). Each run records the AMI ID. |
+| System node AMI | The stock Bottlerocket `aws-k8s-1.36` v1.70.0 AMI, from the public SSM parameter `/aws/service/bottlerocket/aws-k8s-1.36/x86_64/1.70.0/image_id` (`NODE_ARCH=amd64`) or `/aws/service/bottlerocket/aws-k8s-1.36/arm64/1.70.0/image_id` (`NODE_ARCH=arm64`). `setup.sh` records the AMI ID. |
 
 Lock files hold the pins. [`packer/tools.lock`](packer/tools.lock) holds the versions and the
 digests of the build tools. [`packages/sources.lock`](packages/sources.lock) holds the

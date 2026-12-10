@@ -5,13 +5,15 @@
   {"ZoneName": "us-west-2c", "State": "available", "RegionName": "us-west-2"}
  ],
  "instance_types": {
-  "m8i.xlarge": {"NitroEnclavesSupport": "supported", "VCpuInfo": {"DefaultVCpus": 4},
+  "m8i.xlarge": {"NitroEnclavesSupport": "supported", "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]}, "VCpuInfo": {"DefaultVCpus": 4},
    "NetworkInfo": {"MaximumNetworkInterfaces": 4, "Ipv4AddressesPerInterface": 30}},
-  "m8i.4xlarge": {"NitroEnclavesSupport": "supported", "VCpuInfo": {"DefaultVCpus": 16},
+  "m8i.4xlarge": {"NitroEnclavesSupport": "supported", "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]}, "VCpuInfo": {"DefaultVCpus": 16},
    "NetworkInfo": {"MaximumNetworkInterfaces": 8, "Ipv4AddressesPerInterface": 30}},
-  "m8i.large": {"NitroEnclavesSupport": "unsupported", "VCpuInfo": {"DefaultVCpus": 2},
+  "m8x.xlarge": {"NitroEnclavesSupport": "supported", "ProcessorInfo": {"SupportedArchitectures": ["arm64"]}, "VCpuInfo": {"DefaultVCpus": 4},
+   "NetworkInfo": {"MaximumNetworkInterfaces": 4, "Ipv4AddressesPerInterface": 15}},
+  "m8i.large": {"NitroEnclavesSupport": "unsupported", "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]}, "VCpuInfo": {"DefaultVCpus": 2},
    "NetworkInfo": {"MaximumNetworkInterfaces": 3, "Ipv4AddressesPerInterface": 10}},
-  "m8i.16xlarge": {"NitroEnclavesSupport": "supported", "VCpuInfo": {"DefaultVCpus": 64},
+  "m8i.16xlarge": {"NitroEnclavesSupport": "supported", "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]}, "VCpuInfo": {"DefaultVCpus": 64},
    "NetworkInfo": {"MaximumNetworkInterfaces": 15, "Ipv4AddressesPerInterface": 50}}
  },
  "quotas": {
