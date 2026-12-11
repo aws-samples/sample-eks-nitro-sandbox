@@ -248,28 +248,39 @@ workspace carry over to the new one.
 
 **Step 3: Give the pod a role.** The pod's service account `rex` has an EKS Pod Identity
 association with one role, `rex-bedrock`, and this policy is all the role may do. Every coding
-CLI in the pod uses it: Claude Code, Pi and OpenCode call the Anthropic model with
-`bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`, and Codex calls the OpenAI
-model on Amazon Bedrock's OpenAI-compatible endpoint, which needs `bedrock-mantle:CreateInference`.
-The CLIs run in one pod for one developer, so they share one role; it grants model invocation and
-nothing else in the account. [`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json):
+CLI in the pod uses it: Claude Code, Pi and OpenCode call the Anthropic inference profile in
+`MODEL_ID` with `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`, and Codex
+calls the OpenAI model on Amazon Bedrock's OpenAI-compatible endpoint, which needs
+`bedrock-mantle:CreateInference`. The CLIs run in one pod for one developer, so they share one
+role; it grants model invocation and nothing else in the account.
+[`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json), as `setup.sh` fills it in:
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "InvokeAnthropicModelsForClaudeCodePiAndOpenCode",
+      "Sid": "InvokeTheConfiguredInferenceProfile",
       "Effect": "Allow",
       "Action": [
         "bedrock:InvokeModel",
         "bedrock:InvokeModelWithResponseStream"
       ],
-      "Resource": [
-        "arn:aws:bedrock:*:<ACCOUNT_ID>:inference-profile/*",
-        "arn:aws:bedrock:*:<ACCOUNT_ID>:application-inference-profile/*",
-        "arn:aws:bedrock:*::foundation-model/anthropic.*"
-      ]
+      "Resource": "arn:aws:bedrock:<AWS_REGION>:<ACCOUNT_ID>:inference-profile/<MODEL_ID>"
+    },
+    {
+      "Sid": "ItsAnthropicModelsThroughThatProfileOnly",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
+      "Resource": "arn:aws:bedrock:*::foundation-model/anthropic.*",
+      "Condition": {
+        "StringEquals": {
+          "bedrock:InferenceProfileArn": "arn:aws:bedrock:<AWS_REGION>:<ACCOUNT_ID>:inference-profile/<MODEL_ID>"
+        }
+      }
     },
     {
       "Sid": "OpenAIModelsOnBedrockMantleForCodex",
@@ -277,11 +288,23 @@ nothing else in the account. [`deploy/bedrock-role-policy.json`](deploy/bedrock-
       "Action": [
         "bedrock-mantle:CreateInference"
       ],
-      "Resource": "*"
+      "Resource": "arn:aws:bedrock-mantle:<AWS_REGION>:<ACCOUNT_ID>:project/*"
     }
   ]
 }
 ```
+
+The first two statements follow the pattern in the Amazon Bedrock guide's
+[prerequisites for inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html):
+the role may call one inference profile, and the foundation models behind it only through that
+profile. Claude Code sends its background tasks to the model in `ANTHROPIC_MODEL`, and OpenCode's
+`small_model` is set to the same model, so no CLI needs a second one. Choosing another model in a
+CLI (such as `/model` in Claude Code) is refused by Amazon Bedrock. To change the model, run
+`stop.sh`, set `MODEL_ID` in `.env`, and run `setup.sh` again: it writes the policy for the new
+profile and starts the pod with it, and the pod sets Pi's default model to it. The Codex statement allows `bedrock-mantle:CreateInference` in this
+account and Region for any model the account can use on that endpoint, the same resource scope as
+the AWS managed policy
+[AmazonBedrockMantleInferenceAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonBedrockMantleInferenceAccess.html).
 
 The pod has the Pod Identity credential variables and the Bedrock settings, and no model API
 key. Listing the names only:

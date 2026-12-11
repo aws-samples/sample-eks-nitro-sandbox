@@ -79,12 +79,19 @@ region = "$AWS_REGION"
 TOML
 mkdir -p "$HOME/.config/opencode"
 cat >"$HOME/.config/opencode/opencode.json" <<JSON
-{"\$schema": "https://opencode.ai/config.json", "model": "amazon-bedrock/$ANTHROPIC_MODEL", "autoupdate": false,
+{"\$schema": "https://opencode.ai/config.json", "model": "amazon-bedrock/$ANTHROPIC_MODEL",
+ "small_model": "amazon-bedrock/$ANTHROPIC_MODEL", "autoupdate": false,
  "provider": {"amazon-bedrock": {"options": {"region": "$AWS_REGION"}}}}
 JSON
-# Pi's defaults and Claude Code's first-run choices, written once; the developer's own changes stay.
-[[ -s "$KEEP/pi/agent/settings.json" ]] ||
-  printf '{"defaultProvider": "amazon-bedrock", "defaultModel": "%s"}\n' "$ANTHROPIC_MODEL" >"$KEEP/pi/agent/settings.json"
+# Pi's provider and model follow ANTHROPIC_MODEL on every start, because the pod's role may call that
+# inference profile only; Pi's other settings stay. Claude Code's first-run choices are written once.
+pi_settings="$KEEP/pi/agent/settings.json"
+[[ -s "$pi_settings" ]] || echo '{}' >"$pi_settings"
+if jq --arg m "$ANTHROPIC_MODEL" '.defaultProvider = "amazon-bedrock" | .defaultModel = $m' "$pi_settings" >"$pi_settings.new"; then
+  mv "$pi_settings.new" "$pi_settings"
+else
+  rm -f "$pi_settings.new"; log "Pi's settings.json is not JSON; left as it is"
+fi
 [[ -s "$CLAUDE_CONFIG_DIR/.claude.json" ]] ||
   printf '{"hasCompletedOnboarding": true, "theme": "dark"}\n' >"$CLAUDE_CONFIG_DIR/.claude.json"
 # Claude Code's workspace trust, recorded in its own config as projects["<path>"].hasTrustDialogAccepted.

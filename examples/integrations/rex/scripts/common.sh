@@ -28,6 +28,9 @@ load_env() {
   for v in MODEL_ID CODEX_MODEL; do
     [[ "${!v}" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$ ]] || die "$v '${!v}' is not a Bedrock model or inference profile ID"
   done
+  # The pod's role may invoke this one inference profile (deploy/bedrock-role-policy.json).
+  [[ "$MODEL_ID" =~ ^[a-z]+(-[a-z]+)?\.anthropic\. ]] ||
+    die "MODEL_ID '$MODEL_ID' is not an Anthropic inference profile ID such as us.anthropic.claude-sonnet-5-5"
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
   [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
   export CLUSTER_NAME AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION" NAMESPACE DEVELOPER

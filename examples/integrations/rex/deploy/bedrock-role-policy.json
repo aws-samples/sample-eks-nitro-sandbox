@@ -2,17 +2,27 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "InvokeAnthropicModelsForClaudeCodePiAndOpenCode",
+      "Sid": "InvokeTheConfiguredInferenceProfile",
       "Effect": "Allow",
       "Action": [
         "bedrock:InvokeModel",
         "bedrock:InvokeModelWithResponseStream"
       ],
-      "Resource": [
-        "arn:aws:bedrock:*:<ACCOUNT_ID>:inference-profile/*",
-        "arn:aws:bedrock:*:<ACCOUNT_ID>:application-inference-profile/*",
-        "arn:aws:bedrock:*::foundation-model/anthropic.*"
-      ]
+      "Resource": "arn:aws:bedrock:<AWS_REGION>:<ACCOUNT_ID>:inference-profile/<MODEL_ID>"
+    },
+    {
+      "Sid": "ItsAnthropicModelsThroughThatProfileOnly",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
+      "Resource": "arn:aws:bedrock:*::foundation-model/anthropic.*",
+      "Condition": {
+        "StringEquals": {
+          "bedrock:InferenceProfileArn": "arn:aws:bedrock:<AWS_REGION>:<ACCOUNT_ID>:inference-profile/<MODEL_ID>"
+        }
+      }
     },
     {
       "Sid": "OpenAIModelsOnBedrockMantleForCodex",
@@ -20,7 +30,7 @@
       "Action": [
         "bedrock-mantle:CreateInference"
       ],
-      "Resource": "*"
+      "Resource": "arn:aws:bedrock-mantle:<AWS_REGION>:<ACCOUNT_ID>:project/*"
     }
   ]
 }

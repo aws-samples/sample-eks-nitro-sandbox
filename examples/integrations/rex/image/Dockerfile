@@ -141,7 +141,8 @@ COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
 COPY --chmod=0644 gradle/ /opt/rex/gradle/
 
 # The run-time environment. A program Rex resumes gets the environment of a new terminal, so every
-# setting a CLI needs is here, not exported by hand. The Bedrock models can be changed in the Sandbox.
+# setting a CLI needs is here, not exported by hand. The Sandbox sets the Bedrock models from .env
+# (MODEL_ID, CODEX_MODEL), and setup.sh gives the pod's role that inference profile only.
 ENV HOME=/home/rex1 \
     REX_CONFIG=/opt/rex/init.lua \
     REX_RUNTIME_DIR=/home/rex1/.rex-run \
