@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Optional: an address Rex for iOS can reach. Adds one internet-facing Network Load Balancer for SSH
 # (port 22 to the pod's 2222) that only SOURCE_RANGES can reach, and a Route53 name for it.
-#   SOURCE_RANGES      required, comma-separated CIDRs, such as 203.0.113.10/32 (your public address)
+#   SOURCE_RANGES      required, comma-separated IPv4 addresses as /32, such as 203.0.113.10/32 (your public address)
 #   HOSTED_ZONE_ID     a public hosted zone you already have, or
 #   HOSTED_ZONE_NAME   its name, or
 #   CREATE_ZONE        a domain to create a new public hosted zone for (delegate it at your registrar)
@@ -10,18 +10,69 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 load_env
-preflight
-require_namespace
+# Each entry is one IPv4 address as a /32, so the load balancer admits single addresses only. Checked
+# before anything is called, and written back in canonical form.
 [[ -n "${SOURCE_RANGES:-}" ]] || die "set SOURCE_RANGES (for example your public address as 203.0.113.10/32)"
-SOURCE_RANGES_YAML=""
+SOURCE_RANGES_YAML="" canonical=""
 IFS=, read -r -a ranges <<<"$SOURCE_RANGES"
 for r in "${ranges[@]}"; do
-  [[ "$r" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || die "SOURCE_RANGES entry '$r' is not an IPv4 CIDR"
-  [[ "$r" == 0.0.0.0/0 ]] && die "SOURCE_RANGES must not be 0.0.0.0/0"
-  SOURCE_RANGES_YAML+="${SOURCE_RANGES_YAML:+, }\"$r\""
+  [[ "$r" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/32$ ]] ||
+    die "SOURCE_RANGES entry '$r' is not one IPv4 address as a /32, such as 203.0.113.10/32"
+  ip=""
+  for o in "${BASH_REMATCH[@]:1:4}"; do
+    (( 10#$o <= 255 )) || die "SOURCE_RANGES entry '$r' is not an IPv4 address"
+    ip+="${ip:+.}$((10#$o))"
+  done
+  [[ "$ip" != 0.0.0.0 ]] || die "SOURCE_RANGES entry '$r' is not an address"
+  SOURCE_RANGES_YAML+="${SOURCE_RANGES_YAML:+, }\"$ip/32\""; canonical+="${canonical:+,}$ip/32"
 done
+SOURCE_RANGES="$canonical"
 export SOURCE_RANGES_YAML
+preflight
+require_namespace
 SVC="$SANDBOX-ssh-public"
+
+# The hosted zone and the name are checked before anything is created, so a refusal leaves nothing behind.
+ZONE_ID="" ZONE_NAME="" ADDRESS=""
+if [[ -n "${CREATE_ZONE:-}" ]]; then
+  ZONE_NAME="${CREATE_ZONE%.}"
+  ZONE_ID="$(aws route53 list-hosted-zones-by-name --dns-name "$ZONE_NAME." \
+    --query "HostedZones[?Name=='$ZONE_NAME.' && Config.PrivateZone==\`false\`].Id | [0]" --output text)" ||
+    die "could not look up hosted zone $ZONE_NAME"
+  if [[ "$ZONE_ID" == None ]]; then
+    ZONE_ID=""   # step 2 creates it
+  else
+    require_mark "hosted zone $ZONE_NAME" "$(aws route53 list-tags-for-resource --resource-type hostedzone \
+      --resource-id "${ZONE_ID##*/}" --query "ResourceTagSet.Tags[?Key=='ManagedBy'].Value | [0]" --output text)"
+  fi
+elif [[ -n "${HOSTED_ZONE_ID:-}" ]]; then
+  ZONE_ID="$HOSTED_ZONE_ID"
+  zone="$(aws route53 get-hosted-zone --id "$ZONE_ID" --query '[HostedZone.Name, HostedZone.Config.PrivateZone]' --output text)" ||
+    die "could not read hosted zone $ZONE_ID"
+  read -r ZONE_NAME private <<<"$zone"
+  [[ "$private" == False ]] || die "hosted zone $ZONE_ID is a private zone; Rex for iOS needs a public name"
+  ZONE_NAME="${ZONE_NAME%.}"
+elif [[ -n "${HOSTED_ZONE_NAME:-}" ]]; then
+  ZONE_NAME="${HOSTED_ZONE_NAME%.}"
+  ZONE_ID="$(aws route53 list-hosted-zones-by-name --dns-name "$ZONE_NAME." \
+    --query "HostedZones[?Name=='$ZONE_NAME.' && Config.PrivateZone==\`false\`].Id | [0]" --output text)" ||
+    die "could not look up hosted zone $ZONE_NAME"
+  [[ "$ZONE_ID" != None ]] || die "no public hosted zone named $ZONE_NAME in this account"
+fi
+if [[ -n "$ZONE_NAME" ]]; then
+  ADDRESS="${RECORD_NAME:-rex-$DEVELOPER.$ZONE_NAME}"
+  [[ "$ADDRESS" == *".$ZONE_NAME" ]] || die "RECORD_NAME must be inside $ZONE_NAME"
+fi
+if [[ -n "$ZONE_ID" ]]; then
+  existing="$(aws route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" --start-record-name "$ADDRESS." \
+    --max-items 1 --query "length(ResourceRecordSets[?Name=='$ADDRESS.'])" --output text)" ||
+    die "could not read the records of hosted zone $ZONE_ID"
+  # A name that already exists is changed only when an earlier run of expose.sh recorded it as its own.
+  if [[ "$existing" != 0 ]] &&
+     ! [[ "$(state_get EXPOSE_RECORD)" == "$ADDRESS" && "$(state_get EXPOSE_ZONE_ID)" == "${ZONE_ID##*/}" ]]; then
+    die "$ADDRESS already exists in the zone and expose.sh did not create it; not changing it (set RECORD_NAME to another name)"
+  fi
+fi
 
 say "1/3 the Network Load Balancer"
 if kc_present service "$SVC" -n "$NAMESPACE"; then
@@ -53,12 +104,8 @@ for sg in $(jq -r '.SecurityGroups[]?' <<<"$lb"); do
 done
 
 say "2/3 the hosted zone"
-ZONE_ID="" ZONE_NAME=""
 if [[ -n "${CREATE_ZONE:-}" ]]; then
-  ZONE_NAME="${CREATE_ZONE%.}"
-  ZONE_ID="$(aws route53 list-hosted-zones-by-name --dns-name "$ZONE_NAME." \
-    --query "HostedZones[?Name=='$ZONE_NAME.' && Config.PrivateZone==\`false\`].Id | [0]" --output text)"
-  if [[ "$ZONE_ID" == None ]]; then
+  if [[ -z "$ZONE_ID" ]]; then
     ZONE_ID="$(aws route53 create-hosted-zone --name "$ZONE_NAME" --caller-reference "rex-$(date +%s)" \
       --hosted-zone-config Comment="rex blueprint" --query HostedZone.Id --output text)"
     aws route53 change-tags-for-resource --resource-type hostedzone --resource-id "${ZONE_ID##*/}" \
@@ -66,21 +113,9 @@ if [[ -n "${CREATE_ZONE:-}" ]]; then
     echo "  created hosted zone $ZONE_NAME. Delegate the domain to these name servers at your registrar:"
     aws route53 get-hosted-zone --id "$ZONE_ID" --query 'DelegationSet.NameServers' --output text | tr '\t' '\n' | sed 's/^/    /'
   else
-    require_mark "hosted zone $ZONE_NAME" "$(aws route53 list-tags-for-resource --resource-type hostedzone \
-      --resource-id "${ZONE_ID##*/}" --query "ResourceTagSet.Tags[?Key=='ManagedBy'].Value | [0]" --output text)"
     echo "  reusing hosted zone $ZONE_NAME, which expose.sh created"
   fi
   state_put EXPOSE_CREATED_ZONE "${ZONE_ID##*/}"
-elif [[ -n "${HOSTED_ZONE_ID:-}" ]]; then
-  ZONE_ID="$HOSTED_ZONE_ID"
-  ZONE_NAME="$(aws route53 get-hosted-zone --id "$ZONE_ID" --query HostedZone.Name --output text)" ||
-    die "could not read hosted zone $ZONE_ID"
-  ZONE_NAME="${ZONE_NAME%.}"
-elif [[ -n "${HOSTED_ZONE_NAME:-}" ]]; then
-  ZONE_NAME="${HOSTED_ZONE_NAME%.}"
-  ZONE_ID="$(aws route53 list-hosted-zones-by-name --dns-name "$ZONE_NAME." \
-    --query "HostedZones[?Name=='$ZONE_NAME.' && Config.PrivateZone==\`false\`].Id | [0]" --output text)"
-  [[ "$ZONE_ID" != None ]] || die "no public hosted zone named $ZONE_NAME in this account"
 fi
 
 say "3/3 the address"
@@ -88,12 +123,6 @@ if [[ -z "$ZONE_ID" ]]; then
   ADDRESS="$NLB_DNS"
   echo "  no hosted zone given: use the load balancer's own name"
 else
-  ADDRESS="${RECORD_NAME:-rex-$DEVELOPER.$ZONE_NAME}"
-  [[ "$ADDRESS" == *".$ZONE_NAME" ]] || die "RECORD_NAME must be inside $ZONE_NAME"
-  existing="$(aws route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" --start-record-name "$ADDRESS." \
-    --max-items 1 --query "ResourceRecordSets[?Name=='$ADDRESS.'] | [0].AliasTarget.DNSName" --output text)"
-  [[ "$existing" == None || "${existing%.}" == "dualstack.$NLB_DNS" || "${existing%.}" == "$NLB_DNS" ]] ||
-    die "$ADDRESS already exists in the zone and points elsewhere ($existing); not changing it"
   jq -n --arg n "$ADDRESS." --arg z "$LB_ZONE" --arg d "$NLB_DNS." \
     '{Comment: "rex blueprint", Changes: [{Action: "UPSERT", ResourceRecordSet: {Name: $n, Type: "A",
       AliasTarget: {HostedZoneId: $z, DNSName: $d, EvaluateTargetHealth: false}}}]}' >"$TMP_DIR/r53-upsert.json"
