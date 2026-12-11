@@ -1755,6 +1755,12 @@ global_settings:
       reason: 'Test fixture: a run-state record of placeholder names and Region, not a secret'
       expiration: '2027-12-31'
     - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
+      path: 'examples/setup/ubuntu-ami/scripts/test-run-scope.sh'
+      line_start: 838
+      line_end: 838
+      reason: 'Test fixture: a run-state record line with a placeholder cluster name, not a secret'
+      expiration: '2027-12-31'
+    - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
       path: 'examples/setup/ubuntu-ami/scripts/test-setup-flow.sh'
       line_start: 478
       line_end: 478

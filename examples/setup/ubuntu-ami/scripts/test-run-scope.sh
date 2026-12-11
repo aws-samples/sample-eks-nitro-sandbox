@@ -835,6 +835,16 @@ done
 printf '%s\n' "${REC_GOOD/NODE_ARCH=amd64/NODE_ARCH=arm64}" > "$RD/run-state.env"
 AWS_REGION=us-east-1 cl_refused cl-arm-otherregion "REJECT clean.sh of an arm64 record with another AWS_REGION" \
   'has AWS_REGION=us-west-2, but this run has AWS_REGION=us-east-1' --delete-aws-resources --run-id testrun1
+{ printf 'CLUSTER_NAME=another-cluster\n'; printf '%s\n' "$REC_GOOD"; } > "$RD/run-state.env"
+cl_refused cl-dup-cluster "REJECT clean.sh when the record repeats CLUSTER_NAME (another cluster first, the run's last)" \
+  'has 2 CLUSTER_NAME lines' --dry-run --run-id testrun1
+{ printf 'AWS_REGION=\n'; printf '%s\n' "$REC_GOOD"; } > "$RD/run-state.env"
+cl_refused cl-dup-region "REJECT clean.sh when the record repeats AWS_REGION (empty first)" \
+  'has 2 AWS_REGION lines' --delete-aws-resources --run-id testrun1
+{ printf 'NODE_ARCH=arm64\n'; printf '%s\n' "$REC_GOOD"; } > "$RD/run-state.env"
+st cl-dup-arch; two_runs "$FAKE_AWS_STATE"
+rc=0; cl cl-dup-arch --dry-run --run-id testrun1 || rc=$?
+check "ACCEPT clean.sh when only NODE_ARCH, a key it does not check, is repeated" 0 "$rc" "$WORK/cl-dup-arch.log" 'nothing was deleted'
 printf '%s\n' "${REC_GOOD//testrun1/testrun9}" > "$RD/run-state.env"
 cl_refused cl-otherid "REJECT clean.sh when the record names another run id" \
   'has RUN_ID=testrun9, but this run has RUN_ID=testrun1' --delete-aws-resources --run-id testrun1

@@ -523,6 +523,17 @@ rec_reject j-othercluster "REJECT --join with CLUSTER_NAME other-cluster, whose 
 [ "$(calls j-othercluster '^eks create-nodegroup$')" = 0 ]; ok "  ... and no eks create-nodegroup in other-cluster" $?
 join_state j-otherregion; SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" AWS_REGION=us-east-1)
 rec_reject j-otherregion "REJECT --join with AWS_REGION other than the run's record" 'has AWS_REGION=us-west-2, but this run has AWS_REGION=us-east-1'
+# A record names each setting once: a key repeated with another value first (or empty first) and the
+# expected value last is refused, whichever line is right.
+SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
+join_state j-dup-arch; sed -i '1i NODE_ARCH=arm64' "$REC"
+rec_reject j-dup-arch "REJECT --join when the record repeats NODE_ARCH (arm64 first, amd64 last)" 'has 2 NODE_ARCH lines'
+join_state j-dup-xkey; sed -i '1i EXTRA_TAG_KEY=CostCenter' "$REC"
+rec_reject j-dup-xkey "REJECT --join when the record repeats EXTRA_TAG_KEY (a key first, empty last)" 'has 2 EXTRA_TAG_KEY lines'
+join_state j-dup-xval; sed -i '1i EXTRA_TAG_VALUE=team-a' "$REC"
+rec_reject j-dup-xval "REJECT --join when the record repeats EXTRA_TAG_VALUE (a value first, empty last)" 'has 2 EXTRA_TAG_VALUE lines'
+join_state j-dup-cluster; sed -i '1i CLUSTER_NAME=' "$REC"
+rec_reject j-dup-cluster "REJECT --join when the record repeats CLUSTER_NAME (empty first, the run's cluster last)" 'has 2 CLUSTER_NAME lines'
 SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
 grep -qx 'CLUSTER_NAME=example-cluster' "$REC" && grep -qx 'AWS_REGION=us-west-2' "$REC"
 ok "  ... the record setup.sh wrote names the run's cluster and Region" $? "$REC"

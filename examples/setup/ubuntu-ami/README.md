@@ -303,15 +303,17 @@ as the CRI proxy, Firecracker and its jailer, the guest image pair with its shim
 installed: the guest agent runs inside the guest image, and `eks-nitro-sandbox-genpolicy` runs on
 a workstation or in a build pipeline.
 
-| File | SHA-256 | Installed on the node as |
-|---|---|---|
-| `containerd-shim-nitro-sandbox-v2`, from the runtime release | `fe86bb80bdd69443135300105ce20bc2d1e6f24ef97591f9a5da7ab56a3c67c3` | `/usr/sbin/containerd-shim-nitro-sandbox-v2`, mode 0755 (also the CRI proxy) |
-| `firecracker-v1.18.0-x86_64`, from the Firecracker release | `b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba` | `/usr/bin/firecracker`, mode 0755 |
-| `jailer-v1.18.0-x86_64`, from the Firecracker release | `ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460` | `/usr/bin/jailer`, mode 0755 |
-| `nitro-sandbox-guest.eif` | `bcbf2e9da531ffaee6691db5661c75b3564f151cb411227c5a7f9a530db72182` | `/var/lib/nitro-sandbox-images/latest.eif`, mode 0644 (guest boot image, guest kernel 6.18.56) |
-| `nitro-sandbox-guest-disk.img` | `08f8e6d2d032829bff9c4c4907cd44242f46bcf6b1bbc2e6aea691c82bee902c` | `/var/lib/nitro-sandbox-images/latest-disk.img`, mode 0644, with `rootfs.ext4` linked to it |
-| `SHA256SUM` and `SHA256SUM.sig`, the runtime release's signed manifest | `33df467673f08654c611c0820bd7c6449a7bd5280c3a0690e36dbb475ceed972` (the manifest) | `/usr/local/share/ubuntu-ami-sample/runtime/`, so the image's own check can verify the signature again |
-| The runtime release's other files (`nitro-sandbox-agent`, `eks-nitro-sandbox-genpolicy`, `ecs-nitro-sandbox-genpolicy`, `nitro-sandbox-keyprovider`, `nitro-sandbox-policy-eval`, `nitro-sandbox-shim-logger-wrapper`), and the two archives | | not installed; the downloads are removed before baking |
+Each architecture installs the same files at the same paths, from its own release:
+
+| File | SHA-256, x86_64 (`NODE_ARCH=amd64`) | SHA-256, arm64 (`NODE_ARCH=arm64`) | Installed on the node as |
+|---|---|---|---|
+| `containerd-shim-nitro-sandbox-v2`, from the runtime release | `fe86bb80bdd69443135300105ce20bc2d1e6f24ef97591f9a5da7ab56a3c67c3` | `1350961e87657f6519d91e581d8cf3f8e09f58b673a9608cca61c930ac084df9` | `/usr/sbin/containerd-shim-nitro-sandbox-v2`, mode 0755 (also the CRI proxy) |
+| `firecracker-v1.18.0-x86_64` or `firecracker-v1.18.0-aarch64`, from the Firecracker release | `b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba` | `6f9e08df0a0072e3e7086c51ff434c034d705845e349175a01beb3f9cc025ce3` | `/usr/bin/firecracker`, mode 0755 |
+| `jailer-v1.18.0-x86_64` or `jailer-v1.18.0-aarch64`, from the Firecracker release | `ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460` | `7ea8f46abdc6f1d1a0b58ce89ce6ca38be8a292a43d7e61cf88275318263c540` | `/usr/bin/jailer`, mode 0755 |
+| `nitro-sandbox-guest.eif` | `bcbf2e9da531ffaee6691db5661c75b3564f151cb411227c5a7f9a530db72182` | `ce4cf5a276c2378e8d5111f7b7eab29a3e3d129d8e5be720ef34915d375be3fe` | `/var/lib/nitro-sandbox-images/latest.eif`, mode 0644 (guest boot image, guest kernel 6.18.56) |
+| `nitro-sandbox-guest-disk.img` | `08f8e6d2d032829bff9c4c4907cd44242f46bcf6b1bbc2e6aea691c82bee902c` | `1ba6fe4ca9448df99fc528c56b40fa48291bb88ac5a35dbf1a984b90bf86f9a2` | `/var/lib/nitro-sandbox-images/latest-disk.img`, mode 0644, with `rootfs.ext4` linked to it |
+| `SHA256SUM` and `SHA256SUM.sig`, the runtime release's signed manifest | `33df467673f08654c611c0820bd7c6449a7bd5280c3a0690e36dbb475ceed972` (the manifest) | `5619221756c14cf90444bbabe9fa6546ac6b849f585dbbcbb59ebcf207cf7920` (the manifest) | `/usr/local/share/ubuntu-ami-sample/runtime/`, so the image's own check can verify the signature again |
+| The runtime release's other files (`nitro-sandbox-agent`, `eks-nitro-sandbox-genpolicy`, `ecs-nitro-sandbox-genpolicy`, `nitro-sandbox-keyprovider`, `nitro-sandbox-policy-eval`, `nitro-sandbox-shim-logger-wrapper`), and the two archives | | | not installed; the downloads are removed before baking |
 
 The runtime stages also write the node's wiring. A *modified* file is Canonical's own, changed in
 place, with an unchanged copy kept beside it as `.orig`; every other row is a new file.

@@ -260,11 +260,16 @@ RUN_SCOPE_KEYS="RUN_ID RESOURCE_PREFIX NODEGROUP_NAME NAMESPACE CLUSTER_NAME AWS
 check_run_record() {
   local f="$RUN_STATE_DIR/run-state.env" k got keys="${*:-$RUN_RECORD_KEYS}"
   [ -f "$f" ] || die "run $RUN_ID has no record at $f: RUN_ID=<id> only resumes a run this checkout started (leave RUN_ID unset for a new run). Nothing was changed."
+  local n
   for k in $keys; do
-    if ! grep -q "^$k=" "$f"; then
-      die "run $RUN_ID's record $f has no $k line, but this run has $k=${!k}; refusing to act on it. Nothing was changed."
-    fi
-    got=$(sed -n "s/^$k=//p" "$f" | tail -n 1)
+    # Exactly one line per key: a repeated key is an ambiguous record, whichever of its values is right.
+    n=$(grep -c "^$k=" "$f" || true)
+    case "$n" in
+      0) die "run $RUN_ID's record $f has no $k line, but this run has $k=${!k}; refusing to act on it. Nothing was changed." ;;
+      1) ;;
+      *) die "run $RUN_ID's record $f has $n $k lines; a record names each setting once. Refusing to act on it. Nothing was changed." ;;
+    esac
+    got=$(sed -n "s/^$k=//p" "$f")
     [ "$got" = "${!k}" ] || die "run $RUN_ID's record $f has $k=$got, but this run has $k=${!k}; refusing to act on it with different settings. Nothing was changed."
   done
 }
