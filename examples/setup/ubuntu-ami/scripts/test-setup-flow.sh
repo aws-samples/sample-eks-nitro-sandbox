@@ -534,6 +534,10 @@ join_state j-dup-xval; sed -i '1i EXTRA_TAG_VALUE=team-a' "$REC"
 rec_reject j-dup-xval "REJECT --join when the record repeats EXTRA_TAG_VALUE (a value first, empty last)" 'has 2 EXTRA_TAG_VALUE lines'
 join_state j-dup-cluster; sed -i '1i CLUSTER_NAME=' "$REC"
 rec_reject j-dup-cluster "REJECT --join when the record repeats CLUSTER_NAME (empty first, the run's cluster last)" 'has 2 CLUSTER_NAME lines'
+# A NUL byte in a value is dropped by bash's $(...), so RUN_ID=<first half><NUL><second half> would read as the run id.
+join_state j-nul; sed -i "s/^RUN_ID=.*/RUN_ID=${RUNID:0:3}\x00${RUNID:3}/" "$REC"
+[ "$(tr -d '\0' < "$REC" | wc -c)" != "$(wc -c < "$REC")" ]; ok "the NUL record fixture really holds a NUL byte" $?
+rec_reject j-nul "REJECT --join when the record's RUN_ID holds a NUL byte (it would read as the run id)" 'contains a NUL byte'
 SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
 grep -qx 'CLUSTER_NAME=example-cluster' "$REC" && grep -qx 'AWS_REGION=us-west-2' "$REC"
 ok "  ... the record setup.sh wrote names the run's cluster and Region" $? "$REC"

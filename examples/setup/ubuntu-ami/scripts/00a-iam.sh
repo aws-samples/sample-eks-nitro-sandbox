@@ -103,6 +103,8 @@ sys.exit(0 if json.dumps(have, sort_keys=True) == json.dumps(want, sort_keys=Tru
     iam_read inline "the inline policies of $role" iam list-role-policies --role-name "$role"
     for p in $(printf '%s' "$inline" | json_get 'd["PolicyNames"]'); do
       [ -n "$allowed_inline" ] && [ "$p" = "$allowed_inline" ] || die "refusing to reuse IAM role $role: it has an unexpected inline policy: $p"
+      [ ! -f "$RUN_STATE_DIR/stage.env" ] || no_nul "$RUN_STATE_DIR/stage.env" \
+        || die "refusing to reuse IAM role $role: $RUN_STATE_DIR/stage.env contains a NUL byte"
       stage_bucket=$(sed -n 's/^export STAGE_BUCKET=//p' "$RUN_STATE_DIR/stage.env" 2>/dev/null | tail -n 1 || true)
       [[ "$stage_bucket" == "${STAGE_BUCKET_PREFIX}-"* ]] \
         || die "refusing to reuse IAM role $role: it has inline policy $p, and this run recorded no staging bucket to check its document against"

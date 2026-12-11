@@ -41,8 +41,20 @@ cleanup() { # stop any fake a broken run left behind (only processes that are th
 trap cleanup EXIT
 # 40-smoke.sh puts its API and vsock sockets in the private folder it makes as
 # $TMPDIR/smoke-XXXXXX. A Unix socket path is limited to 107 bytes and the repository path is long,
-# so each case's TMPDIR is a folder under this short private one in /tmp, not under WORK.
-SHORT="$(mktemp -d /tmp/uas-smoke.XXXXXX)" || { echo "could not create a private folder in /tmp"; exit 1; }
+# so each case's TMPDIR is a folder under this short private one, not under WORK.
+# The longest socket path a case makes is <base>/uas-smoke.XXXXXX/<case>/smoke-XXXXXX/smoke.vsock_NNNNN;
+# that adds up to 65 bytes after the base (the longest case name is 11), so 40 bytes of base keep it under 107.
+# The base is SMOKE_TMPDIR when set (refused, before anything is created, when it is longer), else
+# TMPDIR when it is short enough, else /tmp.
+if [ -n "${SMOKE_TMPDIR:-}" ]; then
+  SMOKE_BASE="${SMOKE_TMPDIR%/}"
+  [ "${#SMOKE_BASE}" -le 40 ] || { echo "SMOKE_TMPDIR '$SMOKE_BASE' is ${#SMOKE_BASE} bytes; Unix socket paths need it at 40 or fewer: set SMOKE_TMPDIR to a shorter folder"; exit 1; }
+elif [ -n "${TMPDIR:-}" ] && [ "${#TMPDIR}" -le 41 ]; then
+  SMOKE_BASE="${TMPDIR%/}"
+else
+  SMOKE_BASE=/tmp
+fi
+SHORT="$(mktemp -d "$SMOKE_BASE/uas-smoke.XXXXXX")" || { echo "could not create a private folder in $SMOKE_BASE"; exit 1; }
 unset SYSROOT SAMPLE_DIR REPO_ROOT LOG_DIR OUT_DIR RUNTIME_ARTIFACTS_DIR RUN_STATE_FILE LOCK_FILE \
   NITRO_SANDBOX_IMAGE_DIR IMAGE_MANIFEST SHIM_DEBUG \
   FAKE_FC_LOG FAKE_FC_STARTED FAKE_FC_FAIL_PATH FAKE_FC_EXIT_AFTER_START FAKE_FC_HANDSHAKE FAKE_FC_MAX_SECS

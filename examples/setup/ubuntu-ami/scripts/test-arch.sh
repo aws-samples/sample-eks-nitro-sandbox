@@ -420,6 +420,11 @@ done
 t "REJECT the reserved extra tag key AWS:owner (any case)" 1 'tag this sample sets or AWS reserves' common EXTRA_TAG_KEY=AWS:owner EXTRA_TAG_VALUE=x -- 'echo reached'
 t "ACCEPT m8g.metal-24xl under arm64 (EC2 stays the authority)" 0 '^reached$' common NODE_ARCH=arm64 BUILD_INSTANCE_TYPE=m8g.metal-24xl -- 'echo reached'
 t "REJECT m8i.metal-24xl under arm64" 1 'is not a arm64 instance type' common NODE_ARCH=arm64 BUILD_INSTANCE_TYPE=m8i.metal-24xl -- 'echo reached'
+# scripts/test-smoke.sh makes its short socket folder under SMOKE_TMPDIR (else TMPDIR, else /tmp), and refuses
+# a base too long for the socket paths before it creates anything.
+LONGBASE="$WORK/$(printf 'b%.0s' $(seq 70))"; mkdir -p "$LONGBASE"
+t "REJECT scripts/test-smoke.sh with a SMOKE_TMPDIR over 40 bytes, before anything is created" 0 '^rc=1 created=0 .*Unix socket paths need it at 40 or fewer' \
+  bash -c 'rc=0; out=$(SMOKE_TMPDIR="$2" bash "$1/test-smoke.sh" 2>&1) || rc=$?; echo "rc=$rc created=$(find "$2" -mindepth 1 | wc -l) $out"' _ "$HERE" "$LONGBASE"
 t "REJECT verify-image.py: NODE_ARCH=aarch64" 1 'NODE_ARCH must be amd64 or arm64' vi aarch64 "$LOCK"
 t "ACCEPT verify-image.py reads the real lock (amd64)" 0 '^[0-9]+$' vi amd64 "$LOCK"
 t "REJECT verify-image.py: two arm64 blocks with one id" 1 'two blocks with id=runtime-shim for arm64' vi arm64 "$WORK/dup-shim.lock"

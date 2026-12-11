@@ -257,9 +257,13 @@ write_run_record() { # write_run_record: the record setup.sh writes when it rese
 # arm64 run is cleaned from a shell that has NODE_ARCH unset, and a record written before those lines
 # existed is still cleaned.
 RUN_SCOPE_KEYS="RUN_ID RESOURCE_PREFIX NODEGROUP_NAME NAMESPACE CLUSTER_NAME AWS_REGION"
+# no_nul <file>: 0 when <file> holds no NUL byte. Bash drops a NUL from a $(...) value, so a state
+# file read that way must be checked first: RUN_ID=te<NUL>strun1 would otherwise read as testrun1.
+no_nul() { [ "$(LC_ALL=C tr -d '\0' < "$1" | wc -c)" = "$(wc -c < "$1")" ]; }
 check_run_record() {
   local f="$RUN_STATE_DIR/run-state.env" k got keys="${*:-$RUN_RECORD_KEYS}"
   [ -f "$f" ] || die "run $RUN_ID has no record at $f: RUN_ID=<id> only resumes a run this checkout started (leave RUN_ID unset for a new run). Nothing was changed."
+  no_nul "$f" || die "run $RUN_ID's record $f contains a NUL byte; refusing to act on it. Nothing was changed."
   local n
   for k in $keys; do
     # Exactly one line per key: a repeated key is an ambiguous record, whichever of its values is right.
@@ -298,6 +302,7 @@ load_run_id() {
     return 0
   fi
   [ -f "$RUN_STATE_FILE" ] || return 1
+  no_nul "$RUN_STATE_FILE" || die "run state $RUN_STATE_FILE contains a NUL byte; refusing to read a run id from it. Nothing was changed."
   v=$(sed -n 's/^RUN_ID=//p' "$RUN_STATE_FILE" | tail -n 1)
   valid_run_id "$v" || die "run state $RUN_STATE_FILE has no valid RUN_ID line"
   RUN_ID=$v

@@ -185,8 +185,12 @@ list_all() {
     --tag-filters "Key=${TAGS_OWNER_KEY},Values=${TAGS_OWNER_VALUE}" "Key=${TAGS_RUN_KEY},Values=${RUN_ID}"
   # The bucket name setup.sh recorded for this run is checked too, in case the tagging API has
   # not caught up with it yet (bucket_state re-reads its tags before anything is deleted).
-  local recorded
-  recorded=$(sed -n "s/^export STAGE_BUCKET=//p" "$RUN_STATE_DIR/stage.env" 2>/dev/null | tail -n 1)
+  local recorded=""
+  if [ -f "$RUN_STATE_DIR/stage.env" ] && ! no_nul "$RUN_STATE_DIR/stage.env"; then
+    warn "$RUN_STATE_DIR/stage.env contains a NUL byte; its bucket name is not used (the bucket is still found by its tags)"
+  else
+    recorded=$(sed -n "s/^export STAGE_BUCKET=//p" "$RUN_STATE_DIR/stage.env" 2>/dev/null | tail -n 1)
+  fi
   if [[ "$recorded" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ && "$buckets" != "$UNKNOWN" ]]; then
     buckets=$(printf '%s\n%s\n' "$buckets" "$recorded" | awk 'NF' | sort -u)
   fi

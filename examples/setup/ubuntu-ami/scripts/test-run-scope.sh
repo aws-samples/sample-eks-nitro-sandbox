@@ -848,6 +848,25 @@ check "ACCEPT clean.sh when only NODE_ARCH, a key it does not check, is repeated
 printf '%s\n' "${REC_GOOD//testrun1/testrun9}" > "$RD/run-state.env"
 cl_refused cl-otherid "REJECT clean.sh when the record names another run id" \
   'has RUN_ID=testrun9, but this run has RUN_ID=testrun1' --delete-aws-resources --run-id testrun1
+# bash drops a NUL from a $(...) value: RUN_ID=te<NUL>strun1 would read as testrun1. The record is refused whole.
+printf '%s\n' "$REC_GOOD" | sed 's/^RUN_ID=testrun1$/RUN_ID=te\x00strun1/' > "$RD/run-state.env"
+[ "$(tr -d '\0' < "$RD/run-state.env" | wc -c)" != "$(wc -c < "$RD/run-state.env")" ]; ok "the NUL record fixture really holds a NUL byte" $?
+cl_refused cl-nul "REJECT clean.sh when the record's RUN_ID is te<NUL>strun1 (it would read as testrun1)" \
+  'contains a NUL byte' --delete-aws-resources --run-id testrun1
+# The same for the run-state pointer clean.sh reads the run id from when --run-id is not given.
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+mkdir -p "$ISSUE10_RUN_DIR/out"; printf 'RUN_ID=te\000strun1\n' > "$ISSUE10_RUN_DIR/out/run-state.env"
+cl_refused cl-nul-pointer "REJECT clean.sh when the run-state pointer's RUN_ID holds a NUL byte" \
+  'run state .* contains a NUL byte' --delete-aws-resources
+rm -f "$ISSUE10_RUN_DIR/out/run-state.env"
+# stage.env with a NUL: its bucket name is not used, the clean up says so, and the bucket is still found by its tags.
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+printf 'export STAGE_BUCKET=ubuntu-ami-sample-stage-test\000run1-abcdef\n' > "$RD/stage.env"
+st cl-nul-stage; two_runs "$FAKE_AWS_STATE"
+rc=0; cl cl-nul-stage --dry-run --run-id testrun1 || rc=$?
+check "ACCEPT clean.sh --dry-run with a NUL in stage.env: the recorded bucket name is not used" 0 "$rc" "$WORK/cl-nul-stage.log" 'stage.env contains a NUL byte; its bucket name is not used'
+grep -q 'ubuntu-ami-sample-stage-testrun1-abcdef' "$WORK/cl-nul-stage.log"; ok "  ... and the run's bucket is still listed, found by its tags" $?
+rm -f "$RD/stage.env"
 printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
 rm -f "$RD/run-state.env"
 # A second holder takes the run's lock with the real lock_run, as setup.sh or test.sh would.
