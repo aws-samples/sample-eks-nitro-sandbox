@@ -1,0 +1,393 @@
+# Migrate a workload from Kata Containers or gVisor to Nitro sandboxes
+
+Before you start, review the [prerequisites and shared setup](../../README.md#prerequisites)
+on the home page. This sample also needs an existing Amazon EKS Auto Mode cluster that has the
+`vpc-cni`, `kube-proxy` and `coredns` add-ons, Terraform 1.9 or later, Docker, `kubectl`, `kustomize`
+and Python 3.12. The commands below use files from this repository, so clone it if you have not
+already, and run them from this sample's folder:
+
+```bash
+git clone https://github.com/aws-samples/sample-eks-nitro-sandbox.git
+cd sample-eks-nitro-sandbox/examples/isolation/migrate-to-eks-nitro-sandbox
+```
+
+A team that runs untrusted code in Kata Containers with QEMU, or in gVisor, already has
+a working sandbox. This sample runs one workload on both community runtimes, moves it to Nitro
+sandboxes without a gap, removes both community node groups, and measures the same load on
+each runtime. The move is a change to four fields of a Deployment, and it is the same change
+from either source runtime. The measurement shows what the change does to latency for this
+workload.
+
+The workload is `tool-runner`, a small HTTP API. `POST /run` runs one script from a fixed set
+(a git clone, a pip install, a C build, a 64 MiB file write, and 20 calls to an in-cluster
+service), and returns how long it took. It stands in for an agent tool server. The sample has
+three parts:
+
+1. In the two source phases, `tool-runner` runs first in `kata-qemu` pods and then in `gvisor`
+   pods, each on its own managed node group. You run the load test in each phase.
+2. In the migration, `scripts/migrate.sh` patches the Deployments to `isolated-sandbox`,
+   waits for the rollout, then drains and deletes both community node groups.
+3. In the Nitro phase, the same pods run in Nitro sandboxes, with every per-sandbox limit
+   turned off. You run the same load test, and compare the three phases.
+
+| Runtime | RuntimeClass | What isolates the pod | Where it runs |
+|---|---|---|---|
+| Kata Containers with QEMU | `kata-qemu` | A QEMU microVM, started with KVM | Managed node group `kata-qemu`, nested virtualization on |
+| gVisor | `gvisor` | `runsc`, a user-space kernel that handles the pod's system calls | Managed node group `gvisor-runsc`, an ordinary instance |
+| Nitro sandbox | `isolated-sandbox` | A Nitro guest VM that EKS Auto Mode starts | Auto Mode node pool `nitro` |
+
+Table note: each row is one runtime in this sample, as of December 2026. The columns hold names, so no unit applies, and no level applies.
+
+## What it builds
+
+| Piece | What it is |
+|---|---|
+| `terraform/` | Reads your existing cluster. Adds a managed node group of one nested-virtualization instance for Kata, the `kata-deploy` Helm release (RuntimeClass `kata-qemu`), a managed node group of one ordinary instance for gVisor with the `gvisor` RuntimeClass, two Auto Mode node pools (`nitro`, `loadgen`), two ECR repositories, the namespace and an API token Secret. For the disk test it also adds the `eks-pod-identity-agent` and `aws-ebs-csi-driver` add-ons, so the managed node groups can mount an EBS volume. It creates no cluster. |
+| `app/` | The `tool-runner` image. Python standard library only, no database. |
+| `load/` | The load tools image (`hey`, `stress-ng`, `iperf3`, `fio` and `sysbench`), the driver `run_load.py`, `summarize.py`, `bench.py` for the runtime tests and the density test, and `disk-test/disk_test.py` for the EBS volume test. |
+| `manifests/` | `base` (the workload), `kata-qemu` and `gvisor` (the source phases), `nitro-sandbox` (the Nitro phase, and the patch files `migrate.sh` applies). |
+| `scripts/migrate.sh` | The migration from either source runtime, and the removal of both node groups, with a `--dry-run` flag. |
+
+Table note: each row is one folder of this sample at this release. The rows are counts of nothing, so no unit applies, and no level applies.
+
+## Which instance type
+
+QEMU needs `/dev/kvm`, and an EC2 instance has it only when nested virtualization is
+on. In us-west-2 these families support it (from `aws ec2 describe-instance-types --filters
+Name=processor-info.supported-features,Values=nested-virtualization`): c7i, c7i-flex, c8i,
+c8i-flex, c8id, i7i, i7ie, m7i, m7i-flex, m8i, m8i-flex, m8id, r7i, r7iz, r8i, r8i-flex, r8id
+and x8i. The sample uses `m8i.2xlarge` (8 vCPU, 32 GiB) for the Kata node group, the gVisor
+node group and both Auto Mode pools, so the three phases run on the same hardware. The Kata
+launch template turns nested virtualization on with `cpu_options { nested_virtualization =
+"enabled" }`. gVisor needs no `/dev/kvm`, so its launch template leaves it off, and
+`gvisor_instance_type` can name any x86_64 type.
+
+## Create the infrastructure
+
+Copy `terraform/terraform.tfvars.example` to `terraform/terraform.tfvars` and set
+`cluster_name`. If the VPC has no NAT gateway, also set `subnet_ids` to public subnets and
+`associate_public_ip = true`. Nodes need a route to ECR and the public registries.
+
+```bash
+cd terraform
+terraform init
+terraform plan
+terraform apply
+cd ..
+```
+
+Terraform creates the Kata node group with a launch template that turns on nested
+virtualization, so QEMU gets `/dev/kvm`. QEMU shares the container image with the guest
+through virtio-fs, so containerd keeps its default snapshotter and the node needs no user data.
+
+`kata-deploy` (version in the table under [Versions](#versions)) then installs the
+QEMU shim on nodes labeled `pool=kata` and creates the `kata-qemu` RuntimeClass. Check it:
+
+```bash
+aws eks update-kubeconfig --name <cluster> --region <region>
+kubectl get runtimeclass kata-qemu
+kubectl get nodes -l pool=kata
+```
+
+Terraform creates the gVisor node group from a second launch template. Its user data
+(`terraform/userdata-gvisor.mime`) downloads `gvisor.tar.bz2` from the gVisor release bucket,
+checks it against the `gvisor.tar.bz2.sha512` file next to it, and installs `runsc` and
+`containerd-shim-runsc-v1`. It puts the helper binaries in `/usr/local/bin/gvisor-bin`, where
+`runsc` looks for them, and links the shim into `/usr/bin`, which is on the path containerd
+uses. A `NodeConfig` section then registers the `runsc` handler in the containerd settings.
+The URL is the `latest` release, so the version moves, and the checksum file comes from the
+same place as the tarball. Pin a dated release in the user data if you need a fixed version.
+Terraform also creates the `gvisor` RuntimeClass (handler `runsc`, scheduled to nodes labeled
+`pool=gvisor`). Check it:
+
+```bash
+kubectl get runtimeclass gvisor
+kubectl get nodes -l pool=gvisor
+```
+
+The API token is a random string that Terraform stores in the Secret `tool-runner-token`. It
+is also in the Terraform state, so keep the state private.
+
+## Build and push the images
+
+```bash
+TR_REPO=$(terraform -chdir=terraform output -raw tool_runner_repository_url)
+LT_REPO=$(terraform -chdir=terraform output -raw load_tools_repository_url)
+aws ecr get-login-password | docker login --username AWS --password-stdin "${TR_REPO%%/*}"
+docker build -t "$TR_REPO:v1" app
+docker build -t "$LT_REPO:v1" load
+docker push "$TR_REPO:v1"
+docker push "$LT_REPO:v1"
+docker inspect --format '{{index .RepoDigests 0}}' "$TR_REPO:v1" "$LT_REPO:v1"
+```
+
+Copy each repository and digest into `manifests/base/kustomization.yaml`, in place of the two
+`123456789012.dkr.ecr.us-west-2.amazonaws.com` entries under `images:`. The pods pull by digest, so a tag that moves cannot
+change what runs.
+
+## Source phase one: Kata Containers
+
+```bash
+kubectl apply -k manifests/kata-qemu
+kubectl --namespace tool-runner rollout status deployment/tool-runner
+kubectl --namespace tool-runner get pods -o wide
+```
+
+The app pod has `runtimeClassName: kata-qemu` and requests equal to limits (2 vCPU, 4 GiB), so it
+has the Guaranteed QoS class. Check that a request works and that the token is needed:
+
+```bash
+kubectl --namespace tool-runner exec deploy/loadgen -- sh -c \
+  'hey -n 1 -m POST -d "{\"script\":\"file-write\"}" http://tool-runner:8080/run' | grep -A1 'Status code'
+# [401] 1 responses    <- no token
+kubectl --namespace tool-runner exec deploy/loadgen -- sh -c \
+  'hey -n 1 -m POST -d "{\"script\":\"file-write\"}" -H "Authorization: Bearer $(cat /run/secrets/api/token)" http://tool-runner:8080/run' | grep -A1 'Status code'
+# [200] 1 responses    <- with the token
+```
+
+### Run the load test on Kata
+
+```bash
+python3 load/run_load.py --phase kata-qemu
+```
+
+For each noisy-neighbour level (none, low, high), each of 10 repetitions and each of the 5
+scripts, the driver runs `hey` inside the `loadgen` pod: 20 `POST /run` requests, 2 at a time.
+Before each cell it sends 5 requests that it discards. The neighbour is a `stress-ng` pod in
+the same runtime on the same node. It runs only while its level is measured.
+
+| Level | Neighbour pod | `stress-ng` arguments |
+|---|---|---|
+| none | not running | not applicable |
+| low | 2 vCPU, 4 GiB | `--cpu 2 --cpu-load 30 --vm 1 --vm-bytes 512M` |
+| high | 2 vCPU, 4 GiB | `--cpu 4 --cpu-load 100 --vm 2 --vm-bytes 1G` |
+
+Table note: the figures are CPU in vCPUs and memory in GiB per neighbour pod, for one measurement window per level. The neighbour shares the node with the app.
+
+Each repetition's raw `hey` output goes to `results/raw/kata-qemu/<level>/<script>/rep-NN.csv`.
+The options are saved in `results/raw/kata-qemu/config.json`. Git ignores `results/raw/`. The
+folder `results/out/` holds the tables of the run this page describes.
+
+## Source phase two: gVisor
+
+Apply the gVisor overlay over the same Deployments. The rollout moves the app to the gVisor
+node group, and the neighbours stay at 0 replicas until the driver scales one up.
+
+```bash
+kubectl apply -k manifests/gvisor
+kubectl --namespace tool-runner rollout status deployment/tool-runner
+kubectl --namespace tool-runner get pods -o wide
+```
+
+The pod has `runtimeClassName: gvisor`, `RUNTIME_NAME=gvisor`, the same requests and limits as
+on Kata, and the same security settings. Run the same load test with the same options:
+
+```bash
+python3 load/run_load.py --phase gvisor
+```
+
+The raw output goes to `results/raw/gvisor/`. The driver checks the Deployment's
+`runtimeClassName` before it sends anything, so a run cannot be stored under the wrong phase.
+
+## The migration
+
+`scripts/migrate.sh` makes these changes, from whichever source runtime the Deployment uses
+when you run it. The patch files are in `manifests/nitro-sandbox/`,
+and a fresh `kubectl apply -k manifests/nitro-sandbox` gives the same pods.
+
+| Field | Kata | gVisor | Nitro sandbox |
+|---|---|---|---|
+| `spec.template.spec.runtimeClassName` | `kata-qemu` | `gvisor` | `isolated-sandbox` |
+| `spec.template.spec.nodeSelector` | `pool: kata` | `pool: gvisor` | `pool: nitro` |
+| `spec.template.metadata.annotations` | none | none | the limits below |
+| `RUNTIME_NAME` environment variable | `kata-qemu` | `gvisor` | `nitro-sandbox` |
+
+Table note: all four fields are values on the pod template of `tool-runner`, in this sample's three phases, with no unit. The two neighbour Deployments change the first three.
+
+The Nitro pods turn off every per-sandbox limit, so the Nitro phase is not slowed by limits
+that Kata and gVisor do not have. The value `disabled` turns a limit off. The value `0` does not. The
+connection tracking limit cannot be turned off, so it is set to its maximum. The limits
+can change in a later release, so check the Amazon EKS User Guide, [*Considerations*](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-limitations.html).
+
+| Annotation (prefix `sandbox.amazonaws.com/`) | Value |
+|---|---|
+| `ingress-bandwidth`, `egress-bandwidth` | `disabled` |
+| `ingress-packets-per-second`, `egress-packets-per-second` | `disabled` |
+| `dns-packets-per-second` | `disabled` |
+| `overlay-disk-bandwidth`, `overlay-disk-iops` | `disabled` |
+| `log-bandwidth` | `disabled` |
+| `conntrack-limit` | `65536` |
+
+Table note: values are settings, or a count of connections for `conntrack-limit`. They apply to each Nitro pod of the sample from its creation until its deletion. A pod reads its annotations when it is created, so the patch creates a new pod.
+
+Run the script in dry-run mode first. It prints what it would do, runs the patches and the
+drain with `--dry-run=server`, and changes nothing:
+
+```bash
+scripts/migrate.sh --cluster <cluster> --dry-run
+```
+
+Then run it for real:
+
+```bash
+scripts/migrate.sh --cluster <cluster>
+```
+
+The Deployment uses `maxSurge: 1` and `maxUnavailable: 0`. Auto Mode starts a node in the
+`nitro` pool for the new pod, and the old pod stays until the new pod passes its probe.
+The script then cordons the nodes of each community node group, drains them, and runs
+`aws eks delete-nodegroup` for each. By default it handles both `kata-qemu` and `gvisor-runsc`.
+Pass `--node-group` once per group to choose. **This deletes the node groups.** Terraform still
+has them in its state, so reconcile it:
+
+```bash
+terraform -chdir=terraform apply -var enable_kata=false -var enable_gvisor=false
+```
+
+Terraform sees that the groups are gone and removes the IAM roles, the launch templates, the
+`kata-deploy` release and the `gvisor` RuntimeClass. Pass the same `-var` or `terraform.tfvars` values you used before.
+
+## The Nitro phase
+
+```bash
+kubectl --namespace tool-runner get pods -o wide
+python3 load/run_load.py --phase nitro-sandbox
+python3 load/summarize.py
+```
+
+Use the same options as in the source phases. The driver saves them, and `summarize.py`
+refuses to compare phases that ran with different ones. `summarize.py` writes two tables to
+`results/out/`:
+
+| File | Rows |
+|---|---|
+| `latency.csv` | one per phase, neighbour level and script: reps, n, failed, mean, p50, p95, p99 |
+| `comparison.csv` | one per neighbour level and script: p50 and p95 of the three phases, and Nitro against Kata and against gVisor |
+
+Table note: the files cover one run of each phase, n = 10 repetitions of 20 requests per cell, in the window of that run. Latency is in milliseconds, and lower is better in both tables.
+
+How to read them: `n` is the number of successful requests behind a row (10 reps of 20
+requests, so at most 200). `p99` is n/a where `n` is below 100. A ratio below 1.00 in
+`comparison.csv` means Nitro has the lower latency. Each cell has 10 repetitions on one node in one
+Availability Zone, so treat a difference of a few percent as noise and look at the spread
+across repetitions in the raw files.
+
+## Runtime tests and pod density
+
+`load/bench.py` measures each runtime with community tools, in a pod with the same size as the
+app pod (2 vCPU and 4 GiB, requests equal to limits). Run it once per runtime while that
+runtime's node group is up, then scale the node group to 0. Run one at a time: the pod names are
+the same for every runtime. Pass the load tools image by digest:
+
+```bash
+LT_IMAGE=<load-tools repository>@sha256:<digest>
+python3 load/bench.py run --runtime kata-qemu --image "$LT_IMAGE" --grace 60
+python3 load/bench.py run --runtime gvisor --image "$LT_IMAGE" --grace 60
+python3 load/bench.py run --runtime nitro-sandbox --image "$LT_IMAGE" --grace 90
+python3 load/bench.py summarize
+```
+
+| Test | Tool and method | Unit | Better |
+|---|---|---|---|
+| guest | `nproc`, `/proc/meminfo` and the pod cgroup limits | vCPU, MiB | not applicable |
+| cpu | `sysbench cpu`, 1, 2 and 4 threads, 10 s | events/s | higher |
+| disk | `fio`, direct I/O on a 40 GiB file, 4k random and 1 MiB sequential, 15 s | IOPS, MiB/s | higher |
+| net | `iperf3` between two pods of the runtime on its node, 10 s, both ways | Gbit/s | higher |
+| start | a new pod, from the create call until the watch sees Ready | ms | lower |
+| density | idle pods added one at a time on one node until one is not Ready, at most 40 | pods per node | higher |
+
+Table note: each row is one test in one run of `bench.py`, in the window of that run: 10 repetitions per runtime by default (`--reps`), on one node of the same instance type. The raw output goes to `results/raw/bench/<runtime>/`, and `summarize` writes one CSV per test to `results/out/`.
+
+A density pod that is not Ready after `--grace` seconds ends the repetition, and the script
+saves the reason, for example `Unschedulable` with the scheduler's message. The `nitro` pool
+holds at most one node, so a pod that does not fit cannot start a second node.
+
+## Disk test on an EBS volume
+
+`load/disk-test/disk_test.py` gives each runtime one pod and one 20 GiB gp3 PersistentVolumeClaim
+(3000 IOPS, 125 MiB/s, ext4, mounted at `/data`), and runs `fio` on it. The pod is the same size as
+the app pod. Nitro sandbox pods use the EKS Auto Mode storage driver. Pods on the managed node
+groups use the `aws-ebs-csi-driver` add-on that Terraform installs. Run one runtime at a time:
+
+```bash
+python3 load/disk-test/disk_test.py run --runtime kata-qemu --image "$LT_IMAGE" --reps 10
+python3 load/disk-test/disk_test.py run --runtime gvisor --image "$LT_IMAGE" --reps 10
+python3 load/disk-test/disk_test.py run --runtime nitro-sandbox --image "$LT_IMAGE" --reps 10
+python3 load/disk-test/disk_test.py cw
+python3 load/disk-test/disk_test.py csv
+python3 load/disk-test/disk_test.py cleanup
+```
+
+Each run first records whether the pod starts and the volume mounts, and what the guest sees.
+It then runs reads and writes with 4 KiB, 1 MiB and 64 MiB blocks, with and without `fsync`,
+on cached and on cold data. `cw` reads the `AWS/EBS` metrics of each volume from CloudWatch, so
+you can compare the bytes `fio` wrote with the bytes EBS received. `cleanup` deletes the pods,
+the claims and the StorageClasses. The tables go to `results/out/`: `disk-test-pvc-check.csv`,
+`disk-test.csv`, `disk-test-summary.csv`, `disk-test-direct.csv` and `disk-test-cloudwatch.csv`.
+
+Table note: bandwidth is in MiB/s and IOPS in operations per second, and higher is better for both. Latency is in ms, and lower is better. Each runtime has one volume and 10 repetitions. Large writes stop at the 125 MiB/s volume limit on every runtime.
+
+## Check the Python code
+
+The load driver, the summary script and the app are Python 3.12 with the standard library
+only. There is no shell in them. The only shell script of the sample is `scripts/migrate.sh`.
+`ruff.toml` and `mypy.ini` hold the settings, and `mypy` runs in strict mode:
+
+```bash
+uvx ruff check . && uvx ruff format --check . && uvx mypy
+python3.12 -m unittest discover -s load
+```
+
+## Security of the sample
+
+- The API needs a bearer token on every path except `/healthz`. The token is a file from a
+  Secret volume and is not in an environment variable.
+- A NetworkPolicy denies all traffic in the namespace, and allows only the load generator to
+  reach the app, the app to reach the echo service and DNS, and the load generator to reach
+  the app. Whether the node's network plugin enforces it on the Kata nodes is not tested here.
+- Every pod runs as a non-root user with a read-only root file system, no capabilities, no
+  privilege escalation, the runtime default seccomp profile, no service account token, and
+  requests equal to limits. The images are pinned by digest. No Service is of type
+  `LoadBalancer` or `NodePort`.
+- The scripts run only with fixed arguments. A request chooses a script by name from a fixed
+  list, and nothing in it reaches a command line or a path.
+- Results are kept in memory (the last 5,000) and in the container log. They are gone when
+  the pod goes.
+
+## Versions
+
+| Component | Version |
+|---|---|
+| Amazon EKS | 1.36 (Auto Mode) |
+| Terraform | 1.9 or later |
+| Terraform providers | `aws` 6.75.0, `kubernetes` 3.6.0, `helm` 3.3.0, `random` 3.9.1 |
+| `kata-deploy` chart | 4.4.0 |
+| gVisor (`runsc`) | the `latest` release at node start |
+| `hey` | 0.1.4 |
+| `stress-ng` | 0.18.08 |
+| `iperf3`, `fio`, `sysbench` | 3.19.1, 3.39, 1.0.20 |
+
+Table note: each row is a version number, current in December 2026, so no unit applies, and the level is exact. All are pinned exactly in `terraform/versions.tf` and `terraform/variables.tf`.
+
+## Good to know
+
+- `kata-deploy` installs into `kube-system` with the release name `kata-deploy`. If the
+  cluster has a release or a RuntimeClass of that name, set `kata_release_name`, and expect a
+  clash on the cluster-scoped objects the chart creates.
+- The Auto Mode node class and pools are named `migration`, `nitro` and `loadgen`, and the
+  RuntimeClass is named `gvisor`. Terraform fails on `apply` if objects with those names exist.
+- The single node and the single Availability Zone make this a sample for
+  comparing runtimes on one workload. They are not a sizing guide.
+- The sample reads the cluster's subnets. Nodes in private subnets need a NAT gateway or VPC
+  endpoints to pull images.
+
+## Clean up
+
+```bash
+kubectl delete -k manifests/nitro-sandbox
+terraform -chdir=terraform destroy
+```
+
+If you have not run the migration, run `terraform destroy` as it is: it deletes both node
+groups too. Auto Mode removes the empty `nitro` and `loadgen` nodes after about a minute.
+`terraform destroy` deletes the two ECR repositories with their images.

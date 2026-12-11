@@ -1,0 +1,11 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# JSON patch (RFC 6902), applied by kustomize to both neighbour Deployments and, for the
+# other direction, by scripts/migrate.sh with kubectl patch --type json.
+- op: add
+  path: /spec/template/spec/runtimeClassName
+  value: gvisor
+- op: add
+  path: /spec/template/spec/nodeSelector
+  value:
+    pool: gvisor

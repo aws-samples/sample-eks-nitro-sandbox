@@ -1,0 +1,35 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Values for the kata-deploy Helm chart: one RuntimeClass, kata-qemu (Kata Containers with
+# QEMU).
+#
+# defaultShim must name a shim that is enabled. The chart default is a shim this file
+# leaves off, and kata-deploy then crash-loops.
+
+debug: false
+deploymentMode: daemonset
+
+# kata-deploy installs only on the Kata node group.
+nodeSelector:
+  pool: kata
+
+# No nydus or erofs: the shim reads images through containerd's own snapshotter.
+snapshotter:
+  setup: []
+
+shims:
+  disableAll: true
+
+  # QEMU shares the image with the guest through virtio-fs, so it needs no special snapshotter.
+  qemu:
+    enabled: true
+    supportedArches:
+      - amd64
+    allowedHypervisorAnnotations: []
+
+defaultShim:
+  amd64: qemu
+
+runtimeClasses:
+  enabled: true
+  createDefault: false

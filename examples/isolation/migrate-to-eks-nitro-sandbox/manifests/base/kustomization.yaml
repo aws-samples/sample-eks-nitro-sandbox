@@ -1,0 +1,22 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# The workload, with no runtime class. Use manifests/kata-qemu, manifests/gvisor or manifests/nitro-sandbox.
+#
+# Before you apply it, set the two images to the repositories Terraform created and the
+# digests you pushed (README, "Build and push the images"). The placeholder digests below
+# are all zeros, so a pod that uses them fails to pull, by design.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tool-runner
+resources:
+  - tool-runner.yaml
+  - neighbour.yaml
+  - support.yaml
+  - networkpolicy.yaml
+images:
+  - name: 123456789012.dkr.ecr.us-west-2.amazonaws.com/tool-runner
+    newName: 123456789012.dkr.ecr.us-west-2.amazonaws.com/tool-runner
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: 123456789012.dkr.ecr.us-west-2.amazonaws.com/load-tools
+    newName: 123456789012.dkr.ecr.us-west-2.amazonaws.com/load-tools
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

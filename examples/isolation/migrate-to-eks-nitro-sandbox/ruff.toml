@@ -1,0 +1,19 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Lint settings for the Python in this sample (app/ and load/). Python 3.12, standard library
+# only. Run: ruff check . && ruff format --check . && mypy
+target-version = "py312"
+line-length = 100
+extend-exclude = ["terraform"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "ANN", "PTH", "C4", "PL", "T20"]
+ignore = [
+  "PLR2004",  # magic numbers are the sample's own constants (status codes, percentiles)
+]
+
+[lint.per-file-ignores]
+# These scripts print their progress and results to stdout. No security rule is ignored.
+"app/server.py" = ["T201"]  # the container log is stdout
+"load/*.py" = ["T201"]
+"load/disk-test/disk_test.py" = ["T201"]

@@ -1,0 +1,44 @@
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BOUNDARY"
+
+--BOUNDARY
+Content-Type: text/x-shellscript; charset="us-ascii"
+
+#!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Install gVisor (runsc) on an Amazon Linux 2023 EKS node. The release is a tarball with a
+# checksum file. runsc and the containerd shim go to /usr/local/bin, the helper binaries go
+# to /usr/local/bin/gvisor-bin (where runsc looks for them), and the shim is linked into
+# /usr/bin, which is on the PATH containerd uses.
+set -euo pipefail
+exec > >(tee -a /var/log/gvisor-install.log) 2>&1
+
+command -v bzip2 >/dev/null || dnf install -y bzip2
+arch="$(uname -m)"
+url="https://storage.googleapis.com/gvisor/releases/release/latest/${arch}"
+work="$(mktemp -d)"
+cd "$work"
+curl -fsSLO "${url}/gvisor.tar.bz2"
+curl -fsSLO "${url}/gvisor.tar.bz2.sha512"
+sha512sum -c gvisor.tar.bz2.sha512
+tar -xjf gvisor.tar.bz2
+install -m 0755 runsc containerd-shim-runsc-v1 /usr/local/bin/
+install -d -m 0755 /usr/local/bin/gvisor-bin
+install -m 0755 gvisor-bin/* /usr/local/bin/gvisor-bin/
+ln -sf /usr/local/bin/containerd-shim-runsc-v1 /usr/bin/containerd-shim-runsc-v1
+/usr/local/bin/runsc --version
+
+--BOUNDARY
+Content-Type: application/node.eks.aws
+
+---
+apiVersion: node.eks.aws/v1alpha1
+kind: NodeConfig
+spec:
+  containerd:
+    config: |
+      [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
+        runtime_type = 'io.containerd.runsc.v1'
+
+--BOUNDARY--

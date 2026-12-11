@@ -1,0 +1,11 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Phase two: the app and the neighbours run in Nitro sandboxes, on the Auto Mode "nitro"
+# pool. scripts/migrate.sh applies the same two patch files to the running Deployments.
+resources:
+  - ../base
+patches:
+  - path: app.patch
+    target: {kind: Deployment, name: tool-runner}
+  - path: neighbour.patch
+    target: {kind: Deployment, name: "neighbour-.*"}

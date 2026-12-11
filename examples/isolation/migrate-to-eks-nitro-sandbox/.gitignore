@@ -1,0 +1,16 @@
+# Local state and caches
+.ruff_cache/
+.mypy_cache/
+__pycache__/
+*.pyc
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+tfplan
+crash.log
+
+# Raw output of a run. The tables are in results/out/.
+results/raw/
+results/logs/

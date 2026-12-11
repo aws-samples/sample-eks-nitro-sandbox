@@ -1,0 +1,149 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# The noisy neighbour: stress-ng in a pod that shares the node with the app. Two levels.
+# Both Deployments start at 0 replicas. load/run_load.py scales one of them to 1 for the
+# duration of a measurement and back to 0 after it.
+#
+# The neighbour has the same runtime class and node as the app, because a neighbour is
+# another tenant on the same host. Low keeps a few cores busy at a fraction of their
+# capacity. High keeps four busy at full speed and writes to memory.
+# requests equal limits (Guaranteed QoS), at least 2 vCPU, as a Nitro sandbox needs.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neighbour-low
+  namespace: tool-runner
+  labels:
+    app.kubernetes.io/name: neighbour-low
+    app.kubernetes.io/part-of: tool-runner
+spec:
+  replicas: 0
+  revisionHistoryLimit: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neighbour-low
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neighbour-low
+        app.kubernetes.io/part-of: tool-runner
+        tool-runner/role: neighbour
+    spec:
+      serviceAccountName: tool-runner
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: stress
+          image: 123456789012.dkr.ecr.us-west-2.amazonaws.com/load-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command: ["stress-ng"]
+          args: ["--cpu", "2", "--cpu-load", "30", "--vm", "1", "--vm-bytes", "512M", "--timeout", "0", "--temp-path", "/tmp"]
+          readinessProbe:
+            exec:
+              command: ["pgrep", "-x", "stress-ng"]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["pgrep", "-x", "stress-ng"]
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neighbour-high
+  namespace: tool-runner
+  labels:
+    app.kubernetes.io/name: neighbour-high
+    app.kubernetes.io/part-of: tool-runner
+spec:
+  replicas: 0
+  revisionHistoryLimit: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neighbour-high
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neighbour-high
+        app.kubernetes.io/part-of: tool-runner
+        tool-runner/role: neighbour
+    spec:
+      serviceAccountName: tool-runner
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: stress
+          image: 123456789012.dkr.ecr.us-west-2.amazonaws.com/load-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command: ["stress-ng"]
+          args: ["--cpu", "4", "--cpu-load", "100", "--vm", "2", "--vm-bytes", "1G", "--timeout", "0", "--temp-path", "/tmp"]
+          readinessProbe:
+            exec:
+              command: ["pgrep", "-x", "stress-ng"]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["pgrep", "-x", "stress-ng"]
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi

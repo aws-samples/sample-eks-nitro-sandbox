@@ -1,0 +1,132 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# The app. One replica of a pod that runs a fixed script when the load generator asks for
+# it. The base has no runtime class and no node selector: the overlays add them, and
+# scripts/migrate.sh patches them on a running Deployment.
+#
+# requests equal limits (Guaranteed QoS), 2 vCPU. A Nitro sandbox needs at least 2 vCPU,
+# and the same size on Kata keeps the two phases comparable.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tool-runner
+  namespace: tool-runner
+  labels:
+    app.kubernetes.io/part-of: tool-runner
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-runner
+  namespace: tool-runner
+  labels:
+    app.kubernetes.io/name: tool-runner
+    app.kubernetes.io/part-of: tool-runner
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  # The new pod starts and passes its probe before the old one goes, so the migration has
+  # no gap. The new pod needs room on another node, and Auto Mode adds it.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tool-runner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tool-runner
+        app.kubernetes.io/part-of: tool-runner
+        tool-runner/role: api
+    spec:
+      serviceAccountName: tool-runner
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: 123456789012.dkr.ecr.us-west-2.amazonaws.com/tool-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: TOKEN_FILE
+              value: /run/secrets/api/token
+            - name: ECHO_HOST
+              value: tr-echo
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: RUNTIME_NAME
+              value: unset
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+              ephemeral-storage: 3Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+              ephemeral-storage: 3Gi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: token
+              mountPath: /run/secrets/api
+              readOnly: true
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: token
+          secret:
+            secretName: tool-runner-token  # pragma: allowlist secret (the name of a Secret, not its value)
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tool-runner
+  namespace: tool-runner
+  labels:
+    app.kubernetes.io/part-of: tool-runner
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: tool-runner
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
