@@ -45,6 +45,22 @@ spec:
         supplementalGroups: [2375]          # the group that owns the Docker socket
         seccompProfile: {type: RuntimeDefault}
       initContainers:
+        # /tmp is an emptyDir, which fsGroup makes 2777 root:1000 (setgid, no sticky bit). Give it the
+        # usual 1777, so one user cannot remove another's files in it and Claude Code can create its
+        # session sockets there. root owns the directory, so changing its mode needs no capability; the
+        # leading 0 clears the setgid bit. It runs once, before the other containers, from the same image.
+        - name: tmp-sticky
+          image: <IMAGE>
+          command: ["chmod", "01777", "/tmp"]
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
         # Docker, as a sidecar that starts before Rex and stops after it. dockerd needs privileged: true;
         # inside a sandbox that is privilege over this pod's own guest, not over the node (Amazon EKS User
         # Guide, "Developing with sandboxes"). It listens only on a Unix socket in a volume the Rex
