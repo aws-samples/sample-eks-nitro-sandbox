@@ -136,9 +136,7 @@ if [ "$MODE" = join ]; then
   [ "$__rc" != 2 ] || exit 1   # a repeated AMI_ID line: state_value printed why
   [[ "$AMI_ID" =~ ^ami-[0-9a-f]+$ ]] || die "run $RUN_ID has no AMI_ID in $RUN_STATE_DIR/run-state.env; --join never builds one (./setup.sh --ami-only does)"
   [ -f "$RUN_STATE_DIR/iam.env" ] || die "run $RUN_ID has no $RUN_STATE_DIR/iam.env (its node role); build its AMI first with ./setup.sh --ami-only"
-  # shellcheck source=/dev/null
-  . "$RUN_STATE_DIR/iam.env"
-  [[ "${NODE_ROLE_ARN:-}" == arn:aws*:iam::*:role/"$NODE_ROLE_NAME" ]] || die "run $RUN_ID's iam.env names no node role $NODE_ROLE_NAME"
+  read_node_role_arn   # the one NODE_ROLE_ARN line, checked against this run's derived role; the file is not executed
   log "--join: run $RUN_ID, AMI $AMI_ID"
   ami_json=$(aws ec2 describe-images --region "$AWS_REGION" --image-ids "$AMI_ID" --output json) \
     || die "could not determine whether AMI $AMI_ID is this run's verified AMI (describe-images failed); nothing was changed"
@@ -219,8 +217,7 @@ log "Step 2/10: create this run's scoped IAM roles and the build-host instance p
 bash "$SAMPLE_DIR/scripts/00a-iam.sh"
 IAM_ENV="$RUN_STATE_DIR/iam.env"
 [[ -f "$IAM_ENV" ]] || die "00a-iam.sh did not write $IAM_ENV"
-# shellcheck source=/dev/null
-. "$IAM_ENV"
+read_node_role_arn   # not executed: INSTANCE_PROFILE and the role names stay the ones derived from RUN_ID
 log "using INSTANCE_PROFILE=$INSTANCE_PROFILE, NODE_ROLE_ARN=$NODE_ROLE_ARN"
 
 # --- Step 3: resolve the Canonical EKS base AMI at run time --------------------------------
@@ -252,8 +249,10 @@ STAGE_TARBALL="$RUN_STATE_DIR/ubuntu-ami-sample-${RUN_ID}.tar.gz"
 (cd "$SAMPLE_DIR" && tar -czf "$STAGE_TARBALL" scripts packages manifests deploy config.env.example)
 TARBALL_SHA=$(sha256sum "$STAGE_TARBALL" | awk '{print $1}')
 bash "$SAMPLE_DIR/scripts/00b-stage-bucket.sh" create "$STAGE_TARBALL"
-# shellcheck source=/dev/null
-. "$RUN_STATE_DIR/stage.env"
+# stage.env is read, not executed: only its one STAGE_BUCKET line, which must be this run's bucket.
+__rc=0; STAGE_BUCKET=$(state_value "$RUN_STATE_DIR/stage.env" 'export STAGE_BUCKET=') || __rc=$?
+[ "$__rc" = 0 ] || die "00b-stage-bucket.sh left no single STAGE_BUCKET line in $RUN_STATE_DIR/stage.env (see above)"
+[[ "$STAGE_BUCKET" =~ ^${STAGE_BUCKET_PREFIX}-[0-9a-f]{6}$ ]] || die "$RUN_STATE_DIR/stage.env names bucket '$STAGE_BUCKET', which is not this run's (${STAGE_BUCKET_PREFIX}-<6 hex>)"
 # Until the revocation in step 6, any exit revokes the staged object and the build role's read.
 arm_staging_revoke "$STAGE_BUCKET" "$(basename "$STAGE_TARBALL")"
 record STAGE_BUCKET "$STAGE_BUCKET"

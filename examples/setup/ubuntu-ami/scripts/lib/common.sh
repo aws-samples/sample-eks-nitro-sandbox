@@ -275,6 +275,22 @@ state_value() {
     *) echo "FATAL: $f has $n ${p%=} lines; it names that value once. Refusing to act on it. Nothing was changed." >&2; return 2 ;;
   esac
 }
+# read_node_role_arn: set NODE_ROLE_ARN from the run's iam.env without executing it. Only the single
+# 'export NODE_ROLE_ARN=' line is read, and it must be the ARN of the node role this run's names
+# derive (NODE_ROLE_NAME from RUN_ID), so a file naming another role, two ARNs, a NUL byte or shell
+# text is refused. Nothing else in the file is used: the other names come from derive_run_names.
+read_node_role_arn() {
+  local f="$RUN_STATE_DIR/iam.env" v rc=0
+  v=$(state_value "$f" 'export NODE_ROLE_ARN=') || rc=$?
+  case "$rc" in
+    0) ;;
+    1) die "run $RUN_ID's $f has no NODE_ROLE_ARN line; build its AMI first with ./setup.sh --ami-only" ;;
+    *) die "run $RUN_ID's $f is ambiguous (see above); refusing to use it. Nothing was changed." ;;
+  esac
+  [[ "$v" =~ ^arn:aws(-[a-z]+)*:iam::[0-9]{12}:role/${NODE_ROLE_NAME}$ ]] \
+    || die "run $RUN_ID's $f names node role ARN '$v', which is not this run's role $NODE_ROLE_NAME; refusing to use it. Nothing was changed."
+  NODE_ROLE_ARN="$v"
+}
 check_run_record() {
   local f="$RUN_STATE_DIR/run-state.env" k got keys="${*:-$RUN_RECORD_KEYS}"
   [ -f "$f" ] || die "run $RUN_ID has no record at $f: RUN_ID=<id> only resumes a run this checkout started (leave RUN_ID unset for a new run). Nothing was changed."

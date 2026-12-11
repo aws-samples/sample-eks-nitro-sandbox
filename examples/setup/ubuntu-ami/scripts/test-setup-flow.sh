@@ -538,6 +538,19 @@ rec_reject j-dup-cluster "REJECT --join when the record repeats CLUSTER_NAME (em
 join_state j-dup-ami; printf 'AMI_ID=ami-0bbbbbbb\n' >> "$REC"
 [ "$(grep -c '^AMI_ID=' "$REC")" = 2 ]; ok "the record fixture holds two AMI_ID lines" $?
 rec_reject j-dup-ami "REJECT --join when the record names two AMI_IDs" 'has 2 AMI_ID lines'
+# iam.env is read, not executed: --join takes the one NODE_ROLE_ARN line, and it must be this run's node role.
+IAMF="$ISSUE10_RUN_DIR/out/runs/$RUNID/iam.env"
+join_state j-iam-foreign; printf 'export NODE_ROLE_NAME=someone-elses-node-role\nexport NODE_ROLE_ARN=arn:aws:iam::111122223333:role/someone-elses-node-role\n' >> "$IAMF"
+rec_reject j-iam-foreign "REJECT --join when iam.env appends another role's name and ARN" 'has 2 export NODE_ROLE_ARN lines'
+join_state j-iam-swap; sed -i 's#^export NODE_ROLE_ARN=.*#export NODE_ROLE_ARN=arn:aws:iam::111122223333:role/someone-elses-node-role#; s#^export NODE_ROLE_NAME=.*#export NODE_ROLE_NAME=someone-elses-node-role#' "$IAMF"
+rec_reject j-iam-swap "REJECT --join when iam.env names another role (name and ARN replaced together)" "names node role ARN 'arn:aws:iam::111122223333:role/someone-elses-node-role', which is not this run's role"
+join_state j-iam-nul; sed -i "s#^export NODE_ROLE_ARN=arn:aws#export NODE_ROLE_ARN=arn:a\x00ws#" "$IAMF"
+rec_reject j-iam-nul "REJECT --join when iam.env holds a NUL byte" 'iam.env contains a NUL byte'
+join_state j-iam-shell; printf 'touch "%s/iam-env-was-executed"\n' "$WORK" >> "$IAMF"
+rc=0; su j-iam-shell --join || rc=$?
+[ ! -e "$WORK/iam-env-was-executed" ]; ok "ACCEPT --join with a shell command appended to iam.env: the file is read, not executed (rc=$rc)" $? "$WORK/j-iam-shell.log"
+grep -q 'Step 10/10: join' "$WORK/j-iam-shell.log" && grep -q "role/ubuntu-ami-sample-$RUNID-node" "$WORK/j-iam-shell.calls.jsonl"
+ok "  ... and the join goes on with the run's own node role" $? "$WORK/j-iam-shell.log"
 # A NUL byte in a value is dropped by bash's $(...), so RUN_ID=<first half><NUL><second half> would read as the run id.
 join_state j-nul; sed -i "s/^RUN_ID=.*/RUN_ID=${RUNID:0:3}\x00${RUNID:3}/" "$REC"
 [ "$(tr -d '\0' < "$REC" | wc -c)" != "$(wc -c < "$REC")" ]; ok "the NUL record fixture really holds a NUL byte" $?

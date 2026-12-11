@@ -1113,8 +1113,11 @@ unset FAKE_AWS_FAIL
 python3 - "$SAMPLE/setup.sh" <<'PY'; ok "setup.sh arms the guard on the line after it reads stage.env, and disarms it on the line before the normal revoke" $?
 import re, sys
 L = [l.strip() for l in open(sys.argv[1]) if l.strip() and not l.strip().startswith("#")]
-i = next(n for n, l in enumerate(L) if l == '. "$RUN_STATE_DIR/stage.env"')
-assert L[i + 1].startswith("arm_staging_revoke \"$STAGE_BUCKET\""), L[i + 1]
+# stage.env is read (not sourced) with state_value; the two checks on that value come next, then the guard.
+assert not any(l == '. "$RUN_STATE_DIR/stage.env"' for l in L), "setup.sh sources stage.env"
+i = next(n for n, l in enumerate(L) if "STAGE_BUCKET=$(state_value \"$RUN_STATE_DIR/stage.env\" 'export STAGE_BUCKET=')" in l)
+assert L[i + 1].startswith('[ "$__rc" = 0 ] || die') and L[i + 2].startswith('[[ "$STAGE_BUCKET" =~'), L[i + 1:i + 3]
+assert L[i + 3].startswith("arm_staging_revoke \"$STAGE_BUCKET\""), L[i + 3]
 j = next(n for n, l in enumerate(L) if l.startswith('bash "$SAMPLE_DIR/scripts/00b-stage-bucket.sh" revoke'))
 assert L[j - 1] == "disarm_staging_revoke", L[j - 1]
 assert i < j
