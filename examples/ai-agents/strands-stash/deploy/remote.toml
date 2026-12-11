@@ -1,0 +1,10 @@
+version = 1
+mount_point = "/stash/remote"
+
+# A remote MCP server over Streamable HTTP. It runs in the pod's second container. Its bearer
+# token is a file, which Stash reads on every request, so the config names a path and never the token.
+[sources.remote]
+kind = "mcp"
+description = "A remote MCP server behind a bearer token"
+url = "http://127.0.0.1:8765/mcp"
+auth = { bearer = { file = "/etc/faq-token/token" } }

@@ -1,0 +1,65 @@
+# The same image and service account as pod.yaml, with the settings Strands Box needs to
+# create its own namespaces inside the sandbox. The Stash daemon runs outside the box.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: strands-stash-box
+  namespace: <NAMESPACE>
+  labels:
+    app: strands-stash-box
+    app.kubernetes.io/managed-by: strands-stash
+  annotations:
+    karpenter.sh/do-not-disrupt: "true"   # a bare pod; see pod.yaml
+spec:
+  runtimeClassName: isolated-sandbox
+  serviceAccountName: strands-stash
+  automountServiceAccountToken: false
+  nodeSelector:
+    kubernetes.io/arch: amd64
+  securityContext:
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+  initContainers:
+    # The sandbox guest starts with no user namespaces. Box needs them.
+    - name: allow-user-namespaces
+      image: <IMAGE>
+      command: [sh, -c, "printf '1024\\n' > /proc/sys/user/max_user_namespaces"]
+      securityContext:
+        privileged: true
+        runAsUser: 0
+        runAsNonRoot: false
+        readOnlyRootFilesystem: true
+  containers:
+    - name: agent
+      image: <IMAGE>
+      env:
+        - {name: AWS_REGION, value: "<AWS_REGION>"}
+        - {name: AWS_DEFAULT_REGION, value: "<AWS_REGION>"}
+        - {name: BEDROCK_MODEL_ID, value: "<BEDROCK_MODEL_ID>"}
+        - {name: HOME, value: /stash/home}
+      securityContext:
+        privileged: true
+        runAsNonRoot: true
+        readOnlyRootFilesystem: true
+      readinessProbe:
+        exec: {command: [sh, -c, "stash daemon status | grep -q 'daemon: running'"]}
+        periodSeconds: 30
+      livenessProbe:
+        exec: {command: [sh, -c, "stash daemon status | grep -q 'daemon: running'"]}
+        initialDelaySeconds: 30
+        periodSeconds: 10
+      resources:
+        requests: {cpu: "1", memory: 2Gi}
+      volumeMounts:
+        - {name: stash, mountPath: /stash}
+        - {name: tmp, mountPath: /tmp}
+        - {name: configs, mountPath: /etc/stash}
+  volumes:
+    - name: stash
+      emptyDir: {}
+    - name: tmp
+      emptyDir: {}
+    - name: configs
+      configMap:
+        name: stash-configs

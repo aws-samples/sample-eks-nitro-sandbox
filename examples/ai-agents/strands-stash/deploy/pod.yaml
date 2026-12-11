@@ -1,0 +1,88 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: strands-stash
+  namespace: <NAMESPACE>
+  labels:
+    app: strands-stash
+    app.kubernetes.io/managed-by: strands-stash
+  annotations:
+    kubectl.kubernetes.io/default-container: agent
+    # Nothing recreates a bare pod, so node consolidation must not evict it (EKS Auto Mode
+    # evicted it as "Underutilized" once). The session's files survive that, but the pod would not.
+    karpenter.sh/do-not-disrupt: "true"
+spec:
+  runtimeClassName: isolated-sandbox   # <-- the Nitro sandbox
+  serviceAccountName: strands-stash    # associated with the role through EKS Pod Identity
+  automountServiceAccountToken: false
+  nodeSelector:
+    kubernetes.io/arch: amd64
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: agent
+      image: <IMAGE>
+      env:
+        - {name: AWS_REGION, value: "<AWS_REGION>"}
+        - {name: AWS_DEFAULT_REGION, value: "<AWS_REGION>"}
+        - {name: BEDROCK_MODEL_ID, value: "<BEDROCK_MODEL_ID>"}
+        - {name: HOME, value: /stash/home}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      readinessProbe:
+        exec: {command: [sh, -c, "stash daemon status | grep -q 'daemon: running'"]}
+        periodSeconds: 30
+      livenessProbe:
+        exec: {command: [sh, -c, "stash daemon status | grep -q 'daemon: running'"]}
+        initialDelaySeconds: 30
+        periodSeconds: 10
+      # The default sandbox size is too small for the agent, the Stash daemon and the two
+      # source processes it starts. This is sample sizing, not a platform minimum.
+      resources:
+        requests: {cpu: "1", memory: 2Gi}
+      volumeMounts:
+        - {name: stash, mountPath: /stash}
+        - {name: tmp, mountPath: /tmp}
+        - {name: configs, mountPath: /etc/stash}
+        - {name: faq-token, mountPath: /etc/faq-token, readOnly: true}
+    # A remote MCP server for step 20, in the same pod, so Stash reaches it on 127.0.0.1.
+    - name: faq-mcp
+      image: <IMAGE>
+      command: [python, /opt/sample/src/faq_server.py, --http, "8765"]
+      env:
+        - {name: FAQ_TOKEN_FILE, value: /etc/faq-token/token}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      # The server listens on 127.0.0.1 only, so the probes connect from inside the container.
+      readinessProbe:
+        exec: {command: [python, -c, "import socket; socket.create_connection(('127.0.0.1', 8765), 2)"]}
+        periodSeconds: 30
+      livenessProbe:
+        exec: {command: [python, -c, "import socket; socket.create_connection(('127.0.0.1', 8765), 2)"]}
+        initialDelaySeconds: 20
+        periodSeconds: 20
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+      volumeMounts:
+        - {name: faq-token, mountPath: /etc/faq-token, readOnly: true}
+  volumes:
+    - name: stash   # durable: this session's access point on the S3 Files file system
+      persistentVolumeClaim:
+        claimName: stash-<SESSION>
+    - name: tmp
+      emptyDir: {}
+    - name: configs
+      configMap:
+        name: stash-configs
+    - name: faq-token
+      secret:
+        secretName: faq-token  # pragma: allowlist secret
+        defaultMode: 0440

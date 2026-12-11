@@ -22,6 +22,60 @@ global_settings:
   # UID, the poller and autoscaler, and destination pods with no policy of their own.
   # ---------------------------------------------------------------------------------------
   suppressions:
+    # strands-stash: the image is a placeholder filled in at apply time with a fixed tag; the sample ships
+    # no network policy (AGENTS.md, Security rules).
+    - rule_id: CKV_K8S_14
+      path: 'examples/ai-agents/strands-stash/deploy/pod.yaml'
+      reason: 'Image is a placeholder filled in at apply time with a fixed content-hash tag shown on the page'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_14
+      path: 'examples/ai-agents/strands-stash/deploy/session-pod.yaml'
+      reason: 'Image is a placeholder filled in at apply time with the same fixed content-hash tag as deploy/pod.yaml'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/ai-agents/strands-stash/deploy/session-pod.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_14
+      path: 'examples/ai-agents/strands-stash/deploy/ordinary-pod.yaml'
+      reason: 'Image is a placeholder filled in at apply time with a fixed content-hash tag shown on the page'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/ai-agents/strands-stash/deploy/ordinary-pod.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_14
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'Image is a placeholder filled in at apply time with a fixed content-hash tag shown on the page'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_16
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'Strands Box creates its own namespaces and mounts its own /proc, which the sandbox guest allows only to a privileged container; the pod runs only inside runtimeClassName isolated-sandbox, and the page states this tradeoff'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_20
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'The privileged Box container permits escalation inside the sandbox guest; the page does not claim a hardened container, and the agent runs inside Box'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_28
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'The privileged container keeps NET_RAW inside the sandbox guest; minimum capabilities for Box are not established and the page says so'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_37
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'The privileged container keeps its capabilities inside the sandbox guest; the page documents this outer-container tradeoff'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_31
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'The guest has no outer seccomp profile for this container; Box applies its own filter to the agent. Not valid for an ordinary privileged pod'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/ai-agents/strands-stash/deploy/pod.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
+      expiration: '2027-12-31'
     # Reviewed Box process launches and synthetic credential-path fixture.
     - rule_id: B404
       path: "examples/subagent-security/strands-box/scripts/local_driver.py"

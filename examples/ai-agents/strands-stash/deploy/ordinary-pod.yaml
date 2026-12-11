@@ -1,0 +1,31 @@
+# The same image as an ordinary pod: no runtimeClassName, so it runs on the node's kernel.
+# It is only used to show what an ordinary pod reports next to the sandbox.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ordinary
+  namespace: <NAMESPACE>
+  labels:
+    app: ordinary
+    app.kubernetes.io/managed-by: strands-stash
+spec:
+  automountServiceAccountToken: false
+  nodeSelector:
+    kubernetes.io/arch: amd64
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: ordinary
+      image: <IMAGE>
+      command: [sleep, infinity]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      readinessProbe:
+        exec: {command: [/bin/true]}
+      livenessProbe:
+        exec: {command: [/bin/true]}
