@@ -193,7 +193,7 @@ sandbox.agents.x-k8s.io/rex-dev1 created
 </details>
 
 `<TAG>` is the first 12 hex characters of a hash of the files in `image/`; for the files in this
-blueprint it is `f43976edcfa9`. The image is 4.74 GB unpacked and 2.04 GB compressed in Amazon
+blueprint it is `241d26542c3b`. The image is 4.74 GB unpacked and 2.04 GB compressed in Amazon
 ECR, so the first start on a node that does not have it yet includes the pull: 219 seconds here. The last lines come from the pod
 itself: a first start has no saved Rex state, so it makes a machine ID and an SSH host key, then
 starts sshd and the Rex server as uid 1000.
