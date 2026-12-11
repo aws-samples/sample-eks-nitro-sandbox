@@ -749,7 +749,23 @@ In Rex for iOS (or Rex for Mac), add the host ssh://rex1@rex-dev1.<YOUR_ZONE>
 Only <IP_1>/32,<IP_2>/32,<IP_3>/32 can open a connection to port 22; sshd accepts only the developer's key.
 ```
 
-TODO: Rex for iOS connecting, and a connection from another address not answering.
+In Rex for iOS, add the host `expose.sh` prints, with the developer's key. Rex for iOS and Rex
+for Mac can be attached to the same Rex server at once, and both see the same sessions. In the
+pod, `rex client ls` lists the clients attached (`<MAC_ID>` replaces the label Rex for Mac
+chose):
+
+```bash
+kubectl exec -n rex rex-dev1 -c rex -- rex client ls
+```
+
+```text
+LABEL         CLIENT     KIND  PRINCIPAL           AGE     ID
+iPhone        Rex 1.0.1  app   uid 1000 over unix  3m ago  888f65
+<MAC_ID>      Rex 1.0.0  app   uid 1000 over unix  2m ago  932592
+```
+
+`iPhone` is Rex for iOS, which reaches sshd through the load balancer. The other is Rex for Mac,
+which reaches it through `connect.sh`'s port-forward. Both log in as `rex1` (uid 1000).
 
 `unexpose.sh` removes the record, the load balancer and a zone `expose.sh` created, and leaves
 the pod running.
