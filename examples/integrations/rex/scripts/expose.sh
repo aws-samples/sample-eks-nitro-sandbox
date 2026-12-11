@@ -33,6 +33,8 @@ SOURCE_RANGES="$canonical"
 export SOURCE_RANGES_YAML
 preflight
 require_namespace
+[[ "$(sandbox_mode)" != Suspended ]] ||
+  die "Sandbox $SANDBOX is suspended and has no pod for the load balancer to reach; run resume.sh first"
 SVC="$SANDBOX-ssh-public"
 
 # The hosted zone and the name are checked before anything is created, so a refusal leaves nothing behind.

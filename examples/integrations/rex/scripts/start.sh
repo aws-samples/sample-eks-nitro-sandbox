@@ -7,12 +7,12 @@ load_env
 [[ -n "${ACCOUNT_ID:-}" ]] || preflight >/dev/null
 require_runtimeclass
 require_namespace
+case "$(sandbox_mode)" in
+  Running) echo "  Sandbox $SANDBOX exists; stop.sh deletes it"; exit 0 ;;
+  Suspended) echo "  Sandbox $SANDBOX is suspended; resume.sh brings its pod back"; exit 0 ;;
+esac
 IMAGE="${IMAGE:-$(state_get IMAGE)}"; [[ -n "$IMAGE" ]] || die "no image recorded; run setup.sh first"
 
-if kc_present sandbox "$SANDBOX" -n "$NAMESPACE"; then
-  echo "  Sandbox $SANDBOX exists; stop.sh deletes it"
-  exit 0
-fi
 # The volume is cluster-scoped, so it is touched only when it carries the mark and is reserved for
 # this Sandbox's claim.
 pv="$(kc get pv "$PV" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}|{.spec.claimRef.namespace}|{.spec.claimRef.name}|{.status.phase}')" ||

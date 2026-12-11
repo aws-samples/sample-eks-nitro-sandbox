@@ -184,6 +184,21 @@ wait_status() {
   die "$what is $status after ten minutes, not $want"
 }
 
+# sandbox_mode: Running, Suspended, or ABSENT when the developer's Sandbox does not exist. An empty
+# spec.operatingMode is the controller's default, Running. Any failure of kubectl stops the script.
+sandbox_mode() {
+  local out
+  out="$(kc -n "$NAMESPACE" get sandbox "$SANDBOX" --ignore-not-found -o jsonpath='{.metadata.name}{" "}{.spec.operatingMode}')" ||
+    die "could not read Sandbox $SANDBOX"
+  [[ -n "$out" ]] || { echo ABSENT; return; }
+  out="${out#* }"
+  case "${out:-Running}" in
+    Running|Suspended) printf '%s\n' "${out:-Running}" ;;
+    *) die "Sandbox $SANDBOX has operatingMode '$out', which this blueprint does not know" ;;
+  esac
+}
+# ts: a timestamp for log lines that cron keeps.
+ts() { date -u +%FT%TZ; }
 
 # The namespace must exist and carry the blueprint's label before anything inside it is touched.
 require_namespace() {
