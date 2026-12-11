@@ -11,5 +11,7 @@
 p=":$PATH:"
 while [[ "$p" == *:/opt/rex/shims:* ]]; do p="${p//:\/opt\/rex\/shims:/:}"; done
 p="${p#:}"; PATH="${p%:}"
-real="$(command -v claude)" || { echo "claude: not found on PATH without /opt/rex/shims" >&2; exit 127; }
+# Only an absolute path that is not this file counts: an empty PATH would search the current directory.
+real="$(command -v claude)" && [[ "$real" == /* && ! "$real" -ef "${BASH_SOURCE[0]}" ]] ||
+  { echo "claude: not found on PATH without /opt/rex/shims" >&2; exit 127; }
 exec "$real" "$@"
