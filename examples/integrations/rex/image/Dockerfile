@@ -126,11 +126,11 @@ RUN out="$(HOME=/tmp REX_CONFIG=/opt/rex/init.lua rex --autostart=false config c
 # to /etc at start (the root file system is read-only).
 RUN rm -f /etc/machine-id; ln -s /data/machine-id /etc/machine-id
 
-# A login shell (each Rex pane, an SSH login) resets PATH in /etc/profile. This puts back the tools'
-# directories, from the file the entrypoint writes on each start.
-RUN echo '[ -r "$HOME/.rex-pod-env" ] && . "$HOME/.rex-pod-env"' >/etc/profile.d/rex-pod.sh
+# Each login shell (each Rex pane, an SSH login) reads this: the tools' PATH, and Claude Code's trust
+# for a new repository before each prompt.
+COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 
-COPY --chmod=0755 entrypoint.sh ready.sh /opt/rex/
+COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh /opt/rex/
 
 # The run-time environment. A program Rex resumes gets the environment of a new terminal, so every
 # setting a CLI needs is here, not exported by hand. The Bedrock models can be changed in the Sandbox.

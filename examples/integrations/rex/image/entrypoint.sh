@@ -72,6 +72,10 @@ JSON
   printf '{"defaultProvider": "amazon-bedrock", "defaultModel": "%s"}\n' "$ANTHROPIC_MODEL" >"$KEEP/pi/agent/settings.json"
 [[ -s "$CLAUDE_CONFIG_DIR/.claude.json" ]] ||
   printf '{"hasCompletedOnboarding": true, "theme": "dark"}\n' >"$CLAUDE_CONFIG_DIR/.claude.json"
+# Claude Code's workspace trust, recorded in its own config as projects["<path>"].hasTrustDialogAccepted.
+# A record for /workspace covers the folders under it; a git repository is keyed on its own root, so
+# rex-trust records each repository under /workspace too, here at start and before each shell prompt.
+/opt/rex/rex-trust.sh
 # Rex's hook for Claude Code, which reports the session so Rex can resume it. Idempotent.
 rex skill setup --agent claude >/dev/null || log "rex skill setup failed"
 
