@@ -58,6 +58,8 @@ FIO_JOBS = {
 FIO_FILE = "/scratch/fio.dat"
 FIO_SIZE = "40g"
 MAX_PODS = 40
+# A writable scratch directory for iperf3 (the root file system is read-only). TMPDIR points to it.
+TMP_MOUNT = "/bench-tmp"
 ROOT = Path(__file__).resolve().parent.parent / "results"
 NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 
@@ -107,7 +109,7 @@ def pod_manifest(
 ) -> dict[str, Any]:
     """A pod of the runtime on its node pool. It is idle, or the iperf3 server for that role."""
     command = ["iperf3", "-s"] if role == "bench-server" else ["sleep", "infinity"]
-    mounts: list[dict[str, Any]] = [{"name": "tmp", "mountPath": "/tmp"}]
+    mounts: list[dict[str, Any]] = [{"name": "tmp", "mountPath": TMP_MOUNT}]
     volumes: list[dict[str, Any]] = [{"name": "tmp", "emptyDir": {"sizeLimit": "256Mi"}}]
     storage = 1
     if scratch_gib:
@@ -140,6 +142,7 @@ def pod_manifest(
                     "capabilities": {"drop": ["ALL"]},
                 },
                 "resources": {"requests": resources, "limits": resources},
+                "env": [{"name": "TMPDIR", "value": TMP_MOUNT}],
                 "volumeMounts": mounts,
             }
         ],
