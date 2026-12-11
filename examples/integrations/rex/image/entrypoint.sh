@@ -113,6 +113,12 @@ web_search = false
 name = "The blueprint's AI gateway"
 base_url = "$G/v1"
 wire_api = "responses"
+# Codex offers to move gpt-5.6-terra and gpt-5.6-luna to a newer model on its first start, and the
+# offer takes the first Enter typed into the pane. The gateway does not serve those models, so the
+# offer is recorded as seen. To move a family, change deploy/models.yaml instead.
+[notice.model_migrations]
+"gpt-5.6-terra" = "gpt-6-sol"
+"gpt-5.6-luna" = "gpt-6-luna"
 TOML
 mkdir -p "$HOME/.config/opencode"
 cat >"$HOME/.config/opencode/opencode.json" <<JSON
