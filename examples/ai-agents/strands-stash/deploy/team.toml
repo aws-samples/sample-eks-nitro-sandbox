@@ -1,0 +1,22 @@
+version = 1
+mount_point = "/stash/team"
+
+# Two AgentCore memories in one mount: the agent's own, and a team's. Each note the agent saves
+# is also written to the team memory, in the namespace /team/notes/.
+[sources.personal]
+kind = "agentcore-memory"
+description = "The agent's own facts and summaries"
+arn = "<MEMORY_ARN>"
+auth = { sigv4 = {} }
+namespaces = ["/actor/ops-agent/*"]
+
+[sources.team]
+kind = "agentcore-memory"
+description = "What the team knows"
+arn = "<TEAM_MEMORY_ARN>"
+auth = { sigv4 = {} }
+namespaces = ["/team/*"]
+write.notes.namespace = "/team/notes/"
+
+[extraction]
+enabled = true

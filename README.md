@@ -31,6 +31,7 @@ Node and cluster preparation the other blueprints treat as a prerequisite.
 ## AI agents
 
 - [Coding agents for developers](examples/ai-agents/coding-agents-for-developers/README.md): a web app where a developer picks a coding agent and gets a browser terminal, each session in its own sandbox claimed from a warm pool, with a per-session S3 Files workspace only that session's pod can mount.
+- [Strands Stash](examples/ai-agents/strands-stash/README.md): a Strands agent on Amazon Bedrock in a Nitro sandbox pod, with Strands Stash mounting an MCP server, a plugin, AgentCore Memory and the agent's own notes as files, and a measured comparison of the same task with and without it.
 
 ## Managed agents
 

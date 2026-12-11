@@ -1,0 +1,5 @@
+strands-agents==1.65.0
+strands-stash==0.1.0
+strands-stash-memory-manager==0.1.1
+strands-stash-plugin==0.1.1
+mcp==2.3.0

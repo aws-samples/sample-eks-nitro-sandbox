@@ -1,0 +1,35 @@
+# One session's storage: a volume on its own S3 Files access point, and the claim a pod uses.
+# The access point is rooted at /sessions/<SESSION>, so a pod that mounts this claim sees that
+# folder and nothing else of the file system.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: strands-stash-<NAMESPACE>-<SESSION>
+  labels:
+    app.kubernetes.io/managed-by: strands-stash
+spec:
+  capacity:
+    storage: 5Gi   # S3 Files is elastic; Kubernetes requires the field and does not enforce it
+  volumeMode: Filesystem
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""   # static binding by volumeName: no StorageClass is created or changed
+  mountOptions: [tls, iam]   # IAM authorization is required by S3 Files
+  csi:
+    driver: efs.csi.aws.com
+    volumeHandle: s3files:<S3F_FS_ID>::<S3F_AP_ID>
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: stash-<SESSION>
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: strands-stash
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: strands-stash-<NAMESPACE>-<SESSION>
+  resources:
+    requests:
+      storage: 5Gi
