@@ -214,9 +214,9 @@ The image has no `aws` command. `setup.sh` stops if `rex` has an association tha
 blueprint's.
 
 Claude Code, OpenCode, Pi and Oh My Pi send a placeholder key (`ANTHROPIC_AUTH_TOKEN=not-a-key`
-for Claude Code and Oh My Pi, `"apiKey": "not-a-key"` for OpenCode and Pi); it is not a secret
-and gives access to nothing. The gateway removes the `x-api-key` header, because Bedrock refuses a request that has it beside the
-gateway's own SigV4 `Authorization` header.
+for Claude Code and Oh My Pi, the `apiKey` option set to `not-a-key` for OpenCode and Pi); it is
+not a secret and gives access to nothing. The gateway removes the `x-api-key` header, because
+Bedrock refuses a request that has it beside the gateway's own SigV4 `Authorization` header.
 
 This blueprint adds no network policy, so a pod in the cluster can reach the gateway's Service;
 the [network policy](../../isolation/network-policy/README.md) blueprint shows how to let only
