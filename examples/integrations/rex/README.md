@@ -193,7 +193,7 @@ sandbox.agents.x-k8s.io/rex-dev1 created
 </details>
 
 `<TAG>` is the first 12 hex characters of a hash of the files in `image/`; for the files in this
-blueprint it is `577188f69704`. The image is 4.74 GB unpacked and 2.04 GB compressed in Amazon
+blueprint it is `f43976edcfa9`. The image is 4.74 GB unpacked and 2.04 GB compressed in Amazon
 ECR, so the first start on a node that does not have it yet includes the pull: 219 seconds here. The last lines come from the pod
 itself: a first start has no saved Rex state, so it makes a machine ID and an SSH host key, then
 starts sshd and the Rex server as uid 1000.
@@ -817,8 +817,8 @@ the pod running.
 ## Good to know
 
 - **A sandbox is sized when it boots.** The pod asks for 4 vCPU and 8 GiB (`POD_CPU` and
-  `POD_MEMORY` in `.env`), and the guest has 4 CPUs (`nproc`) and `MemTotal: 8375120 kB`. Right
-  after the builds in Step 7 the Rex container used 459m CPU and 1773Mi, the Docker sidecar 1m and
+  `POD_MEMORY` in `.env`), and the guest has `MemTotal: 8375120 kB`. Right after the builds in
+  Step 7 the Rex container used 459m CPU and 1773Mi, the Docker sidecar 1m and
   128Mi, and the guest had 7.6 GB available. To change the size, change the values, then `stop.sh`
   and `start.sh`.
 - **The first start on a node pulls a large image.** The image is 4.74 GB unpacked and 2.04 GB
