@@ -1,5 +1,7 @@
 # Run a Rex terminal server for each developer in its own Nitro sandbox
 
+<!-- LIVE: every output block below comes from one walkthrough of this commit (tmp/i319/fresh8-capture.md); after it, every number the prose takes from a block is checked against that block -->
+
 Before you start, review the [prerequisites and shared setup](../../README.md#prerequisites)
 on the home page, and run the [hello sandbox](../../getting-started/hello-sandbox/README.md)
 blueprint first so you have a cluster with the runtime classes. This blueprint builds on
@@ -169,9 +171,9 @@ mkdir -p ../../../tmp/rex
 ./scripts/setup.sh 2>&1 | tee ../../../tmp/rex/setup.log
 ```
 
-<!-- LIVE: fresh8 (clean.sh, then setup.sh on these files): setup.sh's output, abridged as before (the image build's own lines left out); step 5 now ends its association line with the association id, shown as a-<id>. Also replace, in the paragraph below the block, the tag (setup.sh's IMAGE= line) and the seconds of the first pull (step 7's "Ready N s after the Sandbox was created"). -->
 <details><summary>Output (abridged: the image build's own lines are left out)</summary>
 
+<!-- LIVE: fresh8 item 1 (tmp/i319/fresh8-capture.md) -->
 ```text
 TODO: output from the fresh run
 ```
@@ -226,23 +228,9 @@ In the developer's pod, `mise ls` lists what the image holds:
 kubectl exec -n rex rex-dev1 -c rex -- mise ls
 ```
 
+<!-- LIVE: fresh8 item 2 (tmp/i319/fresh8-capture.md) -->
 ```text
-claude                   2.1.341              /etc/mise/config.toml  2.1.341
-codex                    0.175.0              /etc/mise/config.toml  0.175.0
-fd                       10.5.2               /etc/mise/config.toml  10.5.2
-github:can1357/oh-my-pi  19.5.0               /etc/mise/config.toml  19.5.0
-go                       1.27.5               /etc/mise/config.toml  1.27.5
-gradle                   9.9.3                /etc/mise/config.toml  9.9.3
-java                     corretto-25.0.5.1.2  /etc/mise/config.toml  corretto-25.0.5.1.2
-maven                    3.10.2               /etc/mise/config.toml  3.10.2
-node                     26.15.0              /etc/mise/config.toml  26.15.0
-npm:playwright           1.65.2               /etc/mise/config.toml  1.65.2
-opencode                 2.5.1                /etc/mise/config.toml  2.5.1
-pi                       1.9.0                /etc/mise/config.toml  1.9.0
-python                   3.15.3               /etc/mise/config.toml  3.15.3
-ripgrep                  16.0.0               /etc/mise/config.toml  16.0.0
-rust                     1.100.1 (symlink)    /etc/mise/config.toml  1.100.1
-uv                       0.13.13              /etc/mise/config.toml  0.13.13
+TODO: output from the fresh run
 ```
 
 `setup.sh` run again builds and pushes the new image, and leaves a running pod as it is: it prints
@@ -427,65 +415,9 @@ the Amazon Bedrock guide's
 and `bedrock-mantle:CreateInference` limited by the `bedrock-mantle:Model` condition key to the
 GPT models it maps to. As `setup.sh` writes it, with the account ID left out:
 
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "InvokeTheMappedClaudeInferenceProfiles",
-      "Effect": "Allow",
-      "Action": [
-        "bedrock:InvokeModel",
-        "bedrock:InvokeModelWithResponseStream"
-      ],
-      "Resource": [
-        "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-haiku-5-5",
-        "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-opus-5-5",
-        "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-sonnet-5-5"
-      ]
-    },
-    {
-      "Sid": "TheirFoundationModelsThroughThoseProfilesOnly",
-      "Effect": "Allow",
-      "Action": [
-        "bedrock:InvokeModel",
-        "bedrock:InvokeModelWithResponseStream"
-      ],
-      "Resource": [
-        "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-5-5",
-        "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5",
-        "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-5-5"
-      ],
-      "Condition": {
-        "StringEquals": {
-          "bedrock:InferenceProfileArn": [
-            "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-haiku-5-5",
-            "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-opus-5-5",
-            "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-sonnet-5-5"
-          ]
-        }
-      }
-    },
-    {
-      "Sid": "TheMappedGptModelsOnBedrockMantle",
-      "Effect": "Allow",
-      "Action": [
-        "bedrock-mantle:CreateInference"
-      ],
-      "Resource": "arn:aws:bedrock-mantle:us-west-2:<ACCOUNT_ID>:project/*",
-      "Condition": {
-        "StringEquals": {
-          "bedrock-mantle:Model": [
-            "openai.gpt-5.4-2026-03-05",
-            "openai.gpt-5.6-luna",
-            "openai.gpt-5.6-terra",
-            "openai.gpt-6-astra"
-          ]
-        }
-      }
-    }
-  ]
-}
+<!-- LIVE: fresh8 item 3 (tmp/i319/fresh8-capture.md) -->
+```text
+TODO: output from the fresh run
 ```
 
 The IAM policy simulator (`aws iam simulate-custom-policy`), given that policy, answers each call
@@ -493,27 +425,9 @@ as below. Each line is the expected result (`OK`), the simulator's answer, and t
 Claude calls name an inference profile or a foundation model, and the Mantle calls carry a
 `bedrock-mantle:Model`.
 
+<!-- LIVE: fresh8 item 4 (tmp/i319/fresh8-capture.md) -->
 ```text
-OK       allowed        InvokeModel on us.anthropic.claude-opus-5-5
-OK       allowed        InvokeModelWithResponseStream on us.anthropic.claude-opus-5-5
-OK       allowed        InvokeModel on us.anthropic.claude-sonnet-5-5
-OK       allowed        InvokeModelWithResponseStream on us.anthropic.claude-sonnet-5-5
-OK       allowed        InvokeModel on us.anthropic.claude-haiku-5-5
-OK       allowed        InvokeModelWithResponseStream on us.anthropic.claude-haiku-5-5
-OK       implicitDeny   InvokeModel on an unmapped profile, us.anthropic.claude-opus-4-8
-OK       implicitDeny   InvokeModel on the global profile of a mapped model
-OK       allowed        anthropic.claude-opus-5-5 in us-east-2, through its mapped profile
-OK       implicitDeny   the same foundation model called directly
-OK       implicitDeny   the same foundation model through an unmapped profile
-OK       implicitDeny   an unmapped foundation model, anthropic.claude-opus-4-8
-OK       allowed        Mantle CreateInference, model openai.gpt-5.6-terra
-OK       allowed        Mantle CreateInference, model openai.gpt-5.6-luna
-OK       allowed        Mantle CreateInference, model openai.gpt-6-astra
-OK       allowed        Mantle CreateInference, model openai.gpt-5.4-2026-03-05
-OK       implicitDeny   Mantle CreateInference, unmapped model openai.gpt-5.4
-OK       implicitDeny   Mantle CreateInference, unmapped model openai.gpt-oss-120b
-OK       implicitDeny   Mantle CreateInference with no model named
-OK       implicitDeny   Mantle CreateInference, a mapped model, in us-east-1
+TODO: output from the fresh run
 ```
 
 `setup.sh` checks that the gateway's Service is `ClusterIP`. The objects the controller made for
@@ -524,24 +438,9 @@ kubectl get gateway,svc,deploy,sa -n rex
 kubectl get svc -n rex -o custom-columns='NAME:.metadata.name,TYPE:.spec.type'
 ```
 
+<!-- LIVE: fresh8 item 5 (tmp/i319/fresh8-capture.md) -->
 ```text
-NAME                                            CLASS          ADDRESS          PROGRAMMED   AGE
-gateway.gateway.networking.k8s.io/rex-gateway   agentgateway   <CLUSTER_IP>     True         9m22s
-
-NAME                   TYPE        CLUSTER-IP       EXTERNAL-IP   PORT(S)    AGE
-service/rex-dev1-ssh   ClusterIP   <CLUSTER_IP>     <none>        2222/TCP   9m6s
-service/rex-gateway    ClusterIP   <CLUSTER_IP>     <none>        80/TCP     9m22s
-
-NAME                          READY   UP-TO-DATE   AVAILABLE   AGE
-deployment.apps/rex-gateway   1/1     1            1           9m22s
-
-NAME                         AGE
-serviceaccount/default       17m
-serviceaccount/rex           9m28s
-serviceaccount/rex-gateway   9m22s
-NAME           TYPE
-rex-dev1-ssh   ClusterIP
-rex-gateway    ClusterIP
+TODO: output from the fresh run
 ```
 
 The Deployment, Service and service account are all `rex-gateway`, after the `Gateway`, and no
@@ -560,27 +459,9 @@ kubectl exec -n rex rex-dev1 -c rex -- sh -c 'ls /var/run/secrets 2>&1'
 kubectl exec -n rex rex-dev1 -c rex -- sh -c 'env | grep -c "^AWS_CONTAINER_"'
 ```
 
+<!-- LIVE: fresh8 item 6 (tmp/i319/fresh8-capture.md) -->
 ```text
-exit 127
-bash: line 1: aws: command not found
-ANTHROPIC_AUTH_TOKEN
-ANTHROPIC_BASE_URL
-ANTHROPIC_MODEL
-CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
-CODEX_MODEL
-REX_GATEWAY_PORT
-REX_GATEWAY_PORT_80_TCP
-REX_GATEWAY_PORT_80_TCP_ADDR
-REX_GATEWAY_PORT_80_TCP_PORT
-REX_GATEWAY_PORT_80_TCP_PROTO
-REX_GATEWAY_SERVICE_HOST
-REX_GATEWAY_SERVICE_PORT
-REX_GATEWAY_SERVICE_PORT_LISTENER_80
-REX_GATEWAY_URL
-ls: cannot access '/var/run/secrets': No such file or directory
-command terminated with exit code 2
-0
-command terminated with exit code 1
+TODO: output from the fresh run
 ```
 
 The image has no `aws` command, so the first command exits 127. The pod has no `AWS_` variable
@@ -594,8 +475,9 @@ service accounts with a Pod Identity association in the namespace, from your mac
 aws eks list-pod-identity-associations --cluster-name sandbox-demo --namespace rex --query 'associations[].serviceAccount' --output text
 ```
 
+<!-- LIVE: fresh8 item 7 (tmp/i319/fresh8-capture.md) -->
 ```text
-rex-gateway
+TODO: output from the fresh run
 ```
 
 Only the gateway's service account has one.
@@ -611,7 +493,7 @@ endpoint or provider option. Its chat options, in the pod:
 kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'kiro-cli --version; kiro-cli chat --help | grep -i -E "url|endpoint|provider|base|model"'
 ```
 
-<!-- LIVE: fresh8: that command's output -->
+<!-- LIVE: fresh8 item 8 (tmp/i319/fresh8-capture.md) -->
 ```text
 TODO: output from the fresh run
 ```
@@ -630,22 +512,16 @@ add the host it prints.
 ./scripts/connect.sh
 ```
 
+<!-- LIVE: fresh8 item 9 (tmp/i319/fresh8-capture.md) -->
 ```text
-In Rex for Mac, add the host ssh://rex1@127.0.0.1:2222 (key: the one for <SSH_PUBLIC_KEY_FILE>)
-Forwarding from 127.0.0.1:2222 -> 2222
+TODO: output from the fresh run
 ```
 
 From a pod in the cluster, a key login reaches the Rex server. Abridged:
 
+<!-- LIVE: fresh8 item 10 (tmp/i319/fresh8-capture.md) -->
 ```text
-NAME           TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)    AGE     SELECTOR
-rex-dev1-ssh   ClusterIP   <CLUSTER_IP>   <none>        2222/TCP   9m52s   rex/developer=dev1
-== key login, rex ls
-LABEL    ID
-cli-new  aca72d
-login-ok uid=1000
-== host key seen by the client
-256 SHA256:bulxaUZZ3Y888T83UmGwwaismosGzBx7Byyw7jqrIR8 |1|GDo60I9iIW1CE8jewtedjlTOVbM=|/pTWrtwBG2ZPUitEA3IrkCyvf8I= (ED25519)
+TODO: output from the fresh run
 ```
 
 A login that offers no key, only a password, is refused:
@@ -654,9 +530,9 @@ A login that offers no key, only a password, is refused:
 kubectl exec -n rex rex-dev1 -c rex -- sh -c 'ssh -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive -p 2222 rex1@rex-dev1-ssh true; echo "ssh exit $?"'
 ```
 
+<!-- LIVE: fresh8 item 11 (tmp/i319/fresh8-capture.md) -->
 ```text
-rex1@rex-dev1-ssh: Permission denied (publickey).
-ssh exit 255
+TODO: output from the fresh run
 ```
 
 The host key the client sees is the one the pod printed at its first start, and it stays the same
@@ -680,17 +556,9 @@ done
 kubectl delete pod rex-ordinary-pod -n rex
 ```
 
+<!-- LIVE: fresh8 item 12 (tmp/i319/fresh8-capture.md) -->
 ```text
---- rex-dev1 ---
-6.18.65 #1 SMP PREEMPT_DYNAMIC Thu Dec 10 02:18:38 UTC 2026
-187.35 545.79
-dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc vdd
-c6i.enclave
---- rex-ordinary-pod ---
-6.18.65 #2 SMP PREEMPT_DYNAMIC Thu Dec 10 02:24:14 UTC 2026
-2671.86 20700.42
-dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 nvme0n1 nvme1n1 zram0
-c6i.2xlarge
+TODO: output from the fresh run
 ```
 
 The two pods share a node and get different answers. The developer's pod has its own kernel,
@@ -706,8 +574,9 @@ In a Rex pane, or from your machine through a login shell in the pod:
 kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace && claude -p "Reply with the single word READY." < /dev/null'
 ```
 
+<!-- LIVE: fresh8 item 13 (tmp/i319/fresh8-capture.md) -->
 ```text
-READY
+TODO: output from the fresh run
 ```
 
 A new project folder opens straight to Claude Code's prompt, with no "Do you trust the files in
@@ -721,19 +590,9 @@ kubectl exec -n rex rex-dev1 -c rex -- rex capture -s cli-new
 
 <details><summary>Output (abridged: blank lines removed)</summary>
 
+<!-- LIVE: fresh8 item 14 (tmp/i319/fresh8-capture.md) -->
 ```text
- ▐▛███▛█   Claude Code v2.1.341
-▝▜██████▀  Sonnet 5.5 · API Usage Billing
- ▝▝   ▝▝   /workspace/proj-new
-▎ Auto mode is now Claude Code's default permission mode.
-▎ Auto mode lets Claude handle permission prompts automatically. Claude checks
-▎ each tool call for risky actions and prompt injection before executing, runs
-▎ the ones it assesses as lower-risk, and blocks the rest.
-▎ https://code.claude.com/docs/en/permission-modes
-────────────────────────────────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ auto mode on (shift+tab to cycle)
+TODO: output from the fresh run
 ```
 
 </details>
@@ -748,30 +607,9 @@ kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && claud
 kubectl logs -n rex deploy/rex-gateway --since=5m | awk '/request gateway=/ {l = ""; for (i = 1; i <= NF; i++) if ($i ~ /^(http.path|http.status|agw.ai.original_model|gen_ai.request.model)=/) l = l " " $i; print substr(l, 2)}'
 ```
 
+<!-- LIVE: fresh8 item 15 (tmp/i319/fresh8-capture.md) -->
 ```text
-== opus
-pong
-== sonnet
-pong
-== haiku
-pong
-I ran the three sub agents one after another. Each replied:
-
-1. **ask-opus:** "I am the opus sub agent."
-2. **ask-sonnet:** "I am the sonnet sub agent."
-3. **ask-haiku:** "I am the haiku sub agent."
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-sonnet-5-5 agw.ai.original_model=claude-sonnet-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-sonnet-5-5 agw.ai.original_model=claude-sonnet-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-opus-5-5 agw.ai.original_model=claude-opus-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-sonnet-5-5 agw.ai.original_model=claude-sonnet-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=claude-haiku-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-sonnet-5-5 agw.ai.original_model=claude-sonnet-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-opus-5-5 agw.ai.original_model=claude-opus-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-sonnet-5-5 agw.ai.original_model=claude-sonnet-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-sonnet-5-5 agw.ai.original_model=claude-sonnet-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-sonnet-5-5 agw.ai.original_model=claude-sonnet-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=claude-haiku-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-sonnet-5-5 agw.ai.original_model=claude-sonnet-5-5
+TODO: output from the fresh run
 ```
 
 For `--model opus` Claude Code sends `claude-opus-5-5`, its own ID for the alias, and the gateway
@@ -791,49 +629,9 @@ kubectl logs -n rex deploy/rex-gateway --since=5m | awk '/request gateway=/ {l =
 
 Abridged: the gateway lines of the earlier commands are left out.
 
+<!-- LIVE: fresh8 item 16 (tmp/i319/fresh8-capture.md) -->
 ```text
-== codex gpt-5.6-terra
-pong
-== codex gpt-5.6-luna
-pong
-== codex gpt-6-astra
-pong
-== codex gpt-5.4-2026-03-05
-pong
-== codex terra
-pong
-== pi
-pong
-== opencode
-pong
-== omp
-Working...
-pong
-== claude us.anthropic.claude-opus-5-5
-pong
-== claude anthropic.claude-sonnet-5-5
-pong
-== claude claude-haiku-5-5
-pong
-http.path=/v1/responses http.status=200 gen_ai.request.model=openai.gpt-5.6-terra agw.ai.original_model=gpt-5.6-terra
-http.path=/v1/responses http.status=200 gen_ai.request.model=openai.gpt-5.6-luna agw.ai.original_model=gpt-5.6-luna
-http.path=/v1/responses http.status=200 gen_ai.request.model=openai.gpt-6-astra agw.ai.original_model=gpt-6-astra
-http.path=/v1/responses http.status=200 gen_ai.request.model=openai.gpt-5.4-2026-03-05 agw.ai.original_model=gpt-5.4-2026-03-05
-http.path=/v1/responses http.status=200 gen_ai.request.model=openai.gpt-5.6-terra agw.ai.original_model=terra
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-opus-5-5 agw.ai.original_model=opus
-http.path=/v1/responses http.status=200 gen_ai.request.model=openai.gpt-5.6-luna agw.ai.original_model=luna
-http.path=/v1/messages http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=haiku
-http.path=/v1/messages http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=haiku
-http.path=/v1/messages http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=haiku
-http.path=/v1/messages http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=haiku
-http.path=/v1/messages http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=haiku
-http.path=/v1/messages http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=haiku
-http.path=/v1/messages http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=haiku
-http.path=/v1/messages http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=haiku
-http.path=/v1/messages http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=haiku
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-opus-5-5 agw.ai.original_model=us.anthropic.claude-opus-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-sonnet-5-5 agw.ai.original_model=anthropic.claude-sonnet-5-5
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=claude-haiku-5-5
+TODO: output from the fresh run
 ```
 
 Codex sends the name it was given; Pi, OpenCode and Oh My Pi send the short name of their
@@ -849,7 +647,7 @@ kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /tmp && codex exec --skip-gi
 kubectl logs -n rex deploy/rex-gateway --since=3m | awk '/request gateway=/ {l = ""; for (i = 1; i <= NF; i++) if ($i ~ /^(http.path|http.status|agw.ai.original_model|gen_ai.request.model)=/) l = l " " $i; print substr(l, 2)}'
 ```
 
-<!-- LIVE: fresh8: that command's output (Codex's "Unknown model `terra` for spawn_agent" line, and the gpt-5.6-terra sub agent's pong), then the gateway's lines for it (only gpt-5.6-terra reaches the gateway) -->
+<!-- LIVE: fresh8 item 17 (tmp/i319/fresh8-capture.md) -->
 ```text
 TODO: output from the fresh run
 ```
@@ -866,11 +664,9 @@ kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && claud
 kubectl logs -n rex deploy/rex-gateway --since=5m | awk '/request gateway=/ {l = ""; for (i = 1; i <= NF; i++) if ($i ~ /^(http.path|http.status|agw.ai.original_model|gen_ai.request.model)=/) l = l " " $i; print substr(l, 2)}' | tail -3
 ```
 
+<!-- LIVE: fresh8 item 18 (tmp/i319/fresh8-capture.md) -->
 ```text
-There's an issue with the selected model (claude-opus-4-7). It may not exist or you may not have access to it. Run --model to pick a different model.
-http.path=/v1/messages?beta=true http.status=200 gen_ai.request.model=us.anthropic.claude-haiku-5-5 agw.ai.original_model=claude-haiku-5-5
-http.path=/v1/messages?beta=true http.status=404 agw.ai.original_model=claude-opus-4-7
-http.path=/v1/messages?beta=true http.status=404 agw.ai.original_model=claude-opus-4-7
+TODO: output from the fresh run
 ```
 
 The two 404 lines have no `gen_ai.request.model`: the gateway called no model.
@@ -884,24 +680,9 @@ every runtime's cache and temporary directory points at the local `emptyDir` at 
 kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'env | grep -E "^(TMPDIR|XDG_CACHE_HOME|GOPATH|GOMODCACHE|GOCACHE|UV_CACHE_DIR|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|GRADLE_USER_HOME|CARGO_HOME|CARGO_TARGET_DIR|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|MISE_CACHE_DIR|HOME|MAVEN_ARGS)=" | sort'
 ```
 
+<!-- LIVE: fresh8 item 19 (tmp/i319/fresh8-capture.md) -->
 ```text
-CARGO_HOME=/opt/rustup-cargo
-CARGO_TARGET_DIR=/cache/cargo-target
-COREPACK_HOME=/cache/corepack
-GOCACHE=/cache/go-build
-GOMODCACHE=/cache/go/pkg/mod
-GOPATH=/cache/go
-GRADLE_USER_HOME=/cache/gradle
-HOME=/home/rex1
-MAVEN_ARGS=-Dmaven.repo.local=/cache/m2
-MISE_CACHE_DIR=/cache/mise
-PIP_CACHE_DIR=/cache/pip
-PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
-PYTHONPYCACHEPREFIX=/cache/pycache
-TMPDIR=/tmp
-UV_CACHE_DIR=/cache/uv
-XDG_CACHE_HOME=/cache/xdg
-npm_config_cache=/cache/npm
+TODO: output from the fresh run
 ```
 
 Gradle's project cache and build directories follow too: the pod's
@@ -913,34 +694,9 @@ Chromium with no install of its own.
 
 <details><summary>Output (abridged to each build's result and time)</summary>
 
+<!-- LIVE: fresh8 item 20 (tmp/i319/fresh8-capture.md) -->
 ```text
-== go
-go ok
-go 5 s
-== python
-python ok 3.15.3 2.34.2
-python 6 s
-== spring boot with maven
--rw-r--r--. 1 rex1 rex1 20172229 Feb  1  1980 target/demo-0.0.1-SNAPSHOT.jar
-maven cold 10 s
-maven warm 4 s
-69M	/cache/m2
-== spring boot app starts and answers
-http 404 after 4s
-2026-12-11T11:12:31.114Z  INFO 2529 --- [demo] [           main] com.example.demo.DemoApplication         : Started DemoApplication in 1.68 seconds (process running for 2.71)
-== spring boot with gradle
-gradle cold 29 s
-$ ls -la /cache/gradle-build/workspace/t-sb-gradle/libs/
--rw-r--r--. 1 rex1 rex1 20170876 Dec 11 11:11 demo-0.0.1-SNAPSHOT.jar
-== rust
-Hello, world!
-rust 3 s
-== node + playwright
-playwright ok: rendered in a sandbox chromium 159.0.8154.6
-playwright 1 s
-== npm
-npm ok   x
-npm 2 s
+TODO: output from the fresh run
 ```
 
 </details>
@@ -951,53 +707,9 @@ directories the builds created on `/workspace`, and where the caches went:
 
 <details><summary>Output</summary>
 
+<!-- LIVE: fresh8 item 21 (tmp/i319/fresh8-capture.md) -->
 ```text
-== directories created on /workspace during the run, and any cache-like names
-/workspace/t-docker
-/workspace/t-go
-/workspace/t-npm
-/workspace/t-npm/node_modules
-/workspace/t-npm/node_modules/left-pad
-/workspace/t-pw
-/workspace/t-py
-/workspace/t-py/.git
-/workspace/t-py/.git/branches
-/workspace/t-py/.git/hooks
-/workspace/t-py/.git/info
-/workspace/t-py/.git/objects
-/workspace/t-py/.git/refs
-/workspace/t-py/.venv
-/workspace/t-py/.venv/bin
-/workspace/t-py/.venv/lib
-/workspace/t-py/src
-/workspace/t-py/src/t_py
-/workspace/t-rust
-/workspace/t-rust/.git
-/workspace/t-rust/.git/hooks
-/workspace/t-rust/.git/info
-/workspace/t-rust/.git/objects
-/workspace/t-rust/.git/refs
-/workspace/t-rust/src
-/workspace/t-sb-gradle
-/workspace/t-sb-gradle/gradle
-/workspace/t-sb-gradle/gradle/wrapper
-/workspace/t-sb-gradle/src
-/workspace/t-sb-gradle/src/main
-/workspace/t-sb-gradle/src/test
-(end of cache-name search)
-== where the caches went
-0	/cache/m2
-0	/cache/mise-state
-20K	/cache/mise
-48K	/cache/npm
-208K	/cache/gradle-project
-252K	/cache/xdg
-3.3M	/cache/uv
-4.5M	/cache/cargo-target
-4.6M	/cache/pycache
-20M	/cache/gradle-build
-34M	/cache/go-build
-83M	/cache/gradle
+TODO: output from the fresh run
 ```
 
 </details>
@@ -1015,12 +727,9 @@ kubectl top pod rex-dev1 -n rex --containers
 kubectl exec -n rex rex-dev1 -c rex -- grep -E "MemTotal|MemAvailable" /proc/meminfo
 ```
 
+<!-- LIVE: fresh8 item 22 (tmp/i319/fresh8-capture.md) -->
 ```text
-POD        NAME   CPU(cores)   MEMORY(bytes)
-rex-dev1   dind   1m           128Mi
-rex-dev1   rex    459m         1773Mi
-MemTotal:        8375120 kB
-MemAvailable:    7635128 kB
+TODO: output from the fresh run
 ```
 
 **Step 8: Build and run a container from a pane.** The Docker daemon runs in its own sidecar
@@ -1032,11 +741,9 @@ kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'docker version --format "client
 kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'mkdir -p /workspace/t-docker && cd /workspace/t-docker && printf "FROM public.ecr.aws/docker/library/busybox:1.37\nRUN echo built-in-sandbox > /hello\nCMD cat /hello\n" > Dockerfile && docker build -q -t t-docker . && docker run --rm t-docker'
 ```
 
+<!-- LIVE: fresh8 item 23 (tmp/i319/fresh8-capture.md) -->
 ```text
-client 29.9.2 server 29.9.2
-storage overlayfs root /var/lib/docker
-sha256:a952cc4f685405b960fabfedce20332c667bb3d1f4f92949bc428ab92266c655
-built-in-sandbox
+TODO: output from the fresh run
 ```
 
 The daemon's data root is an `emptyDir` of its own, so images and build cache last until the pod
@@ -1058,21 +765,9 @@ done
 
 <details><summary>Output</summary>
 
+<!-- LIVE: fresh8 item 24 (tmp/i319/fresh8-capture.md) -->
 ```text
---- claude
-{"records":[{"owner":{"pid":757,"name":"claude"},"program":"claude","cwd":"/workspace/app-claude","reported_at":"2026-12-11T15:48:14Z","chosen":true,"trusted":true,"rule":"claude","command":["claude","--resume","977f346f-0dc3-4fcf-a745-dc3f739236e7"],"env":["CLAUDE_CONFIG_DIR=/workspace/.home/claude"]}]}
-
---- pi
-{"records":[{"owner":{"pid":811,"name":"pi"},"program":"pi","cwd":"/workspace/app-pi","reported_at":"2026-12-11T15:48:31Z","chosen":true,"trusted":true,"rule":"pi","command":["pi","--session","01a265ca-70d0-72a8-978f-9099282150da"]}]}
-
---- omp
-{"records":[{"owner":{"pid":848,"name":"omp"},"program":"omp","cwd":"/workspace/app-omp","reported_at":"2026-12-11T15:48:41Z","chosen":true,"trusted":true,"rule":"omp","command":["/opt/rex/shims/omp","--restore","/workspace/.home/omp/agent/sessions/--workspace-app-omp--/2026-12-11T15-48-19-858Z_01a265ca-8112-722f-a9b0-c6ce9cd16216.jsonl"]}]}
-
---- codex
-{"records":[{"owner":{"pid":883,"name":"codex"},"program":"codex","cwd":"/workspace/app-codex","reported_at":"2026-12-11T15:48:18Z","source":"detected","chosen":true,"trusted":true,"rule":"codex-continue","command":["codex","resume","--last"]}]}
-
---- opencode
-{"records":[{"owner":{"pid":987,"name":"opencode"},"program":"opencode","cwd":"/workspace/app-opencode","reported_at":"2026-12-11T15:48:19Z","source":"detected","chosen":true,"trusted":true,"rule":"opencode-continue","command":["opencode","--continue"]}]}
+TODO: output from the fresh run
 ```
 
 </details>
@@ -1084,19 +779,14 @@ Each record is `"trusted":true`. Now stop the pod, and start it again:
 ./scripts/start.sh
 ```
 
+<!-- LIVE: fresh8 item 25 (tmp/i319/fresh8-capture.md) -->
 ```text
-sandbox.agents.x-k8s.io "rex-dev1" deleted from rex namespace
-pod/rex-dev1 condition met
-  Sandbox rex-dev1 and its pod are gone after 8 s; volume rex-rex-dev1 is Released
+TODO: output from the fresh run
 ```
 
+<!-- LIVE: fresh8 item 26 (tmp/i319/fresh8-capture.md) -->
 ```text
-sandbox.agents.x-k8s.io/rex-dev1 created
-  pod rex-dev1 Ready 26 s after the Sandbox was created, on node <NODE>
-[rex-pod 15:49:41] restored 19 files (148 KiB) from /workspace/.rex-data
-[rex-pod 15:49:41] machine-id 5083439927004e169d6183f65b251be4, host key SHA256:bulxaUZZ3Y888T83UmGwwaismosGzBx7Byyw7jqrIR8
-[rex-pod 15:49:43] sshd listening on 2222
-[rex-pod 15:49:43] Rex server started (pid 106), 2698 ms after the pod started
+TODO: output from the fresh run
 ```
 
 *Figure 2: The developer's pod is stopped (or suspended, Step 10). No developer pod runs; the
@@ -1124,76 +814,9 @@ kubectl logs -n rex rex-dev1 -c rex | grep -E "restored saved sessions|resuming 
 
 <details><summary>Output (abridged: each pane's last lines, and a second Oh My Pi session from an earlier test left out)</summary>
 
+<!-- LIVE: fresh8 item 27 (tmp/i319/fresh8-capture.md) -->
 ```text
-LABEL           ID
-cli-new         aca72d
-agent-claude    ed7f04
-agent-pi        5d70a5
-agent-omp       d5c02a
-agent-codex     4fd526
-agent-opencode  7705d6
---- claude after start
- ▐▛███▛█   Claude Code v2.1.341
-▝▜██████▀  Sonnet 5.5 · API Usage Billing
- ▝▝   ▝▝   /workspace/app-claude
-❯ Reply with the single word OTTER-claude.
-● OTTER-claude
-✻ Baked for 1s · done 3:48 PM
-────────────────────────────────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ auto mode on (shift+tab to cycle)
---- pi after start
- Pi can explain its own features and look up its docs. Ask it how to use or
- extend Pi.
-[Skills]
-  rex
- Reply with the single word OTTER-pi.
- OTTER-pi
-────────────────────────────────────────────────────────────────────────────────
-────────────────────────────────────────────────────────────────────────────────
-/workspace/app-pi
-↑4 ↓9 W2.3k CH0.0% 1.8%/128k (auto)                             (gateway) sonnet
---- omp after start
-                           ▒▒  ██                  █
-                               ██       v19.5.0
-      Tip: Say `workflowz` in your message to drive the task with parallel
-                 subagents in eval — watch it glow as you type
- Reply with the single word OTTER-omp.
- OTTER-omp
- Restored: nothing was left unfinished.
-                                                  🦦 OTTER: Reply with OTTER-omp
- π > ◒ sonnet > 📁 /workspace/app-omp ▶─────13%───────────────────╎───┃────128K─
-╰─
---- codex after start
-  /model - choose what model and reasoning effort to use
-  /review - review any changes and find issues
-› Reply with the single word OTTER-codex.
-• OTTER-codex
-  Worked for <1s • 15:48
-────────────────────────────────────────────────────────────────────────────────
-› Ask Codex to do anything
-────────────────────────────────────────────────────────────────────────────────
-  GPT-5.6-Terra default · /workspace/app-codex
-  ← for agents · ? for shortcuts
---- opencode after start
-  ┃  Reply with the single word OTTER-opencode.
-  ┃
-     OTTER-opencode
-     Build · sonnet · 4.0s · 14.5 tok/s
-  ┃
-  ┃
-  ┃
-  ┃  Build · sonnet AI gateway
-  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
-  /workspace/app-opencode                           7.3K (4%)  ctrl+p commands
---- server log
-2026/12/11 15:49:43 INFO  restored saved sessions command="rex server run" component=persist sessions=7 skipped_sessions=0 skipped_blocks=0 kept_blocks=0 from_build=1.0.1 clean_shutdown=true
-2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=codex rule=codex-continue shell=bash shell_kind=bash job=true
-2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=opencode rule=opencode-continue shell=bash shell_kind=bash job=true
-2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=pi rule=pi shell=bash shell_kind=bash job=true
-2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=claude rule=claude shell=bash shell_kind=bash job=true env=CLAUDE_CONFIG_DIR
-2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=omp rule=omp shell=bash shell_kind=bash job=true
+TODO: output from the fresh run
 ```
 
 </details>
@@ -1232,21 +855,9 @@ kubectl get sandbox,pvc,pod -n rex
 kubectl get pv rex-rex-dev1
 ```
 
+<!-- LIVE: fresh8 item 28 (tmp/i319/fresh8-capture.md) -->
 ```text
-2026-12-11T15:06:20Z Sandbox rex-dev1 set to Suspended
-2026-12-11T15:06:29Z pod rex-dev1 is gone after 10 s; Sandbox kept, claim workspace-rex-dev1 Bound, volume rex-rex-dev1 Bound
-2026-12-11T15:06:39Z Sandbox rex-dev1 is already suspended
-2026-12-11T15:06:44Z pod rex-dev1 is gone; Sandbox kept, claim workspace-rex-dev1 Bound, volume rex-rex-dev1 Bound
-NAME                               READY   REASON             AGE
-sandbox.agents.x-k8s.io/rex-dev1   False   SandboxSuspended   100s
-
-NAME                                       STATUS   VOLUME         CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
-persistentvolumeclaim/workspace-rex-dev1   Bound    rex-rex-dev1   5Gi        RWX                           <unset>                 100s
-
-NAME                              READY   STATUS    RESTARTS   AGE
-pod/rex-gateway-745544d89-5ddjh   1/1     Running   0          27m
-NAME           CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS   CLAIM                    STORAGECLASS   VOLUMEATTRIBUTESCLASS   REASON   AGE
-rex-rex-dev1   5Gi        RWX            Retain           Bound    rex/workspace-rex-dev1                  <unset>                          29m
+TODO: output from the fresh run
 ```
 
 Both runs exit 0. The `Sandbox` and its claim are kept and the volume stays `Bound`; the only pod
@@ -1256,17 +867,16 @@ in the namespace is the gateway's. The `Sandbox` reports the suspension in its c
 kubectl get sandbox rex-dev1 -n rex -o jsonpath='{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
 ```
 
+<!-- LIVE: fresh8 item 29 (tmp/i319/fresh8-capture.md) -->
 ```text
-Suspended	True	PodTerminated	Pod has been terminated. Sandbox is suspended
-Ready	False	SandboxSuspended	Sandbox is suspended
+TODO: output from the fresh run
 ```
 
 While it is suspended, `start.sh` says so and exits 0, and `connect.sh` and `expose.sh` stop:
 
+<!-- LIVE: fresh8 item 30 (tmp/i319/fresh8-capture.md) -->
 ```text
-  Sandbox rex-dev1 is suspended; resume.sh brings its pod back
-ERROR: Sandbox rex-dev1 is suspended and has no pod; run resume.sh first
-ERROR: Sandbox rex-dev1 is suspended and has no pod for the load balancer to reach; run resume.sh first
+TODO: output from the fresh run
 ```
 
 ```bash
@@ -1277,25 +887,9 @@ kubectl logs -n rex rex-dev1 -c rex | grep -E "restored saved sessions|resuming 
 
 Abridged: a second Oh My Pi session from an earlier test is left out.
 
+<!-- LIVE: fresh8 item 31 (tmp/i319/fresh8-capture.md) -->
 ```text
-2026-12-11T15:54:33Z Sandbox rex-dev1 set to Running
-2026-12-11T15:54:56Z pod rex-dev1 is Ready 24 s after the Sandbox was set to Running, on node <NODE>
-[rex-pod 15:54:45] restored 24 files (168 KiB) from /workspace/.rex-data
-[rex-pod 15:54:45] machine-id 5083439927004e169d6183f65b251be4, host key SHA256:bulxaUZZ3Y888T83UmGwwaismosGzBx7Byyw7jqrIR8
-[rex-pod 15:54:47] sshd listening on 2222
-[rex-pod 15:54:47] Rex server started (pid 106), 2848 ms after the pod started
-2026-12-11T15:55:02Z Sandbox rex-dev1 is already running
-2026-12-11T15:55:05Z pod rex-dev1 is Ready, on node <NODE>
-[rex-pod 15:54:45] restored 24 files (168 KiB) from /workspace/.rex-data
-[rex-pod 15:54:45] machine-id 5083439927004e169d6183f65b251be4, host key SHA256:bulxaUZZ3Y888T83UmGwwaismosGzBx7Byyw7jqrIR8
-[rex-pod 15:54:47] sshd listening on 2222
-[rex-pod 15:54:47] Rex server started (pid 106), 2848 ms after the pod started
-2026/12/11 15:54:47 INFO  restored saved sessions command="rex server run" component=persist sessions=7 skipped_sessions=0 skipped_blocks=0 kept_blocks=0 from_build=1.0.1 clean_shutdown=true
-2026/12/11 15:54:47 INFO  terminal: resuming saved program command="rex server run" program=claude rule=claude shell=bash shell_kind=bash job=true env=CLAUDE_CONFIG_DIR
-2026/12/11 15:54:47 INFO  terminal: resuming saved program command="rex server run" program=codex rule=codex-continue shell=bash shell_kind=bash job=true
-2026/12/11 15:54:47 INFO  terminal: resuming saved program command="rex server run" program=pi rule=pi shell=bash shell_kind=bash job=true
-2026/12/11 15:54:47 INFO  terminal: resuming saved program command="rex server run" program=opencode rule=opencode-continue shell=bash shell_kind=bash job=true
-2026/12/11 15:54:47 INFO  terminal: resuming saved program command="rex server run" program=omp rule=omp shell=bash shell_kind=bash job=true
+TODO: output from the fresh run
 ```
 
 The pod comes back with the sessions of Step 9, and each CLI is resumed, Oh My Pi included. Once
@@ -1305,21 +899,16 @@ its screen has redrawn, Oh My Pi's pane shows the reply it gave before the suspe
 kubectl exec -n rex rex-dev1 -c rex -- rex capture -s agent-omp | grep -v '^\s*$' | tail -6
 ```
 
+<!-- LIVE: fresh8 item 32 (tmp/i319/fresh8-capture.md) -->
 ```text
- Reply with the single word OTTER-omp.
- OTTER-omp
- Restored: nothing was left unfinished.
-                                                  🦦 OTTER: Reply with OTTER-omp
- π > ◒ sonnet > 📁 /workspace/app-omp ▶─────13%───────────────────╎───┃────128K─
-╰─
+TODO: output from the fresh run
 ```
 
 After `resume.sh` the conditions read:
 
+<!-- LIVE: fresh8 item 33 (tmp/i319/fresh8-capture.md) -->
 ```text
-Suspended	False	NotSuspended	Sandbox is not suspended
-Ready	True	DependenciesReady	Pod is Ready
-PodScheduled	True	PodScheduled
+TODO: output from the fresh run
 ```
 
 To suspend the developer's pod every Friday at 7 PM and resume it every Monday at 7 AM, add two
@@ -1376,16 +965,9 @@ kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && openc
 
 Abridged: OpenCode's last lines.
 
+<!-- LIVE: fresh8 item 34 (tmp/i319/fresh8-capture.md) -->
 ```text
-/home/rex1/.agents/skills/rex
-/workspace/.home/claude/skills/rex
-> build · sonnet
-- cli-new
-- agent-claude
-- agent-pi
-- agent-codex
-- agent-opencode
-- omp2
+TODO: output from the fresh run
 ```
 
 ## Optional: an address for Rex for iOS
@@ -1401,32 +983,17 @@ your public address; this run allowed three:
 SOURCE_RANGES=<IP_1>/32,<IP_2>/32,<IP_3>/32 HOSTED_ZONE_NAME=<YOUR_ZONE> ./scripts/expose.sh
 ```
 
+<!-- LIVE: fresh8 item 35 (tmp/i319/fresh8-capture.md) -->
 ```text
-== 1/3 the Network Load Balancer
-service/rex-dev1-ssh-public created
-  k8s-rex-rexdev1s-<id>.elb.us-west-2.amazonaws.com
-  state: active
-  inbound rules of its security group:
-    tcp	22	22	<IP_1>/32
-    tcp	22	22	<IP_2>/32
-    tcp	22	22	<IP_3>/32
-
-== 2/3 the hosted zone
-
-== 3/3 the address
-  rex-dev1.<YOUR_ZONE> -> k8s-rex-rexdev1s-<id>.elb.us-west-2.amazonaws.com
-
-In Rex for iOS (or Rex for Mac), add the host ssh://rex1@rex-dev1.<YOUR_ZONE>
-Only <IP_1>/32,<IP_2>/32,<IP_3>/32 can open a connection to port 22; sshd accepts only the developer's key.
+TODO: output from the fresh run
 ```
 
 This run allowed three addresses, so the load balancer's security group has one inbound rule for
 each, on port 22 only. The load balancer sends to the pod's IP on 2222:
 
+<!-- LIVE: fresh8 item 36 (tmp/i319/fresh8-capture.md) -->
 ```text
-internet-facing	active
-2222	TCP	ip
-<POD_IP>	2222	healthy	None
+TODO: output from the fresh run
 ```
 
 TODO: Rex for iOS connecting, and a connection from another address not answering.
@@ -1487,31 +1054,9 @@ included.
 
 Abridged (the account line that each part prints is left out):
 
+<!-- LIVE: fresh8 item 37 (tmp/i319/fresh8-capture.md) -->
 ```text
-== 1/6 the optional NLB and Route53 record
-  deleted record rex-dev1.<YOUR_ZONE>
-service "rex-dev1-ssh-public" deleted from rex namespace
-  load balancer k8s-rex-rexdev1s-<id>.elb.us-west-2.amazonaws.com is gone
-
-== 2/6 the developer's pod and the namespace
-sandbox.agents.x-k8s.io "rex-dev1" deleted from rex namespace
-  deleted the gateway and its model names
-namespace "rex" deleted
-
-== 3/6 the developer's volume
-persistentvolume "rex-rex-dev1" deleted
-
-== 4/6 the Pod Identity association and the role
-  deleted Pod Identity association a-<id>
-  deleted role rex-bedrock
-
-== 5/6 the ECR repository
-  deleted ECR repository rex
-
-== 6/6 S3 Files: access point, mount targets, file system, security group, role, bucket
-  file system fs-<id> still has data to export to the bucket; waiting
-
-Everything the blueprint created is gone. agent-sandbox and the Amazon EFS CSI driver stay.
+TODO: output from the fresh run
 ```
 
 agent-sandbox, the Amazon EFS CSI driver, the Gateway API CRDs and agentgateway stay installed,
