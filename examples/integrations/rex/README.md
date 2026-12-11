@@ -254,8 +254,8 @@ To change a version, edit `mise.toml`, run `./scripts/build-image.sh`, then `sto
 workspace carry over to the new one.
 
 **Step 3: Give the pod a role.** The pod's service account `rex` has an EKS Pod Identity
-association with one role, `rex-bedrock`, and this policy is all the role may do. Every coding
-CLI in the pod uses it: Claude Code, Pi and OpenCode call the Anthropic inference profile in
+association with one role, `rex-bedrock`, and this policy is all the role may do. Every Bedrock
+coding CLI in the pod uses it: Claude Code, Pi and OpenCode call the Anthropic inference profile in
 `MODEL_ID` with `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`, and Codex
 calls the OpenAI model on Amazon Bedrock's OpenAI-compatible endpoint, which needs
 `bedrock-mantle:CreateInference`. The CLIs run in one pod for one developer, so they share one
@@ -484,7 +484,8 @@ READY
 
 **Step 7: Build with the toolchain, and keep caches off S3 Files.** `HOME` is on local disk, and
 every runtime's cache and temporary directory points at the local `emptyDir` at `/cache` (or
-`/tmp`), through variables in the image that SSH shells and Rex panes both get:
+`/tmp`), through variables set in the image and kept for login shells by
+`/etc/profile.d/rex-pod.sh`. In a login shell in the pod:
 
 ```bash
 kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'env | grep -E "^(TMPDIR|XDG_CACHE_HOME|GOPATH|GOMODCACHE|GOCACHE|UV_CACHE_DIR|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|GRADLE_USER_HOME|CARGO_HOME|CARGO_TARGET_DIR|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|MISE_CACHE_DIR|HOME|MAVEN_ARGS)=" | sort'
@@ -614,6 +615,21 @@ created in a project; they are all under `/cache`, and the Gradle project has no
 Node.js project's `node_modules/` and `uv`'s `.venv`. The Maven cache shows 0 in this list because
 the Maven build ran after it; it held 69M afterwards.
 
+What the pod used right after those builds, and the guest's memory:
+
+```bash
+kubectl top pod rex-dev1 -n rex --containers
+kubectl exec -n rex rex-dev1 -c rex -- grep -E "MemTotal|MemAvailable" /proc/meminfo
+```
+
+```text
+POD        NAME   CPU(cores)   MEMORY(bytes)
+rex-dev1   dind   1m           128Mi
+rex-dev1   rex    459m         1773Mi
+MemTotal:        8375120 kB
+MemAvailable:    7635128 kB
+```
+
 **Step 8: Build and run a container from a pane.** The Docker daemon runs in its own sidecar
 container in the same pod, on a Unix socket in a volume the Rex container shares, with no TCP
 listener. The developer, uid 1000 in the `docker` group, uses it with the ordinary `docker` CLI:
@@ -699,8 +715,12 @@ the saved sessions and resumes each CLI, and each pane is back in its own conver
 
 ```bash
 kubectl exec -n rex rex-dev1 -c rex -- rex ls
+echo "--- server log"
 kubectl logs -n rex rex-dev1 -c rex | grep -E "restored saved sessions|resuming saved program"
-kubectl exec -n rex rex-dev1 -c rex -- rex capture -s agent-claude
+for c in claude pi codex opencode; do
+  echo "--- $c after start"
+  kubectl exec -n rex rex-dev1 -c rex -- rex capture -s agent-$c | grep -v '^\s*$' | tail -10
+done
 ```
 
 <details><summary>Output (abridged: each pane's last lines)</summary>
@@ -754,10 +774,11 @@ Rex for iOS cannot use `kubectl port-forward`. `expose.sh` adds one internet-fac
 Load Balancer for SSH, port 22 to the pod's 2222, that only the addresses in `SOURCE_RANGES`
 can reach, and a Route53 name for it in a hosted zone you already have, or in a new zone it
 creates for a domain you name. With a new zone, delegate the domain to the name servers it
-prints, at your registrar.
+prints, at your registrar. Each `SOURCE_RANGES` entry is one IPv4 address as a `/32`, such as
+your public address; this run allowed three:
 
 ```bash
-SOURCE_RANGES=<YOUR_IP>/32 HOSTED_ZONE_NAME=<YOUR_ZONE> ./scripts/expose.sh
+SOURCE_RANGES=<IP_1>/32,<IP_2>/32,<IP_3>/32 HOSTED_ZONE_NAME=<YOUR_ZONE> ./scripts/expose.sh
 ```
 
 ```text
@@ -796,8 +817,8 @@ the pod running.
 ## Good to know
 
 - **A sandbox is sized when it boots.** The pod asks for 4 vCPU and 8 GiB (`POD_CPU` and
-  `POD_MEMORY` in `.env`), and the guest booted with 4 CPUs and `MemTotal: 8375124 kB`. Right after
-  the builds in Step 7 the Rex container used 459m CPU and 1773Mi, the Docker sidecar 1m and
+  `POD_MEMORY` in `.env`), and the guest has 4 CPUs (`nproc`) and `MemTotal: 8375120 kB`. Right
+  after the builds in Step 7 the Rex container used 459m CPU and 1773Mi, the Docker sidecar 1m and
   128Mi, and the guest had 7.6 GB available. To change the size, change the values, then `stop.sh`
   and `start.sh`.
 - **The first start on a node pulls a large image.** The image is 4.74 GB unpacked and 2.04 GB
