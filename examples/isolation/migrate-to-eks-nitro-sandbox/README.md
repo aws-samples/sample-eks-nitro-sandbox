@@ -1,15 +1,74 @@
 # Migrate a workload from Kata Containers or gVisor to Nitro sandboxes
 
 Before you start, review the [prerequisites and shared setup](../../README.md#prerequisites)
-on the home page. This sample also needs an existing Amazon EKS Auto Mode cluster that has the
-`vpc-cni`, `kube-proxy` and `coredns` add-ons, Terraform 1.9 or later, Docker, `kubectl`, `kustomize`
-and Python 3.12. The commands below use files from this repository, so clone it if you have not
+on the home page. The commands below use files from this repository, so clone it if you have not
 already, and run them from this sample's folder:
 
 ```bash
 git clone https://github.com/aws-samples/sample-eks-nitro-sandbox.git
 cd sample-eks-nitro-sandbox/examples/isolation/migrate-to-eks-nitro-sandbox
 ```
+
+## Prerequisites
+
+This sample creates no cluster. It adds node groups and node pools to a cluster that you
+already have, so you need these before the first step:
+
+- The tools from the home page, and also Terraform 1.9 or later, Docker, `kustomize` and
+  Python 3.12.
+- An Amazon EKS Auto Mode cluster on Kubernetes 1.36 or later, with the `vpc-cni`,
+  `kube-proxy` and `coredns` add-ons.
+
+### Step 1: Create an Auto Mode cluster
+
+This takes about 15 minutes. Skip it if you have an
+Auto Mode cluster already, and go to step 2.
+
+```bash
+eksctl create cluster --name $CLUSTER_NAME --version 1.36 --region $AWS_REGION --enable-auto-mode
+```
+
+### Step 2: Add the three add-ons
+
+Auto Mode runs the VPC CNI, `kube-proxy` and CoreDNS only
+on its own nodes. The nodes of the Kata and gVisor node groups are managed nodes, so they need
+the add-ons, and without CoreDNS their pods resolve no names. Terraform reads each add-on and
+stops with the add-on name in the error if one is missing. Add the ones the cluster lacks:
+
+```bash
+for addon in vpc-cni kube-proxy coredns; do
+  aws eks create-addon --cluster-name $CLUSTER_NAME --region $AWS_REGION --addon-name $addon
+done
+```
+
+If a command says the add-on already exists, the cluster has it, and you can go on.
+
+### Step 3: Check the cluster
+
+The add-on list holds all three names, and Auto Mode is on:
+
+```bash
+aws eks list-addons --cluster-name $CLUSTER_NAME --region $AWS_REGION --query addons
+aws eks describe-cluster --name $CLUSTER_NAME --region $AWS_REGION \
+  --query 'cluster.[computeConfig.enabled,computeConfig.nodeRoleArn]'
+```
+
+```text
+[
+    "coredns",
+    "kube-proxy",
+    "vpc-cni"
+]
+[
+    true,
+    "arn:aws:iam::123456789012:role/<auto-mode-node-role>"
+]
+```
+
+The cluster may list more add-ons. The account number and the role name are yours, and
+`123456789012` stands for your account in every example on this page. Terraform reuses the
+Auto Mode node role for its own node class and creates a separate IAM role for each managed
+node group.
 
 A team that runs untrusted code in Kata Containers with QEMU, or in gVisor, already has
 a working sandbox. This sample runs one workload on both community runtimes, moves it to Nitro
