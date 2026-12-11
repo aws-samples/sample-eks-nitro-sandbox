@@ -112,12 +112,13 @@ kc_present() {
 }
 
 # wait_status <what> <wanted status> <aws command that prints the status...>: polls for ten minutes.
+# Waits only through creating and updating; any other status than the wanted one stops the script.
 wait_status() {
   local what="$1" want="$2" status; shift 2
   for _ in $(seq 1 60); do
     status="$("$@")" || die "could not read the status of $what"
     [[ "$status" == "$want" ]] && { echo "  $what is $want"; return 0; }
-    [[ "$status" == *FAILED* || "$status" == *error* ]] && die "$what is $status"
+    [[ "$status" == creating || "$status" == updating ]] || die "$what is $status, not $want"
     sleep 10
   done
   die "$what is $status after ten minutes, not $want"

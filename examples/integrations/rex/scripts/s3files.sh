@@ -115,25 +115,41 @@ s3f_up() {
       --query "SecurityGroups[0].Tags[?Key=='ManagedBy'].Value | [0]" --output text)"
   fi
   state_put S3F_SG_ID "$sg"
-  # One mount target per Availability Zone the cluster's subnets are in.
-  local subnets az have
-  subnets="$(aws eks describe-cluster --name "$CLUSTER_NAME" --query cluster.resourcesVpcConfig.subnetIds --output text)"
+  # One mount target per Availability Zone the cluster's subnets are in, and each one available.
+  # Every lookup is a checked assignment: a failed lookup stops here instead of creating nothing.
+  local subnets rows az subnet have want="" st s pending=""
+  subnets="$(aws eks describe-cluster --name "$CLUSTER_NAME" --query cluster.resourcesVpcConfig.subnetIds --output text)" ||
+    die "could not read the cluster's subnets"
+  [[ -n "$subnets" && "$subnets" != None ]] || die "cluster $CLUSTER_NAME lists no subnets"
+  rows="$(aws ec2 describe-subnets --subnet-ids $subnets --query 'Subnets[].[AvailabilityZoneId,SubnetId]' --output text)" ||
+    die "could not describe the cluster's subnets"
   have="$(aws s3files list-mount-targets --file-system-id "$S3F_FS_ID" --query 'mountTargets[].availabilityZoneId' --output text | tr "\t" " ")" ||
     die "could not list the mount targets"
   while read -r az subnet; do
+    [[ -n "$az" && " $want " != *" $az "* ]] || continue
+    want="$want $az"
     [[ " $have " == *" $az "* ]] && continue
-    have="$have $az"
     # A mount target cannot be tagged. It belongs to the file system, which carries the mark.
     aws s3files create-mount-target --file-system-id "$S3F_FS_ID" --subnet-id "$subnet" --security-groups "$sg" >/dev/null ||
       die "could not create a mount target in $az"
-  done < <(aws ec2 describe-subnets --subnet-ids $subnets --query 'Subnets[].[AvailabilityZoneId,SubnetId]' --output text)
+  done <<<"$rows"
+  [[ -n "$want" ]] || die "found no Availability Zone for the cluster's subnets"
   for _ in $(seq 1 120); do
-    mark="$(aws s3files list-mount-targets --file-system-id "$S3F_FS_ID" --query 'mountTargets[].status' --output text)" ||
+    st="$(aws s3files list-mount-targets --file-system-id "$S3F_FS_ID" --query 'mountTargets[].[availabilityZoneId,status]' --output text)" ||
       die "could not list the mount targets"
-    [[ -n "$mark" && "$mark" != *creating* && "$mark" != *None* ]] && break
+    pending=""
+    for az in $want; do
+      s="$(awk -v z="$az" '$1 == z {print $2; exit}' <<<"$st")"
+      case "$s" in
+        available) ;;
+        creating|updating|"") pending="$pending $az" ;;
+        *) die "the mount target in $az is $s, not available" ;;
+      esac
+    done
+    [[ -z "$pending" ]] && break
     sleep 5
   done
-  [[ "$mark" != *creating* ]] || die "the mount targets are still being created after ten minutes"
+  [[ -z "$pending" ]] || die "the mount targets in$pending are not available after ten minutes"
   s3f_render "$SAMPLE_DIR/deploy/s3f-fs-policy.json" >"$TMP_DIR/s3f-fs-policy.json"
   aws s3files put-file-system-policy --file-system-id "$S3F_FS_ID" --policy "file://$TMP_DIR/s3f-fs-policy.json" >/dev/null
   echo "  S3 Files file system $S3F_FS_ID is available, with its policy"
