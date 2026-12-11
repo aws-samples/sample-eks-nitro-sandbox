@@ -126,7 +126,9 @@ keeps the live state on the local `/data` and a copy on S3 Files in `/workspace/
 1. Before Rex starts, it restores the copy into `/data`. If the copy fails, the pod stops, so Rex
    never starts on part of its state.
 2. On SIGTERM, it stops Rex, waits while Rex saves its sessions, and copies `/data` back to S3
-   Files. The pod has 60 seconds for this (`terminationGracePeriodSeconds`).
+   Files. The pod has 60 seconds for this (`terminationGracePeriodSeconds`). The copy leaves out
+   Rex's uploads folder, where files dropped onto a pane land
+   ([Rex features in the cloud](#rex-features-in-the-cloud)), so its time does not depend on them.
 
 The machine ID and the SSH host key are in the same copy, so every new pod has the same host key
 and Rex for Mac connects to it without a host key warning. A stop that is not graceful loses the
@@ -705,16 +707,15 @@ namespace and the volume and to patch the `Sandbox`; this blueprint does not shi
 
 Two Rex features need a change in the image, and this blueprint makes it. Three need no change:
 they work from a Rex client connected through `connect.sh` (Rex for Mac, or the `rex` CLI on
-another machine), as Rex's documentation describes. The rest are left out, each for the reason in
-the table.
+another machine). The rest are left out, each for the reason in the table.
 
 | Feature | In this blueprint | Why |
 |---|---|---|
 | [Rex's agent skill](https://www.superlogical.com/rex/docs/automate/agent-skill) for Claude Code, OpenCode and Pi (Codex reads the same `~/.agents/skills`) | set up by the entrypoint on every start | A CLI in the pod can open a pane beside it, read another pane's screen, or start a dev server in a tab. Codex's hook is left out: Codex asks to approve a new hook, and its settings are local, so it would ask in every new pod. |
 | [Program resume](https://www.superlogical.com/rex/docs/customize/resume-rules) for Oh My Pi, Codex, OpenCode and Kiro CLI | rules in `image/init.lua` | Each CLI comes back to its conversation after a stop and start, or a suspend and resume ([The coding CLIs](#the-coding-clis)). |
-| [`rex open`](https://www.superlogical.com/rex/docs/reference/cli) | no change needed | A URL or file opened in the pod opens on the client's machine, so a sign-in page that a CLI opens (such as `kiro-cli login`) opens in the developer's browser. |
-| [`rex forward open`](https://www.superlogical.com/rex/docs/reference/cli) | no change needed | It reaches a dev server in the pod, such as an app on port 8080, from the client's machine over the same SSH connection, with no second port-forward. |
-| [`rex cp`](https://www.superlogical.com/rex/docs/reference/cli) | no change needed | It copies files to and from the pod over the same connection. A server started with `--no-fs` refuses it. |
+| [`rex open`](https://www.superlogical.com/rex/docs/reference/cli) | no change needed | Rex's documentation: a URL or file opened in the pod opens on the client's machine, so a sign-in page that a CLI opens (such as `kiro-cli login`) opens in the developer's browser. |
+| [`rex forward`](https://www.superlogical.com/rex/docs/reference/cli) | no change needed | It reaches a dev server in the pod, such as an app on port 8080, from the client's machine over the same SSH connection, with no second port-forward. Clicking a `localhost` link in a Rex for Mac terminal opens the forward; `rex forward open` opens one from the command line. |
+| File transfer: drag and drop, and [`rex cp`](https://www.superlogical.com/rex/docs/reference/cli) | no change needed | A file dropped onto a pane in Rex for Mac, or copied with `rex cp`, goes to the pod over the same connection. A dropped file is not kept (below). A server started with `--no-fs` refuses `rex cp`. |
 | `rex forward ssh-agent` | left out | It lets every program in the pod's terminals use the developer's SSH keys while it runs. A developer may choose it for one session; the blueprint does not turn it on. |
 | Tailscale (`--tailscale`, `rex tailscale`) | left out | It adds a way into the pod that is outside the blueprint's exposure: a `ClusterIP` Service, and the optional load balancer that admits only `SOURCE_RANGES`. |
 | `rex login-server` | left out | It signs people in to the accounts of a shared host; the pod has one account. |
@@ -725,6 +726,18 @@ the table.
 The skill is in `~/.agents/skills/rex` for Codex, OpenCode and Pi, and in
 `$CLAUDE_CONFIG_DIR/skills/rex` for Claude Code. Ask a CLI, for example, to "use the rex CLI to
 list the sessions on this Rex server".
+
+**A dropped file is not kept.** Rex puts a file dropped onto a pane in its uploads folder,
+`/data/rex/uploads/`, on the pod's local disk, readable only by `rex1`, and types the file's path
+into the shell. The pod neither saves nor restores the uploads folder, so the file is gone when
+the pod stops or is suspended. To keep it, move it into the workspace: type `mv `, drop the file onto the pane,
+then type ` /workspace/` and press Enter. The line reads like this, with Rex's own folder names
+in place of the placeholders:
+
+```bash
+mv /data/rex/uploads/<n>/<block>/<id>/notes.txt /workspace/
+```
+
 
 ## Optional: an address for Rex for iOS
 

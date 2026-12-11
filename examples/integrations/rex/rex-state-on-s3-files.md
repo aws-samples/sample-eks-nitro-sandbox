@@ -73,6 +73,7 @@ What Rex keeps in its state directory, with `<server>` for the 64-character dire
 | `servers/<server>/snapshot/blocks/<block>/<n>/state.json` | One per block |
 | `terminal/resume-tried/<block>` | One file per block, named by its block ID |
 | `terminal/<pid-id>/*.snap` | Terminal snapshots of the running server |
+| `uploads/<pid-id>/<block>/<id>/<name>` | A file dropped onto a pane, one folder per drop |
 | `terminal/.locks/<pid-id>`, `uploads/.locks/<pid-id>` | Per-process lock files |
 
 It is small: a state directory with six sessions, with the blueprint's own machine ID and SSH host
@@ -87,8 +88,10 @@ The blueprint keeps the live state directory on a local `emptyDir` and the persi
    state. On the first start there is nothing to copy, Rex creates `host-id` on local disk, and the
    hard link succeeds.
 2. **On SIGTERM**, the entrypoint stops Rex, waits while it saves its sessions, then copies the state
-   directory to S3 Files: into a new directory first, then swapped into place, without hard links and
-   without the per-process `.locks` directories.
+   directory to S3 Files: into a new directory first, then swapped into place, without hard links,
+   without the per-process `.locks` directories, and without `uploads`, where files dropped onto a
+   pane land. Those can be large, and the copy has a deadline, so they are neither saved nor
+   restored.
 
 When a new pod starts on the saved state, its log and Rex's read like this (abridged):
 
