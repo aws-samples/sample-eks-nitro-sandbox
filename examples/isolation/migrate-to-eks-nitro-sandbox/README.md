@@ -16,8 +16,7 @@ already have, so you need these before the first step:
 
 - The tools from the home page, and also Terraform 1.9 or later, Docker, `kustomize` and
   Python 3.12.
-- An Amazon EKS Auto Mode cluster on Kubernetes 1.36 or later, with the `vpc-cni`,
-  `kube-proxy` and `coredns` add-ons.
+- An Amazon EKS Auto Mode cluster on Kubernetes 1.36 or later, with the `vpc-cni`, `kube-proxy` and `coredns` add-ons.
 
 ### Step 1: Create an Auto Mode cluster
 
@@ -79,7 +78,7 @@ workload.
 
 The workload is `tool-runner`, a small HTTP API. `POST /run` runs one script from a fixed set
 (a git clone, a pip install, a C build, a 64 MiB file write, and 20 calls to an in-cluster
-service), and returns how long it took. It stands in for an agent tool server. The sample has
+service). It returns how long the script took. The app stands in for an agent tool server. The sample has
 three parts:
 
 1. In the two source phases, `tool-runner` runs first in `kata-qemu` pods and then in `gvisor`
@@ -97,7 +96,7 @@ three parts:
 
 Table note: each row is one runtime in this sample, as of December 2026. The columns hold names, so no unit applies, and no level applies.
 
-## What it builds
+## Pieces of the sample
 
 | Piece | What it is |
 |---|---|
@@ -109,14 +108,19 @@ Table note: each row is one runtime in this sample, as of December 2026. The col
 
 Table note: each row is one folder of this sample at this release. The rows are counts of nothing, so no unit applies, and no level applies.
 
-## Which instance type
+## Instance type
 
 QEMU needs `/dev/kvm`, and an EC2 instance has it only when nested virtualization is
-on. In us-west-2 these families support it (from `aws ec2 describe-instance-types --filters
-Name=processor-info.supported-features,Values=nested-virtualization`): c7i, c7i-flex, c8i,
+on. In us-west-2 these families support it: c7i, c7i-flex, c8i,
 c8i-flex, c8id, i7i, i7ie, m7i, m7i-flex, m8i, m8i-flex, m8id, r7i, r7iz, r8i, r8i-flex, r8id
-and x8i. The sample uses `m8i.2xlarge` (8 vCPU, 32 GiB) for the Kata node group, the gVisor
-node group and both Auto Mode pools, so the three phases run on the same hardware. The Kata
+and x8i. To list them, run:
+
+```bash
+aws ec2 describe-instance-types --filters Name=processor-info.supported-features,Values=nested-virtualization
+```
+
+The sample uses `m8i.2xlarge` (8 vCPU, 32 GiB) for the Kata node group, the gVisor
+node group and both Auto Mode pools, so all three phases use the same instance type. The Kata
 launch template turns nested virtualization on with `cpu_options { nested_virtualization =
 "enabled" }`. gVisor needs no `/dev/kvm`, so its launch template leaves it off, and
 `gvisor_instance_type` can name any x86_64 type.
@@ -211,8 +215,8 @@ python3 load/run_load.py --phase kata-qemu
 ```
 
 For each noisy-neighbour level (none, low, high), each of 10 repetitions and each of the 5
-scripts, the driver runs `hey` inside the `loadgen` pod: 20 `POST /run` requests, 2 at a time.
-Before each cell it sends 5 requests that it discards. The neighbour is a `stress-ng` pod in
+scripts, the driver starts `hey` in the `loadgen` pod. `hey` sends 20 `POST /run` requests, two at a time.
+Before each cell the driver sends five requests and discards them. The neighbour is a `stress-ng` pod in
 the same runtime on the same node. It runs only while its level is measured.
 
 | Level | Neighbour pod | `stress-ng` arguments |
@@ -293,7 +297,7 @@ scripts/migrate.sh --cluster <cluster>
 ```
 
 The Deployment uses `maxSurge: 1` and `maxUnavailable: 0`. Auto Mode starts a node in the
-`nitro` pool for the new pod, and the old pod stays until the new pod passes its probe.
+`nitro` pool for the new pod. The old pod stays until the new pod passes its probe.
 The script then cordons the nodes of each community node group, drains them, and runs
 `aws eks delete-nodegroup` for each. By default it handles both `kata-qemu` and `gvisor-runsc`.
 Pass `--node-group` once per group to choose. **This deletes the node groups.** Terraform still
@@ -325,17 +329,17 @@ refuses to compare phases that ran with different ones. `summarize.py` writes tw
 
 Table note: the files cover one run of each phase, n = 10 repetitions of 20 requests per cell, in the window of that run. Latency is in milliseconds, and lower is better in both tables.
 
-How to read them: `n` is the number of successful requests behind a row (10 reps of 20
-requests, so at most 200). `p99` is n/a where `n` is below 100. A ratio below 1.00 in
-`comparison.csv` means Nitro has the lower latency. Each cell has 10 repetitions on one node in one
-Availability Zone, so treat a difference of a few percent as noise and look at the spread
-across repetitions in the raw files.
+To read them, start with `n`. It is the number of successful requests behind a row (10 reps of 20
+requests, so at most 200). `p99` is n/a where `n` is below 100. A ratio of 0.80 in
+`comparison.csv` means the Nitro latency is 20% lower. Each cell has 10 repetitions on one node.
+The node is in one Availability Zone. Treat a difference of 2 or 3% as noise, and look at the
+spread across repetitions in the raw files.
 
 ## Runtime tests and pod density
 
 `load/bench.py` measures each runtime with community tools, in a pod with the same size as the
 app pod (2 vCPU and 4 GiB, requests equal to limits). Run it once per runtime while that
-runtime's node group is up, then scale the node group to 0. Run one at a time: the pod names are
+runtime's node group is up, then scale the node group to 0. Run one at a time, because the pod names are
 the same for every runtime. Pass the load tools image by digest:
 
 ```bash
@@ -355,7 +359,7 @@ python3 load/bench.py summarize
 | start | a new pod, from the create call until the watch sees Ready | ms | lower |
 | density | idle pods added one at a time on one node until one is not Ready, at most 40 | pods per node | higher |
 
-Table note: each row is one test in one run of `bench.py`, in the window of that run: 10 repetitions per runtime by default (`--reps`), on one node of the same instance type. The raw output goes to `results/raw/bench/<runtime>/`, and `summarize` writes one CSV per test to `results/out/`.
+Table note: each row is one test in one run of `bench.py`, in the window of that run. A run has 10 repetitions per runtime by default (`--reps`), on one node of the same instance type. The raw output goes to `results/raw/bench/<runtime>/`. `summarize` writes one CSV per test to `results/out/`.
 
 A density pod that is not Ready after `--grace` seconds ends the repetition, and the script
 saves the reason, for example `Unschedulable` with the scheduler's message. The `nitro` pool
@@ -364,8 +368,8 @@ holds at most one node, so a pod that does not fit cannot start a second node.
 ## Disk test on an EBS volume
 
 `load/disk-test/disk_test.py` gives each runtime one pod and one 20 GiB gp3 PersistentVolumeClaim
-(3000 IOPS, 125 MiB/s, ext4, mounted at `/data`), and runs `fio` on it. The pod is the same size as
-the app pod. Nitro sandbox pods use the EKS Auto Mode storage driver. Pods on the managed node
+(3000 IOPS, 125 MiB/s, ext4, mounted at `/data`). It runs `fio` on the volume. The pod is the same size as
+the app pod, which keeps the runtimes comparable. Nitro sandbox pods use the EKS Auto Mode storage driver. Pods on the managed node
 groups use the `aws-ebs-csi-driver` add-on that Terraform installs. Run one runtime at a time:
 
 ```bash
@@ -384,13 +388,13 @@ you can compare the bytes `fio` wrote with the bytes EBS received. `cleanup` del
 the claims and the StorageClasses. The tables go to `results/out/`: `disk-test-pvc-check.csv`,
 `disk-test.csv`, `disk-test-summary.csv`, `disk-test-direct.csv` and `disk-test-cloudwatch.csv`.
 
-Table note: bandwidth is in MiB/s and IOPS in operations per second, and higher is better for both. Latency is in ms, and lower is better. Each runtime has one volume and 10 repetitions. Large writes stop at the 125 MiB/s volume limit on every runtime.
+Table note: the data rate is in MiB/s and IOPS in operations per second. Higher is better for both. Latency is in ms. Lower is better. Each runtime has one volume and 10 repetitions. Large writes stop at the 125 MiB/s volume limit on every runtime.
 
 ## Check the Python code
 
 The load driver, the summary script and the app are Python 3.12 with the standard library
 only. There is no shell in them. The only shell script of the sample is `scripts/migrate.sh`.
-`ruff.toml` and `mypy.ini` hold the settings, and `mypy` runs in strict mode:
+`ruff.toml` and `mypy.ini` hold the settings. `mypy` runs in strict mode:
 
 ```bash
 uvx ruff check . && uvx ruff format --check . && uvx mypy
@@ -399,19 +403,16 @@ python3.12 -m unittest discover -s load
 
 ## Security of the sample
 
-- The API needs a bearer token on every path except `/healthz`. The token is a file from a
-  Secret volume and is not in an environment variable.
-- A NetworkPolicy denies all traffic in the namespace, and allows only the load generator to
-  reach the app, the app to reach the echo service and DNS, and the load generator to reach
-  the app. Whether the node's network plugin enforces it on the Kata nodes is not tested here.
+- The API needs a bearer token on every path except `/healthz`. The token is a file in a Secret volume, and no environment variable holds it.
+- A NetworkPolicy denies all traffic in the namespace. It lets the load generator reach the app. It lets
+  the app reach the echo service and DNS. Whether the node's network plugin enforces it on the Kata nodes is not tested here.
 - Every pod runs as a non-root user with a read-only root file system, no capabilities, no
-  privilege escalation, the runtime default seccomp profile, no service account token, and
-  requests equal to limits. The images are pinned by digest. No Service is of type
+  privilege escalation and the runtime default seccomp profile. No pod has a service account token,
+  and requests equal limits. The images are pinned by digest. No Service is of type
   `LoadBalancer` or `NodePort`.
 - The scripts run only with fixed arguments. A request chooses a script by name from a fixed
   list, and nothing in it reaches a command line or a path.
-- Results are kept in memory (the last 5,000) and in the container log. They are gone when
-  the pod goes.
+- The app keeps the last 5,000 results in memory and writes each one to the container log. Both are gone when the pod is deleted.
 
 ## Versions
 
@@ -437,8 +438,7 @@ Table note: each row is a version number, current in December 2026, so no unit a
   RuntimeClass is named `gvisor`. Terraform fails on `apply` if objects with those names exist.
 - The single node and the single Availability Zone make this a sample for
   comparing runtimes on one workload. They are not a sizing guide.
-- The sample reads the cluster's subnets. Nodes in private subnets need a NAT gateway or VPC
-  endpoints to pull images.
+- The sample reads the cluster's subnets. Nodes in private subnets need a NAT gateway, or VPC endpoints, to pull images.
 
 ## Clean up
 
@@ -447,6 +447,6 @@ kubectl delete -k manifests/nitro-sandbox
 terraform -chdir=terraform destroy
 ```
 
-If you have not run the migration, run `terraform destroy` as it is: it deletes both node
+If you have not run the migration, run `terraform destroy` without changes. It deletes both node
 groups too. Auto Mode removes the empty `nitro` and `loadgen` nodes after about a minute.
 `terraform destroy` deletes the two ECR repositories with their images.
