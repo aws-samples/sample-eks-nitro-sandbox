@@ -5,7 +5,7 @@ on the home page, and run the [hello sandbox](../../getting-started/hello-sandbo
 blueprint first so you have a cluster with the runtime classes. This blueprint builds on
 [VS Code in the browser](../../agent-sandbox/ide/README.md) (a developer workspace as an
 agent-sandbox `Sandbox`), [Coding agents for developers](../../ai-agents/coding-agents-for-developers/README.md)
-(coding CLIs on Amazon Bedrock through EKS Pod Identity),
+(coding CLIs on Amazon Bedrock),
 [Docker builds](../../ci-cd/docker-builds/README.md) (a privileged Docker daemon in a sandbox)
 and [S3 Files](../../storage/s3-files/README.md) (a workspace on Amazon S3 Files). The commands
 below use files from this repository, so clone it if you have not already, and run them from
@@ -27,11 +27,24 @@ For this blueprint you also need:
 - The Amazon EFS CSI driver add-on, 3.5.1 or newer, with a Pod Identity association for its
   node service account, as the [S3 Files](../../storage/s3-files/README.md) blueprint sets up.
   Auto Mode does not include it.
-- Access to the Anthropic Claude model in
-  [Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html) in
-  your Region, and to the OpenAI model on Bedrock for Codex.
+- The Kubernetes Gateway API CRDs v1.7.0 and [agentgateway](https://agentgateway.dev/) v1.8.1
+  (its CRDs and its controller, in `agentgateway-system`), which give the cluster the
+  GatewayClass `agentgateway`. Other blueprints may share them, so this blueprint only checks
+  them: `setup.sh` stops with these commands when one is missing, and `clean.sh` leaves them.
 
-A run costs the developer's pod while it runs (4 vCPU and 8 GiB by default), the S3 bucket's
+  ```bash
+  kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+  helm upgrade -i agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds --version v1.8.1 --namespace agentgateway-system --create-namespace
+  helm upgrade -i agentgateway oci://cr.agentgateway.dev/charts/agentgateway --version v1.8.1 --namespace agentgateway-system --wait
+  ```
+
+- Access in [Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html),
+  in your Region, to the models in the gateway's name table (Step 3): Claude Opus, Sonnet and
+  Haiku 5.5 through their US inference profiles, and the OpenAI GPT models on Bedrock's
+  OpenAI-compatible endpoint (Bedrock Mantle).
+
+A run costs the developer's pod while it runs (4 vCPU and 8 GiB by default), the gateway's proxy
+pod, which keeps running while the developer's pod is stopped or suspended, the S3 bucket's
 storage and requests, the image in Amazon ECR, and the Bedrock tokens the CLIs use. The optional
 step adds one Network Load Balancer while it exists, and a Route53 hosted zone if it creates one.
 
@@ -41,8 +54,8 @@ step adds one Network Load Balancer while it exists, and a Route53 hosted zone i
 keeps every session, tab, pane and its history, and the Rex apps for Mac and iPhone and the
 `rex` CLI attach to it and detach again. This blueprint runs one Rex server per developer in a
 Nitro sandbox: a pod with `runtimeClassName: isolated-sandbox`, owned by an agent-sandbox
-`Sandbox`. The pod is a full development environment whose languages, build tools and Bedrock
-coding CLIs come from one mise version file, with a Docker daemon of its own.
+`Sandbox`. The pod is a full development environment whose languages, build tools and coding
+CLIs come from one mise version file, with a Docker daemon of its own.
 
 - **One developer, one sandbox.** Rex, sshd, the developer's shells, the coding CLIs, their
   builds and a privileged Docker daemon run in the pod's own lightweight VM, with its own
@@ -51,21 +64,23 @@ coding CLIs come from one mise version file, with a Docker daemon of its own.
 - **Stop the pod, keep the work.** `stop.sh` deletes the `Sandbox`, which removes the pod and
   stops the compute cost. The developer's workspace stays on Amazon S3 Files, and `start.sh`
   brings the same Rex sessions back in a new pod, with each coding CLI back in its pane.
+  `suspend.sh` and `resume.sh` do the same on a schedule without deleting the `Sandbox`.
 - **The toolchain is one file.** [`image/mise.toml`](image/mise.toml) pins every language and
-  build tool, and Claude Code, Codex, OpenCode and Pi. The Dockerfile pins the rest: Rex, Kiro
-  CLI, the Docker CLI and Buildx. The image is tagged by a hash of the files in `image/`.
+  build tool, and Claude Code, Codex, OpenCode, Pi and Oh My Pi. The Dockerfile pins the rest:
+  Rex, Kiro CLI, the Docker CLI and Buildx. The image is tagged by a hash of the files in `image/`.
 - **By default, nothing is published.** sshd is a `ClusterIP` Service, and Rex for Mac reaches it
   through `kubectl port-forward` on `127.0.0.1`. Login is by key only. The optional `expose.sh`
   adds a load balancer for Rex for iOS that only the addresses you name can reach.
-- **The Bedrock coding CLIs hold no key.** Claude Code, Codex, OpenCode and Pi call Amazon
-  Bedrock with the pod's EKS Pod Identity credentials, through a role that may only invoke the
-  configured models. Kiro CLI is the exception: it signs in with the developer's own Kiro account,
-  and that sign-in is kept on S3 Files with the developer's other settings.
+- **The developer's pod has no AWS credentials.** Claude Code, Codex, OpenCode, Pi and Oh My Pi
+  ask the blueprint's AI gateway for a model by name, over a `ClusterIP` Service inside the
+  cluster. The gateway, an agentgateway proxy in the blueprint's namespace, is the only workload
+  with an AWS role: it calls Amazon Bedrock through EKS Pod Identity, and the role may invoke only
+  the models in the gateway's name table. Kiro CLI cannot use the gateway (Step 3).
 
 *Figure 1: A developer's Rex server while it runs. The pod holds the live Rex state on local
 disk and the workspace on S3 Files.*
 
-![Rex for Mac on the developer's machine connects over SSH, through kubectl port-forward, to sshd on port 2222 in a Nitro sandbox pod inside an Amazon EKS cluster in the AWS Cloud. In the pod, sshd connects to the Rex server, which keeps sessions and panes, runs the coding CLIs in its panes and reads and writes its state on an emptyDir at /data. The coding CLIs call Amazon Bedrock with InvokeModel through Pod Identity. The workspace is a static volume on Amazon S3 Files, which holds the workspace and the saved Rex state.](images/rex-running.png)
+![Rex for Mac on the developer's machine connects over SSH, through kubectl port-forward, to sshd on port 2222 in a Nitro sandbox pod inside an Amazon EKS cluster in the AWS Cloud. In the pod, sshd connects to the Rex server, which keeps sessions and panes, runs the coding CLIs in its panes and reads and writes its state on an emptyDir at /data. The coding CLIs call the AI gateway, an agentgateway proxy with a ClusterIP Service inside the cluster and outside the sandbox pod, by model name, and the gateway calls Amazon Bedrock with its Pod Identity role. The workspace is a static volume on Amazon S3 Files, which holds the workspace and the saved Rex state.](images/rex-running.png)
 
 ## Versions
 
@@ -78,6 +93,8 @@ disk and the workspace on S3 Files.*
 | Docker Engine, sidecar (`docker:dind`) | 29.9.2 |
 | Docker CLI and Buildx, in the image | 29.9.2, 0.39.1 |
 | Kiro CLI | 3.10.2 |
+| [Gateway API](https://gateway-api.sigs.k8s.io/) CRDs | v1.7.0 (on the cluster, reused as it is) |
+| [agentgateway](https://agentgateway.dev/) CRDs and controller | v1.8.1 (on the cluster, reused as it is) |
 | Base image | `debian:bookworm-slim` |
 
 The languages, build tools and coding CLIs are in [`image/mise.toml`](image/mise.toml); here is its `[tools]` table:
@@ -99,6 +116,7 @@ claude = "2.1.341"
 codex = "0.175.0"
 opencode = "2.5.1"
 pi = "1.9.0"
+"github:can1357/oh-my-pi" = "19.5.0"   # Oh My Pi (omp); the Dockerfile checks the binary's SHA-256
 
 # Playwright, for headless Chromium (the browser is installed by the image build)
 "npm:playwright" = "1.65.2"
@@ -113,9 +131,9 @@ fd = "10.5.2"
 | File | What it is |
 |---|---|
 | [`image/Dockerfile`](image/Dockerfile) | The developer's image: mise and every tool in `mise.toml`, Rex, sshd, Kiro CLI, the Docker CLI |
-| [`image/mise.toml`](image/mise.toml) | The mise version file: languages, build tools, Claude Code, Codex, OpenCode, Pi, Playwright |
+| [`image/mise.toml`](image/mise.toml) | The mise version file: languages, build tools, Claude Code, Codex, OpenCode, Pi, Oh My Pi, Playwright |
 | [`image/init.lua`](image/init.lua) | Rex's resume rules, which bring each coding CLI back after a stop and start |
-| [`image/entrypoint.sh`](image/entrypoint.sh) | Restores the Rex state, starts sshd and Rex, and saves the state on SIGTERM |
+| [`image/entrypoint.sh`](image/entrypoint.sh) | Restores the Rex state, points each CLI at the gateway, starts sshd and Rex, and saves the state on SIGTERM |
 | [`image/ready.sh`](image/ready.sh) | The readiness probe: Rex answers and sshd accepts connections |
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's trust for each project under `/workspace` before it starts |
 | [`image/gradle/`](image/gradle/gradle.properties) | Gradle settings that keep its project cache and build directories under `/cache` |
@@ -123,13 +141,16 @@ fd = "10.5.2"
 | [`deploy/workspace-pv.yaml`](deploy/workspace-pv.yaml) | The static S3 Files volume for the workspace (`Retain`) |
 | [`deploy/ssh-service.yaml`](deploy/ssh-service.yaml) | The `ClusterIP` Service for sshd |
 | [`deploy/ssh-nlb.yaml`](deploy/ssh-nlb.yaml) | Optional: the internet-facing NLB for Rex for iOS |
-| [`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json) | What the pod's role may do |
+| [`deploy/gateway.yaml`](deploy/gateway.yaml) | The AI gateway: a `Gateway` of class `agentgateway` and its `ClusterIP` Service |
+| [`deploy/models.yaml`](deploy/models.yaml) | The gateway's name table: each model name a CLI may ask for, and the Bedrock model it gets |
+| [`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json) | What the gateway's role may do |
 | [`deploy/pod-ordinary.yaml`](deploy/pod-ordinary.yaml) | An ordinary pod on the same node, for the comparison in Step 5 |
-| [`deploy/namespace.yaml`](deploy/namespace.yaml), [`deploy/service-account.yaml`](deploy/service-account.yaml), [`deploy/pod-identity-trust.json`](deploy/pod-identity-trust.json) | The namespace, the service account and the role's trust policy |
+| [`deploy/namespace.yaml`](deploy/namespace.yaml), [`deploy/service-account.yaml`](deploy/service-account.yaml), [`deploy/pod-identity-trust.json`](deploy/pod-identity-trust.json) | The namespace, the developer pod's service account (no role) and the gateway role's trust policy |
 | `deploy/s3f-*.json` | The bucket, file system and synchronization policies for S3 Files |
 | [`scripts/setup.sh`](scripts/setup.sh) | Creates everything and starts the pod |
 | [`scripts/build-image.sh`](scripts/build-image.sh) | Builds the image from `image/` and pushes it to ECR |
 | [`scripts/stop.sh`](scripts/stop.sh), [`scripts/start.sh`](scripts/start.sh) | Delete and recreate the developer's `Sandbox` |
+| [`scripts/suspend.sh`](scripts/suspend.sh), [`scripts/resume.sh`](scripts/resume.sh) | Suspend the developer's `Sandbox` (no pod) and bring its pod back, for a schedule |
 | [`scripts/connect.sh`](scripts/connect.sh) | `kubectl port-forward` to sshd on `127.0.0.1` |
 | [`scripts/expose.sh`](scripts/expose.sh), [`scripts/unexpose.sh`](scripts/unexpose.sh) | Optional: add and remove the NLB and its Route53 name |
 | [`scripts/clean.sh`](scripts/clean.sh) | Removes everything the blueprint created |
@@ -138,7 +159,8 @@ fd = "10.5.2"
 **Step 1: Configure `.env` and run setup.** Every value has a default; copy
 [`.env.example`](.env.example) to `.env` to change one, such as `DEVELOPER` or
 `SSH_PUBLIC_KEY_FILE`. Setup checks the cluster and the shared installs, creates the S3 Files
-workspace, builds and pushes the image, creates the Bedrock role, and starts the pod.
+workspace, builds and pushes the image, creates the AI gateway and its Bedrock role, and starts
+the pod.
 
 ```bash
 cp .env.example .env    # optional
@@ -146,61 +168,25 @@ mkdir -p ../../../tmp/rex
 ./scripts/setup.sh 2>&1 | tee ../../../tmp/rex/setup.log
 ```
 
+<!-- LIVE: setup.sh output from the fresh run (abridged as before: the image build's own lines left out), steps 1/7 to 7/7, with step 1's gateway line and step 5's gateway lines -->
 <details><summary>Output (abridged: the image build's own lines are left out)</summary>
 
 ```text
-== 1/7 checks
-account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context <KUBE_CONTEXT>, namespace rex, developer dev1
-  agent-sandbox controller agent-sandbox-controller:v1.0.10 (read, not changed)
-  driver 3.6.0, node role arn:aws:iam::<ACCOUNT_ID>:role/<EFS_CSI_NODE_ROLE> (read, not changed)
-
-== 2/7 namespace
-namespace/rex created
-
-== 3/7 the workspace on S3 Files
-  file system fs-<id> is available
-  S3 Files file system fs-<id> is available, with its policy
-  access point rex-dev1 is available
-persistentvolume/rex-rex-dev1 created
-  developer dev1: access point fsap-<id>, volume rex-rex-dev1
-
-== 4/7 the image
-  created ECR repository rex (scan on push)
-  ...
-  built in 143 s, 4.74 GB unpacked
-  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/rex:<TAG>
-  compressed size in ECR: 2.04 GB
-IMAGE=<ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/rex:<TAG>
-
-== 5/7 the Bedrock role, through EKS Pod Identity
-  created role rex-bedrock
-serviceaccount/rex created
-  associated service account rex/rex with role rex-bedrock
-
-== 6/7 SSH: the developer's key, and sshd inside the cluster only
-configmap/rex-dev1-ssh-keys created
-service/rex-dev1-ssh created
-
-== 7/7 the developer's pod
-sandbox.agents.x-k8s.io/rex-dev1 created
-  pod rex-dev1 Ready 219 s after the Sandbox was created, on node <NODE>
-[rex-pod 10:31:26] no saved state in /workspace/.rex-data: first start
-[rex-pod 10:31:26] machine-id 456adc0c41214be5816d35bb0eb153e0, host key SHA256:Xxmw2aYcVHVgkrPSFGXiA4ugjsaIWT4/wJb3MNDqLgE
-[rex-pod 10:31:28] sshd listening on 2222
-[rex-pod 10:31:28] Rex server started (pid 97), 2080 ms after the pod started
+TODO: output from the fresh run
 ```
 
 </details>
 
+<!-- LIVE: the image tag from that run -->
 `<TAG>` is the first 12 hex characters of a hash of the files in `image/`; for the files in this
-blueprint it is `241d26542c3b`. The image is 4.74 GB unpacked and 2.04 GB compressed in Amazon
-ECR, so the first start on a node that does not have it yet includes the pull: 219 seconds here. The last lines come from the pod
-itself: a first start has no saved Rex state, so it makes a machine ID and an SSH host key, then
-starts sshd and the Rex server as uid 1000.
+blueprint it is `TODO: tag from the fresh run`. The first start on a node that does not have the
+image yet includes the pull. The last lines come from the pod itself: a first start has no saved
+Rex state, so it makes a machine ID and an SSH host key, then starts sshd and the Rex server as
+uid 1000.
 
 **Step 2: Build the toolchain from one file.** [`image/mise.toml`](image/mise.toml) names one
-version of every language and build tool, and of Claude Code, Codex, OpenCode and Pi; the
-Dockerfile pins Rex, Kiro CLI, the Docker CLI and Buildx. The image build installs all of them, so
+version of every language and build tool, and of Claude Code, Codex, OpenCode, Pi and Oh My
+Pi; the Dockerfile pins Rex, Kiro CLI, the Docker CLI and Buildx. The image build installs all of them, so
 nothing is installed when the pod starts, and it stops if any is missing or if Rex's resume rules
 have a mistake. [`scripts/build-image.sh`](scripts/build-image.sh) tags the image with a hash of
 the files in `image/`, so a changed version is a new tag and the previous image stays in the
@@ -214,8 +200,17 @@ RUN mkdir -p /cache; \
     mise install; \
     test -z "$(mise ls --missing)" || { mise ls --missing; exit 1; }; \
     mise reshim; mise ls; \
+    case "$TARGETARCH" in amd64) s=$OMP_SHA256_AMD64 ;; arm64) s=$OMP_SHA256_ARM64 ;; esac; \
+    echo "$s  $(mise which omp)" | sha256sum -c -; omp --version; \
+    # omp reports its resume command with the path it finds itself at on PATH. /opt/rex/shims comes
+    # first on PATH, so the path is this link, whatever the version: init.lua's rule names it.
+    mkdir -p /opt/rex/shims; ln -s "$(mise which omp)" /opt/rex/shims/omp; \
     rm -rf /cache/* /root/.cache
 ```
+
+Oh My Pi comes from its GitHub release through mise's `github` backend, which does not check a
+checksum, so the build checks the binary against the release's SHA-256 (the Dockerfile's
+`OMP_SHA256_*` arguments).
 
 ```dockerfile
 # The Rex configuration, checked here: a rule with a mistake is left out with a warning, so any
@@ -231,126 +226,288 @@ In the developer's pod, `mise ls` lists what the image holds:
 kubectl exec -n rex rex-dev1 -c rex -- mise ls
 ```
 
+<!-- LIVE: kubectl exec -n rex rex-dev1 -c rex -- mise ls, from the fresh run (now with github:can1357/oh-my-pi 19.5.0) -->
 ```text
-claude          2.1.341              /etc/mise/config.toml  2.1.341
-codex           0.175.0              /etc/mise/config.toml  0.175.0
-fd              10.5.2               /etc/mise/config.toml  10.5.2
-go              1.27.5               /etc/mise/config.toml  1.27.5
-gradle          9.9.3                /etc/mise/config.toml  9.9.3
-java            corretto-25.0.5.1.2  /etc/mise/config.toml  corretto-25.0.5.1.2
-maven           3.10.2               /etc/mise/config.toml  3.10.2
-node            26.15.0              /etc/mise/config.toml  26.15.0
-npm:playwright  1.65.2               /etc/mise/config.toml  1.65.2
-opencode        2.5.1                /etc/mise/config.toml  2.5.1
-pi              1.9.0                /etc/mise/config.toml  1.9.0
-python          3.15.3               /etc/mise/config.toml  3.15.3
-ripgrep         16.0.0               /etc/mise/config.toml  16.0.0
-rust            1.100.1 (symlink)    /etc/mise/config.toml  1.100.1
-uv              0.13.13              /etc/mise/config.toml  0.13.13
+TODO: output from the fresh run
 ```
 
 To change a version, edit `mise.toml`, run `./scripts/build-image.sh`, then `stop.sh` and
 `start.sh`: the pod's image is fixed when the sandbox boots, and the developer's sessions and
 workspace carry over to the new one.
 
-**Step 3: Give the pod a role.** The pod's service account `rex` has an EKS Pod Identity
-association with one role, `rex-bedrock`, and this policy is all the role may do. Every Bedrock
-coding CLI in the pod uses it: Claude Code, Pi and OpenCode call the Anthropic inference profile in
-`MODEL_ID` with `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`, and Codex
-calls the OpenAI model on Amazon Bedrock's OpenAI-compatible endpoint, which needs
-`bedrock-mantle:CreateInference`. The CLIs run in one pod for one developer, so they share one
-role; it grants model invocation and nothing else in the account.
-[`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json), as `setup.sh` fills it in:
+**Step 3: Give the gateway the only AWS role.** The coding CLIs do not call Amazon Bedrock
+themselves. Each one asks the blueprint's AI gateway for a model by name, at
+`http://rex-gateway.<NAMESPACE>.svc.cluster.local`, and the gateway calls Bedrock. The gateway
+is an [agentgateway](https://agentgateway.dev/) proxy that the shared agentgateway controller
+runs for the `Gateway` in [`deploy/gateway.yaml`](deploy/gateway.yaml); the controller names its
+Deployment, Service and service account `rex-gateway`, after the `Gateway`.
+[`deploy/gateway.yaml`](deploy/gateway.yaml), as `setup.sh` applies it:
+
+```yaml
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: rex-gateway
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: rex
+spec:
+  # Claude Code sends anthropic-beta values that Bedrock rejects with 400; `default` makes the proxy
+  # pass on only the ones Bedrock accepts.
+  env:
+    - name: AGENTGATEWAY_BEDROCK_ANTHROPIC_BETA_HEADERS
+      value: "default"
+  # The controller's default Service type is LoadBalancer. This gateway is for the pods in the cluster.
+  service:
+    spec:
+      type: ClusterIP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: rex-gateway   # the generated Deployment, Service and ServiceAccount take this name
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: rex
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: rex-gateway
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: agentgateway.dev
+            kind: AgentgatewayModel
+```
+
+The listener takes `AgentgatewayModel` resources only, which give it the Anthropic Messages API
+(`/v1/messages`), the OpenAI Responses API (`/v1/responses`) and `/v1/models` with no route of
+their own. Each `AgentgatewayModel` is one name a CLI may send. The gateway's name table,
+[`deploy/models.yaml`](deploy/models.yaml), has a short name for each model family and the long
+names of the model it maps to, and each long name means exactly one model:
+
+| Name a CLI sends | Short or long | Bedrock model |
+|---|---|---|
+| `opus` | short | `us.anthropic.claude-opus-5-5` |
+| `claude-opus-5-5`, `anthropic.claude-opus-5-5`, `us.anthropic.claude-opus-5-5` | long | `us.anthropic.claude-opus-5-5` |
+| `sonnet` | short | `us.anthropic.claude-sonnet-5-5` |
+| `claude-sonnet-5-5`, `anthropic.claude-sonnet-5-5`, `us.anthropic.claude-sonnet-5-5` | long | `us.anthropic.claude-sonnet-5-5` |
+| `haiku` | short | `us.anthropic.claude-haiku-5-5` |
+| `claude-haiku-5-5`, `anthropic.claude-haiku-5-5`, `us.anthropic.claude-haiku-5-5` | long | `us.anthropic.claude-haiku-5-5` |
+| `terra` | short | `openai.gpt-5.6-terra` |
+| `gpt-5.6-terra`, `openai.gpt-5.6-terra` | long | `openai.gpt-5.6-terra` |
+| `luna` | short | `openai.gpt-5.6-luna` |
+| `gpt-5.6-luna`, `openai.gpt-5.6-luna` | long | `openai.gpt-5.6-luna` |
+| `astra` | short | `openai.gpt-6-astra` |
+| `gpt-6-astra`, `openai.gpt-6-astra` | long | `openai.gpt-6-astra` |
+| `gpt-5.4` | short | `openai.gpt-5.4-2026-03-05` |
+| `gpt-5.4-2026-03-05`, `openai.gpt-5.4-2026-03-05` | long | `openai.gpt-5.4-2026-03-05` |
+
+The Claude models are the US cross-Region inference profiles. The GPT models are on Bedrock's
+OpenAI-compatible endpoint, Bedrock Mantle, which answers the Responses API for the dated
+`openai.gpt-5.4-2026-03-05` and not for the undated `openai.gpt-5.4`, so the undated ID is not
+in the table. Here are two of the 24 entries, one of each kind:
+
+```yaml
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: opus
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: rex
+    rex/name: short
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: rex-gateway
+      sectionName: http
+  match:
+    model: "opus"
+  provider: Bedrock
+  bedrock:
+    region: <AWS_REGION>
+    endpointPreference: RuntimeOnly
+  policies:
+    headers:
+      request:
+        remove: [x-api-key]
+    transformations:
+      - field: model
+        expression: '"us.anthropic.claude-opus-5-5"'
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: terra
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: rex
+    rex/name: short
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: rex-gateway
+      sectionName: http
+  match:
+    model: "terra"
+  provider: Bedrock
+  bedrock:
+    region: <AWS_REGION>
+    endpointPreference: MantleOnly
+  baseURL: https://bedrock-mantle.<AWS_REGION>.api.aws
+  policies:
+    auth:
+      aws:
+        serviceName: bedrock-mantle
+        region: <AWS_REGION>
+    headers:
+      request:
+        remove: [x-api-key]
+    transformations:
+      - field: model
+        expression: '"openai.gpt-5.6-terra"'
+```
+
+The transformation replaces the name the CLI sent with the Bedrock model. The CLIs send a
+placeholder key (`ANTHROPIC_AUTH_TOKEN=not-a-key` for Claude Code, `"apiKey": "not-a-key"` for
+OpenCode and Pi); it is not a secret and gives access to nothing. The gateway removes the
+`x-api-key` header, because Bedrock refuses a request that has it beside the gateway's own SigV4
+`Authorization` header. In agentgateway v1.8.1, a GPT model with `MantleOnly` alone is sent to
+the Bedrock Runtime host, signed for `bedrock`, and refused with 401, so each GPT entry also names
+Mantle's host (`baseURL`) and signing service (`auth.aws`).
+
+**One file to change on an upgrade.** To move a family to a newer model, point its short name at
+the newer model in `deploy/models.yaml`, add the newer model's long names, and run `setup.sh`.
+It applies the table, removes the names the file no longer has, and writes the gateway role's
+policy from the same file. Claude Code runs without the `ANTHROPIC_DEFAULT_*_MODEL` overrides:
+`/model opus` makes it send its own versioned ID, such as `claude-opus-5-5`, which the long names
+serve, and it shows no context-window warning. Setting the overrides to the short names makes the
+gateway alone decide the version, but Claude Code then warns that it does not recognize the model
+and assumes a context window of 1M tokens. When a Claude Code release moves its aliases to a newer
+version, that version's long name goes into the table: the same one file. Codex starts on
+`gpt-5.6-terra` (`CODEX_MODEL` in `.env`) rather than `terra`, because Codex prints "Model
+metadata for `terra` not found" for a name it does not know; the short GPT names are still served.
+
+The gateway's service account `rex-gateway` has an EKS Pod Identity association with one role,
+`rex-bedrock`, and this policy is all the role may do. `setup.sh` fills the lists in
+[`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json) from the name table: the US
+inference profiles it maps to, their foundation models only through those profiles (the pattern in
+the Amazon Bedrock guide's
+[prerequisites for inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html)),
+and `bedrock-mantle:CreateInference` limited by the `bedrock-mantle:Model` condition key to the
+GPT models it maps to. As `setup.sh` writes it, with the account ID left out:
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "InvokeTheConfiguredInferenceProfile",
+      "Sid": "InvokeTheMappedClaudeInferenceProfiles",
       "Effect": "Allow",
       "Action": [
         "bedrock:InvokeModel",
         "bedrock:InvokeModelWithResponseStream"
       ],
-      "Resource": "arn:aws:bedrock:<AWS_REGION>:<ACCOUNT_ID>:inference-profile/<MODEL_ID>"
+      "Resource": [
+        "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-haiku-5-5",
+        "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-opus-5-5",
+        "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-sonnet-5-5"
+      ]
     },
     {
-      "Sid": "ItsAnthropicModelsThroughThatProfileOnly",
+      "Sid": "TheirFoundationModelsThroughThoseProfilesOnly",
       "Effect": "Allow",
       "Action": [
         "bedrock:InvokeModel",
         "bedrock:InvokeModelWithResponseStream"
       ],
-      "Resource": "arn:aws:bedrock:*::foundation-model/anthropic.*",
+      "Resource": [
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-5-5",
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5",
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-5-5"
+      ],
       "Condition": {
         "StringEquals": {
-          "bedrock:InferenceProfileArn": "arn:aws:bedrock:<AWS_REGION>:<ACCOUNT_ID>:inference-profile/<MODEL_ID>"
+          "bedrock:InferenceProfileArn": [
+            "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-haiku-5-5",
+            "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-opus-5-5",
+            "arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-sonnet-5-5"
+          ]
         }
       }
     },
     {
-      "Sid": "OpenAIModelsOnBedrockMantleForCodex",
+      "Sid": "TheMappedGptModelsOnBedrockMantle",
       "Effect": "Allow",
       "Action": [
         "bedrock-mantle:CreateInference"
       ],
-      "Resource": "arn:aws:bedrock-mantle:<AWS_REGION>:<ACCOUNT_ID>:project/*"
+      "Resource": "arn:aws:bedrock-mantle:us-west-2:<ACCOUNT_ID>:project/*",
+      "Condition": {
+        "StringEquals": {
+          "bedrock-mantle:Model": [
+            "openai.gpt-5.4-2026-03-05",
+            "openai.gpt-5.6-luna",
+            "openai.gpt-5.6-terra",
+            "openai.gpt-6-astra"
+          ]
+        }
+      }
     }
   ]
 }
 ```
 
-The first two statements follow the pattern in the Amazon Bedrock guide's
-[prerequisites for inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html):
-the role may call one inference profile, and the foundation models behind it only through that
-profile. Claude Code sends its background tasks to the model in `ANTHROPIC_MODEL`, and OpenCode's
-`small_model` is set to the same model, so no CLI needs a second one. Choosing another model in a
-CLI (such as `/model` in Claude Code) is refused by Amazon Bedrock. To change the model, run
-`stop.sh`, set `MODEL_ID` in `.env`, and run `setup.sh` again: it writes the policy for the new
-profile and starts the pod with it, and the pod sets Pi's default model to it. The Codex statement allows `bedrock-mantle:CreateInference` in this
-account and Region for any model the account can use on that endpoint, the same resource scope as
-the AWS managed policy
-[AmazonBedrockMantleInferenceAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonBedrockMantleInferenceAccess.html).
+The IAM policy simulator (`aws iam simulate-custom-policy`), given that policy, answers each call
+as below. "Through" is the inference profile the request names; "Model" is the
+`bedrock-mantle:Model` the request carries.
 
-The IAM policy simulator (`aws iam simulate-custom-policy`), given the policy as `setup.sh` fills
-it in for `MODEL_ID=us.anthropic.claude-sonnet-5-5`, answers each call as below. "Through" is the
-inference profile the request names, when it names one. Step 6 shows the pod's own Claude Code
-refused a second model.
-
-| Action | Resource | Through | Result |
-|---|---|---|---|
-| `InvokeModel` | `inference-profile/us.anthropic.claude-sonnet-5-5` | | allowed |
-| `InvokeModelWithResponseStream` | `inference-profile/us.anthropic.claude-sonnet-5-5` | | allowed |
-| `InvokeModel` | `inference-profile/us.anthropic.claude-opus-5-5` | | implicitDeny |
-| `InvokeModel` | `foundation-model/anthropic.claude-sonnet-5-5` in us-east-1 | the configured profile | allowed |
-| `InvokeModel` | `foundation-model/anthropic.claude-sonnet-5-5` in us-east-1 | (called directly) | implicitDeny |
-| `InvokeModel` | `foundation-model/anthropic.claude-sonnet-5-5` in us-east-1 | the Opus profile | implicitDeny |
-| `InvokeModel` | `foundation-model/amazon.nova-pro-v1:0` in us-east-1 | the configured profile | implicitDeny |
-| `bedrock-mantle:CreateInference` | `project/default` in us-west-2 | | allowed |
-| `bedrock-mantle:CreateInference` | `project/default` in us-east-1 | | implicitDeny |
-
-The pod has the Pod Identity credential variables and the Bedrock settings, and no model API
-key. Listing the names only:
-
-```bash
-kubectl exec -n rex rex-dev1 -c rex -- sh -c 'env | cut -d= -f1 | grep -E "^AWS_|^CLAUDE_CODE|^ANTHROPIC" | sort'
-```
-
+<!-- LIVE: bash tmp/i319/policy-sim-gw.sh (tmp/i319/fresh6/20-policy-sim.log): one row per line, every line OK -->
 ```text
-ANTHROPIC_MODEL
-AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE
-AWS_CONTAINER_CREDENTIALS_FULL_URI
-AWS_DEFAULT_REGION
-AWS_REGION
-AWS_STS_REGIONAL_ENDPOINTS
-CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
-CLAUDE_CODE_USE_BEDROCK
+TODO: output from the fresh run
 ```
 
-`AWS_CONTAINER_CREDENTIALS_FULL_URI` and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` are how EKS Pod
-Identity hands the role's credentials to the pod; there is no `ANTHROPIC_API_KEY` or other key.
-Kiro CLI is in the image too, and signs in with your own Kiro account rather than through Bedrock.
+`setup.sh` checks that the gateway's Service is `ClusterIP`, and only that Service fronts the
+proxy:
+
+<!-- LIVE: kubectl get gateway,svc,deploy,sa -n rex -l or by name rex-gateway, and kubectl get svc -A | grep -c LoadBalancer for the namespace (none from the gateway) -->
+```text
+TODO: output from the fresh run
+```
+
+**The developer's pod has no AWS credentials.** Its service account `rex` has no Pod Identity
+association, and the pod does not mount a service account token
+(`automountServiceAccountToken: false`). `setup.sh` removes the association that an earlier
+version of this blueprint gave `rex`, and stops if `rex` has one that is not the blueprint's.
+Inside the pod, the AWS CLI finds no credentials, and the gateway settings are the only model
+settings:
+
+<!-- LIVE: kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'aws sts get-caller-identity; echo "exit $?"' (expect "Unable to locate credentials" and a non-zero exit), then the variable names: kubectl exec ... -- sh -c 'env | cut -d= -f1 | grep -E "^AWS_|^CLAUDE_CODE|^ANTHROPIC|^REX_GATEWAY|^CODEX" | sort' and ls /var/run/secrets 2>&1 -->
+```text
+TODO: output from the fresh run
+```
+
+This blueprint adds no network policy, so a pod in the cluster can reach the gateway's Service;
+the [network policy](../../isolation/network-policy/README.md) blueprint shows how to let only
+the developers' pods reach it.
+
+**Kiro CLI cannot use the gateway.** Kiro CLI 3.10.2 has no base URL, endpoint or provider
+setting (neither `kiro-cli chat --help` nor `kiro-cli settings list` lists one), and it uses only
+the models Kiro serves to a Kiro account. It stays in the image for a developer who has a Kiro
+account: it signs in with that account, its sign-in is kept on S3 Files with the developer's
+other settings, and its requests go to Kiro, not to this account's Bedrock. Without that sign-in
+it has no model access.
 
 **Step 4: Connect from Rex for Mac.** sshd listens on port 2222 in the pod, behind a `ClusterIP`
 Service, and accepts only the keys in `SSH_PUBLIC_KEY_FILE`. [`scripts/connect.sh`](scripts/connect.sh)
@@ -368,14 +525,9 @@ Forwarding from 127.0.0.1:2222 -> 2222
 
 From a pod in the cluster, a key login reaches the Rex server. Abridged:
 
+<!-- LIVE: the key login check from the fresh run (abridged as before): the ssh Service, rex ls through a key login, and the host key the client saw -->
 ```text
-NAME           TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)    AGE    SELECTOR
-rex-dev1-ssh   ClusterIP   <CLUSTER_IP>   <none>        2222/TCP   4m4s   rex/developer=dev1
-== key login, rex ls
-LABEL  ID
-login-ok uid=1000
-== host key seen by the client
-256 SHA256:Xxmw2aYcVHVgkrPSFGXiA4ugjsaIWT4/wJb3MNDqLgE |1|LW2pwLxh5ycGaoA4cMTdFUMwIwA=|ZtWBHeH6org4mXhO/NEacSqhxG8= (ED25519)
+TODO: output from the fresh run
 ```
 
 A login that offers no key, only a password, is refused:
@@ -429,16 +581,16 @@ virtio disks (`vda` to `vdd`), on a machine that reports itself as `c6i.enclave`
 pod sees the node: its kernel (`#2 ... 02:24:14`), up for 2,671 seconds, its NVMe disks, and the
 instance type `c6i.2xlarge`.
 
-**Step 6: Ask Claude Code.** Claude Code runs on Amazon Bedrock with the pod's role. In a Rex
-pane, or from your machine through a login shell in the pod:
+**Step 6: Ask each coding CLI, by model name.** Every CLI reaches Bedrock through the gateway.
+In a Rex pane, or from your machine through a login shell in the pod:
 
 ```bash
-kubectl exec -n rex rex-dev1 -c rex -- sh -c 'cd /workspace && claude -p "Reply with the single word READY."'
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace && claude -p "Reply with the single word READY." < /dev/null'
 ```
 
+<!-- LIVE: that command's output from the fresh run -->
 ```text
-Warning: no stdin data received in 3s, proceeding without it. If piping from a slow command, redirect stdin explicitly: < /dev/null to skip, or wait longer.
-READY
+TODO: output from the fresh run
 ```
 
 A new project folder opens straight to Claude Code's prompt, with no "Do you trust the files in
@@ -450,36 +602,51 @@ kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'mkdir -p /workspace/proj-new &&
 kubectl exec -n rex rex-dev1 -c rex -- rex capture -s cli-new
 ```
 
+<!-- LIVE: the pane from the fresh run (abridged: blank lines removed); it shows the model line Claude Code prints with ANTHROPIC_BASE_URL -->
 <details><summary>Output (abridged: blank lines removed)</summary>
 
 ```text
- ▐▛███▛█   Claude Code v2.1.341
-▝▜██████▀  Sonnet 5.5 · Amazon Bedrock
- ▝▝   ▝▝   /workspace/proj-new
-▎ Auto mode is now Claude Code's default permission mode.
-▎ Auto mode lets Claude handle permission prompts automatically. Claude checks
-▎ each tool call for risky actions and prompt injection before executing, runs
-▎ the ones it assesses as lower-risk, and blocks the rest.
-▎ https://code.claude.com/docs/en/permission-modes
-────────────────────────────────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ auto mode on (shift+tab to cycle)
+TODO: output from the fresh run
 ```
 
 </details>
 
-Asked for a model other than `MODEL_ID`, Claude Code gets a 403 from Amazon Bedrock, because the
-pod's role may call only the configured inference profile (Step 3); the configured model answers:
+Each Claude family answers by its alias, and a sub agent answers on the model its definition
+names. The gateway's log has one line per request, with the name the CLI sent
+(`agw.ai.original_model`) and the Bedrock model the gateway called (`gen_ai.request.model`):
 
 ```bash
-kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && claude -p --model us.anthropic.claude-opus-5-5 "Reply with OK." < /dev/null 2>&1 | tail -4'
-kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && claude -p "Reply with the single word READY." < /dev/null 2>&1 | tail -2'
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && for m in opus sonnet haiku; do echo "== $m"; claude -p --model $m "Reply with one word: pong" < /dev/null 2>&1 | tail -1; done'
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && claude -p --agents "{\"ask-opus\":{\"description\":\"answers as opus\",\"prompt\":\"Say: I am the opus sub agent.\",\"model\":\"opus\"},\"ask-sonnet\":{\"description\":\"answers as sonnet\",\"prompt\":\"Say: I am the sonnet sub agent.\",\"model\":\"sonnet\"},\"ask-haiku\":{\"description\":\"answers as haiku\",\"prompt\":\"Say: I am the haiku sub agent.\",\"model\":\"haiku\"}}" "Run the sub agents ask-opus, ask-sonnet and ask-haiku one after another and give each reply." < /dev/null'
+kubectl logs -n rex deploy/rex-gateway --since=5m | awk '/request gateway=/ {l = ""; for (i = 1; i <= NF; i++) if ($i ~ /^(http.path|http.status|agw.ai.original_model|gen_ai.request.model)=/) l = l " " $i; print substr(l, 2)}'
 ```
 
+<!-- LIVE: the three commands' output from the fresh run (in a Nitro sandbox pod): three pongs, three sub agent replies, and the gateway lines, original_model claude-<family>-5-5 -> request.model us.anthropic.claude-<family>-5-5 -->
 ```text
-AWS authentication failed · refresh your AWS credentials (SSO sign-in, access keys, API key or proxy token) and retry · if credentials are current, check AWS permissions and model access · API Error: 403 {"Message":"User: arn:aws:sts::<ACCOUNT_ID>:assumed-role/rex-bedrock/<SESSION> is not authorized to perform: bedrock:InvokeModelWithResponseStream on resource: arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-opus-5-5 because no identity-based policy allows the bedrock:InvokeModelWithResponseStream action"}
-READY
+TODO: output from the fresh run
+```
+
+Codex, OpenCode, Pi and Oh My Pi ask by name too: Codex for a GPT model, the others for a Claude
+family (their `gateway` provider) or a GPT model (`gateway-gpt`). One long name per family shows
+that the long names serve the same model:
+
+```bash
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && for m in gpt-5.6-terra gpt-5.6-luna gpt-6-astra gpt-5.4-2026-03-05 terra; do echo "== codex $m"; codex exec --skip-git-repo-check -m $m "Reply with one word: pong" < /dev/null 2>&1 | tail -1; done'
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /tmp && echo "== pi"; pi -p --no-session --model gateway/opus "Reply with one word: pong" < /dev/null | tail -1; echo "== opencode"; opencode run -m gateway-gpt/luna "Reply with one word: pong" < /dev/null 2>&1 | tail -1; echo "== omp"; omp -p --model gateway/haiku "Reply with one word: pong" < /dev/null | tail -1'
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && for m in us.anthropic.claude-opus-5-5 anthropic.claude-sonnet-5-5 claude-haiku-5-5; do echo "== claude $m"; claude -p --model $m "Reply with one word: pong" < /dev/null 2>&1 | tail -1; done'
+kubectl logs -n rex deploy/rex-gateway --since=5m | awk '/request gateway=/ {l = ""; for (i = 1; i <= NF; i++) if ($i ~ /^(http.path|http.status|agw.ai.original_model|gen_ai.request.model)=/) l = l " " $i; print substr(l, 2)}'
+```
+
+<!-- LIVE: the four commands' output from the fresh run: a pong per CLI and name, then the gateway lines -->
+```text
+TODO: output from the fresh run
+```
+
+A name that is not in the table gets a 404 from the gateway, and nothing reaches Bedrock:
+
+<!-- LIVE: kubectl exec ... -- bash -lc 'claude -p --model claude-opus-4-7 "Reply with OK." < /dev/null 2>&1 | tail -2' and the gateway line (http.status=404, original_model=claude-opus-4-7) -->
+```text
+TODO: output from the fresh run
 ```
 
 **Step 7: Build with the toolchain, and keep caches off S3 Files.** `HOME` is on local disk, and
@@ -651,29 +818,23 @@ stops.
 
 **Step 9: Stop the pod and start it again.** Start each coding CLI in its own Rex session under
 `/workspace` and give it a prompt; here each was asked to reply with one word. Rex records how to
-bring each one back: Claude Code and Pi report their own session, and the rules in
+bring each one back: Claude Code, Pi and Oh My Pi report their own session, and the rules in
 [`image/init.lua`](image/init.lua) detect Codex and OpenCode and restart them in their "continue"
 mode.
 
 ```bash
-kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'for c in claude pi codex opencode; do mkdir -p /workspace/app-$c && rex new agent-$c --cwd /workspace/app-$c -- $c; done'
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'for c in claude pi omp codex opencode; do mkdir -p /workspace/app-$c && rex new agent-$c --cwd /workspace/app-$c -- $c; done'
 # give each CLI a prompt in its pane, then:
-for c in claude pi codex opencode; do
+for c in claude pi omp codex opencode; do
   kubectl exec -n rex rex-dev1 -c rex -- rex block call -s agent-$c program_resume_records
 done
 ```
 
+<!-- LIVE: the five records from the fresh run; omp's has rule omp and command /opt/rex/shims/omp --restore /workspace/.home/omp/agent/sessions/... -->
 <details><summary>Output</summary>
 
 ```text
---- claude
-{"records":[{"owner":{"pid":2547,"name":"claude"},"program":"claude","cwd":"/workspace/app-claude","reported_at":"2026-12-11T11:06:44Z","chosen":true,"trusted":true,"rule":"claude","command":["claude","--resume","e6a7b62d-9930-4fe0-84a4-7810bda92563"],"env":["CLAUDE_CONFIG_DIR=/workspace/.home/claude"]}]}
---- pi
-{"records":[{"owner":{"pid":2602,"name":"pi"},"program":"pi","cwd":"/workspace/app-pi","reported_at":"2026-12-11T11:07:26Z","chosen":true,"trusted":true,"rule":"pi","command":["pi","--session","01a264c8-bad6-71d2-a5b0-396e79048776"]}]}
---- codex
-{"records":[{"owner":{"pid":2634,"name":"codex"},"program":"codex","cwd":"/workspace/app-codex","reported_at":"2026-12-11T11:06:46Z","source":"detected","chosen":true,"trusted":true,"rule":"codex-continue","command":["codex","resume","--last"]}]}
---- opencode
-{"records":[{"owner":{"pid":2744,"name":"opencode"},"program":"opencode","cwd":"/workspace/app-opencode","reported_at":"2026-12-11T11:06:47Z","source":"detected","chosen":true,"trusted":true,"rule":"opencode-continue","command":["opencode","--continue"]}]}
+TODO: output from the fresh run
 ```
 
 </details>
@@ -685,30 +846,24 @@ Each record is `"trusted":true`. Now stop the pod, and start it again:
 ./scripts/start.sh
 ```
 
+<!-- LIVE: stop.sh output, then start.sh output, from the fresh run -->
 ```text
-sandbox.agents.x-k8s.io "rex-dev1" deleted from rex namespace
-pod/rex-dev1 condition met
-  Sandbox rex-dev1 and its pod are gone after 8 s; volume rex-rex-dev1 is Released
+TODO: output from the fresh run
 ```
 
 ```text
-sandbox.agents.x-k8s.io/rex-dev1 created
-  pod rex-dev1 Ready 26 s after the Sandbox was created, on node <NODE>
-[rex-pod 11:09:45] restored 19 files (140 KiB) from /workspace/.rex-data
-[rex-pod 11:09:45] machine-id 456adc0c41214be5816d35bb0eb153e0, host key SHA256:Xxmw2aYcVHVgkrPSFGXiA4ugjsaIWT4/wJb3MNDqLgE
-[rex-pod 11:09:46] sshd listening on 2222
-[rex-pod 11:09:46] Rex server started (pid 100), 2437 ms after the pod started
+TODO: output from the fresh run
 ```
 
-*Figure 2: The developer's pod is stopped. No pod runs; the workspace and the saved Rex state are
-on S3 Files, and the volume is kept.*
+*Figure 2: The developer's pod is stopped (or suspended, Step 10). No developer pod runs; the
+workspace and the saved Rex state are on S3 Files, and the volume is kept.*
 
-![Inside the Amazon EKS cluster no pod runs. A note says stop.sh deleted the Sandbox, and that on SIGTERM Rex saved its sessions and the pod copied its state to .rex-data in the workspace on S3 Files. The persistent volume is kept with the Retain policy and points, as a static volume, at Amazon S3 Files, which holds the workspace and the saved state.](images/rex-stopped.png)
+![Inside the Amazon EKS cluster no developer pod runs; the AI gateway is still there. A note says stop.sh deleted the Sandbox, or suspend.sh suspended it, and that on SIGTERM Rex saved its sessions and the pod copied its state to .rex-data in the workspace on S3 Files. The persistent volume is kept with the Retain policy and points, as a static volume, at Amazon S3 Files, which holds the workspace and the saved state.](images/rex-stopped.png)
 
 *Figure 3: The pod started again. A new pod on the same volume restores the Rex state before Rex
 starts, and Rex resumes the coding CLIs in their panes.*
 
-![The same layout as Figure 1, in a new Nitro sandbox pod on the same volume. Step 1: the saved state is restored from the workspace on S3 Files into the Rex state emptyDir at /data. Step 2: the Rex server resumes the coding CLIs, which are back in their CLI. The developer connects through ssh and port-forward as before, and the CLIs call Amazon Bedrock through Pod Identity.](images/rex-started-again.png)
+![The same layout as Figure 1, in a new Nitro sandbox pod on the same volume. Step 1: the saved state is restored from the workspace on S3 Files into the Rex state emptyDir at /data. Step 2: the Rex server resumes the coding CLIs, which are back in their CLI. The developer connects through ssh and port-forward as before, and the CLIs call the AI gateway, which calls Amazon Bedrock with its Pod Identity role.](images/rex-started-again.png)
 
 The new pod has the same machine ID and SSH host key as the first one. Its Rex server restores
 the saved sessions and resumes each CLI, and each pane is back in its own conversation:
@@ -717,56 +872,140 @@ the saved sessions and resumes each CLI, and each pane is back in its own conver
 kubectl exec -n rex rex-dev1 -c rex -- rex ls
 echo "--- server log"
 kubectl logs -n rex rex-dev1 -c rex | grep -E "restored saved sessions|resuming saved program"
-for c in claude pi codex opencode; do
+for c in claude pi omp codex opencode; do
   echo "--- $c after start"
   kubectl exec -n rex rex-dev1 -c rex -- rex capture -s agent-$c | grep -v '^\s*$' | tail -10
 done
 ```
 
+<!-- LIVE: rex ls, the server log lines and each pane's last lines from the fresh run (abridged: each pane's last lines) -->
 <details><summary>Output (abridged: each pane's last lines)</summary>
 
 ```text
-LABEL           ID
-cli-new         ce997e
-agent-claude    93f2dc
-agent-pi        1df12d
-agent-codex     429862
-agent-opencode  a76c66
---- server log
-2026/12/11 11:09:46 INFO  restored saved sessions command="rex server run" component=persist sessions=5 skipped_sessions=0 skipped_blocks=0 kept_blocks=0 from_build=1.0.1 clean_shutdown=true
-2026/12/11 11:09:46 INFO  terminal: resuming saved program command="rex server run" program=opencode rule=opencode-continue shell=bash shell_kind=bash job=true
-2026/12/11 11:09:46 INFO  terminal: resuming saved program command="rex server run" program=pi rule=pi shell=bash shell_kind=bash job=true
-2026/12/11 11:09:46 INFO  terminal: resuming saved program command="rex server run" program=codex rule=codex-continue shell=bash shell_kind=bash job=true
-2026/12/11 11:09:46 INFO  terminal: resuming saved program command="rex server run" program=claude rule=claude shell=bash shell_kind=bash job=true env=CLAUDE_CONFIG_DIR
---- claude after start
- ▐▛███▛█   Claude Code v2.1.341
-▝▜██████▀  Sonnet 5.5 · Amazon Bedrock
- ▝▝   ▝▝   /workspace/app-claude
-❯ Reply with the single word OTTER-claude.
-● OTTER-claude
-✻ Cogitated for 0s · done 11:07 AM
---- pi after start
- Reply with the single word OTTER-pi.
- OTTER-pi
-/workspace/app-pi
-↑4 ↓9 W2.2k CH0.0% $0.006 0.2%/1.0M (auto)  us.anthropic.claude-sonnet-5-5 • med
---- codex after start
-› Reply with the single word OTTER-codex.
-• OTTER-codex
-  Worked for <1s • 11:07
-  GPT-5.6 Terra default · /workspace/app-codex
---- opencode after start
-  ┃  Reply with the single word OTTER-opencode.
-     OTTER-opencode
-     Build · Claude Sonnet 5.5 (US) · 4.0s · 7.1 tok/s
-  /workspace/app-opencode                   7.3K (1%) · $0.02  ctrl+p commands
+TODO: output from the fresh run
 ```
 
 </details>
 
 Look for `clean_shutdown=true` (Rex saved its sessions on SIGTERM), one `resuming saved program`
-line per CLI, and each pane showing the reply it gave before the stop. The fifth session,
+line per CLI, and each pane showing the reply it gave before the stop. The sixth session,
 `cli-new`, is the Claude Code pane from Step 6.
+
+**Step 10: Suspend the pod on a schedule.** `stop.sh` deletes the `Sandbox`; `start.sh` creates
+it again from `deploy/sandbox.yaml` and the image recorded by `setup.sh`. `suspend.sh` keeps the
+`Sandbox` and sets its `spec.operatingMode` to `Suspended`, a field of agent-sandbox v1.0.10; the
+controller then deletes the pod and keeps the `Sandbox`, the workspace claim and the volume.
+`resume.sh` sets `spec.operatingMode` back to `Running`, and the controller creates the pod
+again, with the same spec. On the way down and up the pod does what it does on a stop and start:
+Rex saves its sessions on SIGTERM, and the new pod restores them before Rex starts.
+
+| | `stop.sh` / `start.sh` | `suspend.sh` / `resume.sh` |
+|---|---|---|
+| The `Sandbox` | deleted, then created again from `deploy/sandbox.yaml` | kept; `spec.operatingMode` changes |
+| The workspace claim | deleted; the volume is `Released`, then bound again | kept, `Bound` |
+| The pod | deleted, then created | deleted, then created |
+| A change to `.env` or the image | applies at `start.sh` | does not apply: the `Sandbox` keeps its spec |
+| Run again | `stop.sh` with no `Sandbox` is a no-op; `start.sh` with a `Sandbox` says so | each exits 0 when the `Sandbox` is already in that mode |
+
+Both scripts take no input, print one line per step with a UTC time, wait a bounded time (five
+minutes for the pod to go, fifteen for it to come back and be Ready), and exit non-zero when the
+namespace is not the blueprint's, the `Sandbox` does not exist, or the change does not happen in
+time. `start.sh` on a suspended `Sandbox` says so and points at `resume.sh`; `connect.sh` and
+`expose.sh` stop with the same pointer, since there is no pod to reach.
+
+```bash
+./scripts/suspend.sh
+./scripts/suspend.sh      # again: nothing to do
+kubectl get sandbox,pvc,pod -n rex
+kubectl get pv rex-rex-dev1
+```
+
+<!-- LIVE: the four commands' output from the fresh run: "set to Suspended", "pod rex-dev1 is gone after N s; Sandbox kept, claim workspace-rex-dev1 Bound, volume rex-rex-dev1 Bound", then "already suspended" and exit 0, the Sandbox and the claim listed and no pod, the volume Bound; also kubectl get sandbox rex-dev1 -n rex -o jsonpath='{.spec.operatingMode} {.status.conditions}' -->
+```text
+TODO: output from the fresh run
+```
+
+```bash
+./scripts/resume.sh
+./scripts/resume.sh       # again: nothing to do
+kubectl logs -n rex rex-dev1 -c rex | grep -E "restored saved sessions|resuming saved program"
+```
+
+<!-- LIVE: the three commands' output from the fresh run, after the CLIs of Step 9 had a prompt: "set to Running", "pod rex-dev1 is Ready N s after ...", the pod's [rex-pod] lines with "restored ... from /workspace/.rex-data", "already running", and one "resuming saved program" line per CLI, omp included; then rex capture -s agent-omp | tail -6 showing OTTER-omp -->
+```text
+TODO: output from the fresh run
+```
+
+To suspend the developer's pod every Friday at 7 PM and resume it every Monday at 7 AM, add two
+lines to the crontab of the machine that runs the scripts (`crontab -e`). `CRON_TZ` sets the time
+zone the times are in (cronie and Debian's cron read it; with another cron, write the times in
+the machine's own time zone). Cron starts with a short `PATH` and none of your shell's settings, so
+the lines set `PATH` to where `aws`, `kubectl` and `jq` are, and the AWS profile and kube context go
+in `.env` (`AWS_PROFILE`, `KUBE_CONTEXT`):
+
+```text
+CRON_TZ=America/New_York
+PATH=/usr/local/bin:/usr/bin:/bin
+0 19 * * 5  cd /path/to/sample-eks-nitro-sandbox/examples/integrations/rex && ./scripts/suspend.sh >>../../../tmp/rex/cron.log 2>&1
+0 7 * * 1   cd /path/to/sample-eks-nitro-sandbox/examples/integrations/rex && ./scripts/resume.sh >>../../../tmp/rex/cron.log 2>&1
+```
+
+The credentials must still be valid when cron runs: a profile that needs an interactive sign-in
+fails, and the script exits non-zero with the AWS CLI's message in the log. A Kubernetes
+`CronJob` can do the same inside the cluster, but it needs a service account with RBAC to read the
+namespace and the volume and to patch the `Sandbox`; this blueprint does not ship one.
+
+While the pod is suspended, its compute is not billed. These still are: the S3 Files file system
+and the S3 bucket under it, the image in Amazon ECR, the gateway's proxy pod (on a node that also
+runs other pods, it keeps a share of that node), and, if `expose.sh` ran, the Network Load
+Balancer, which has no healthy target while the pod is suspended.
+
+**Step 11: Rex features that help in the cloud.** Two need a change in the image, and this
+blueprint makes it. Three work with no change once a Rex client is connected through
+`connect.sh` (Rex for Mac, or the `rex` CLI on another machine). The rest are left out, each for
+the reason in the table.
+
+| Feature | In this blueprint | Why |
+|---|---|---|
+| [Rex's agent skill](https://www.superlogical.com/rex/docs/automate/agent-skill) for Claude Code, OpenCode and Pi (Codex reads the same `~/.agents/skills`) | set up by the entrypoint on every start | A CLI in the pod can open a pane beside it, read another pane's screen, or start a dev server in a tab. Codex's hook is left out: Codex asks to approve a new hook, and its settings are local, so it would ask in every new pod. |
+| [Program resume](https://www.superlogical.com/rex/docs/customize/resume-rules) for Oh My Pi | a rule in `image/init.lua` | Oh My Pi reports its own `--restore` command; the rule trusts it for a session file in the developer's settings. Shown in Steps 9 and 10. |
+| [`rex open`](https://www.superlogical.com/rex/docs/reference/cli), and `BROWSER=rex-open` | on by default | A URL or file opened in the pod opens on the client's machine, so a sign-in page that a CLI opens (such as `kiro-cli login`) opens in the developer's browser. |
+| [`rex forward open`](https://www.superlogical.com/rex/docs/reference/cli) | on by default | Reaches a dev server in the pod, such as the Spring Boot app of Step 7 on port 8080, from the client's machine over the same SSH connection, with no second port-forward. |
+| [`rex cp`](https://www.superlogical.com/rex/docs/reference/cli) | on by default | Copies files to and from the pod over the same connection. A server started with `--no-fs` refuses it. |
+| `rex forward ssh-agent` | left out | It lets every program in the pod's terminals use the developer's SSH keys while it runs. A developer may choose it for one session; the blueprint does not turn it on. |
+| Tailscale (`--tailscale`, `rex tailscale`) | left out | It adds a way into the pod that is outside the blueprint's exposure: a `ClusterIP` Service, and the optional load balancer that admits only `SOURCE_RANGES`. |
+| `rex login-server` | left out | It signs people in to the accounts of a shared host; the pod has one account. |
+| [Device policy](https://www.superlogical.com/rex/docs/server/device-policy) | left out | Rex 1.0.1, the version this blueprint pins, does not have it. |
+| Push notifications to Rex for iOS | left out | Rex's [program status](https://www.superlogical.com/rex/docs/build/program-status) documentation lists them as planned. |
+| `--exit-empty` | left out | The server would stop when the last session closes, and the pod's readiness probe asks the Rex server. |
+
+The skill is in place for each CLI, and a CLI uses it:
+
+```bash
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'ls -d ~/.agents/skills/rex "$CLAUDE_CONFIG_DIR/skills/rex"'
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && opencode run "Use the rex CLI to list the sessions on this Rex server, and reply with their labels only." < /dev/null 2>&1 | tail -8'
+```
+
+<!-- LIVE: the two commands' output from the fresh run: both skill folders, then the session labels (agent-claude, agent-pi, ... as rex ls shows them) -->
+```text
+TODO: output from the fresh run
+```
+
+From a Rex client connected through `connect.sh`, a dev server in the pod and a file copy:
+
+```bash
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace && python3 -m http.server 8080 --bind 127.0.0.1 >/tmp/http.log 2>&1 &'
+rex forward open -S <the host you added> --url-only 8080 &   # prints the local URL; leave it running
+curl -s <that URL> | head -3
+rex cp -S <the host you added> ./README.md :/workspace/copied-README.md
+kubectl exec -n rex rex-dev1 -c rex -- ls -l /workspace/copied-README.md
+```
+
+<!-- LIVE: from a Rex client (Rex for Mac, or the rex CLI on the conductor's machine, connected to ssh://rex1@127.0.0.1:2222 through connect.sh): the forward's local address and a curl of it returning the directory listing, the rex cp line, and the ls of the copied file. If no client can connect from the run's machine, say so here instead and keep the three rows above as "on by default", without this block. -->
+```text
+TODO: output from the fresh run
+```
+
 
 ## Optional: an address for Rex for iOS
 
@@ -821,23 +1060,28 @@ the pod running.
   Step 7 the Rex container used 459m CPU and 1773Mi, the Docker sidecar 1m and
   128Mi, and the guest had 7.6 GB available. To change the size, change the values, then `stop.sh`
   and `start.sh`.
-- **The first start on a node pulls a large image.** The image is 4.74 GB unpacked and 2.04 GB
-  compressed: the pod was Ready 219 seconds after the `Sandbox` was created on a node without
-  the image, and 26 seconds after `start.sh` on a node that had it. After a change to one file in
-  `image/`, the new image's pod was Ready 105 seconds after the `Sandbox` was created, on a node
-  that had the previous image.
-- **A CLI comes back to its conversation once it has one.** Claude Code and Pi come back to their
-  own session; Codex and OpenCode come back to the most recent conversation in their folder. A
-  Claude Code or Pi pane that was never given a prompt has no session to report, and comes back as
-  a shell in the same folder.
+<!-- LIVE: the image sizes (build-image.sh's "built ... unpacked" and "compressed size in ECR" lines) and the Ready times of setup.sh (a node without the image), start.sh in Step 9 and resume.sh in Step 10, from the fresh run -->
+- **The first start on a node pulls a large image.** The image is `TODO` GB unpacked and `TODO`
+  GB compressed: the pod was Ready `TODO` seconds after the `Sandbox` was created on a node
+  without the image, `TODO` seconds after `start.sh` and `TODO` seconds after `resume.sh` on a
+  node that had it.
+- **A CLI comes back to its conversation once it has one.** Claude Code, Pi and Oh My Pi come back
+  to their own session; Codex and OpenCode come back to the most recent conversation in their
+  folder. A Claude Code, Pi or Oh My Pi pane that was never given a prompt has no session to
+  report, and comes back as a shell in the same folder.
 - **Caches start empty after each start.** `/cache` is an `emptyDir`, so the first build after a
   start downloads its dependencies again. The workspace and each CLI's configuration and history
   are on S3 Files and carry over.
 - **A stop that is not graceful loses the Rex changes since the start.** The pod saves the Rex
   state when it gets SIGTERM; see [Limitation: Rex state on S3 Files](#limitation-rex-state-on-s3-files).
 - **This blueprint does not restrict where the pod can connect.** It has a network, so it
-  reaches what any pod on the cluster reaches: Bedrock, package registries and anything else.
-  To restrict it, see the [network policy](../../isolation/network-policy/README.md) blueprint.
+  reaches what any pod on the cluster reaches: package registries and anything else. It has no
+  AWS credentials, so a call to an AWS API from the pod is not signed. To restrict where it
+  connects, see the [network policy](../../isolation/network-policy/README.md) blueprint.
+- **The gateway serves the names in its table and nothing else.** A CLI that asks for another
+  name gets a 404 from the gateway (Step 6). A new name, or a newer model for a family, is a
+  change to `deploy/models.yaml` and a run of `setup.sh` (Step 3); the developer's pod does not
+  need a restart.
 - **The Docker daemon is privileged inside the sandbox.** A privileged container in the pod has
   the whole guest: the developer's container, its files and its credentials. It does not reach
   the node.
@@ -861,15 +1105,13 @@ service "rex-dev1-ssh-public" deleted from rex namespace
   load balancer k8s-rex-rexdev1s-<id>.elb.us-west-2.amazonaws.com is gone
 
 == 2/6 the developer's pod and the namespace
-sandbox.agents.x-k8s.io "rex-dev1" deleted from rex namespace
-namespace "rex" deleted
+TODO: output from the fresh run (this step now deletes the gateway and its model names first)
 
 == 3/6 the developer's volume
 persistentvolume "rex-rex-dev1" deleted
 
 == 4/6 the Pod Identity association and the role
-  deleted Pod Identity association a-<id>
-  deleted role rex-bedrock
+TODO: output from the fresh run (the association of rex-gateway, then the role)
 
 == 5/6 the ECR repository
   deleted ECR repository rex
@@ -880,8 +1122,19 @@ persistentvolume "rex-rex-dev1" deleted
 Everything the blueprint created is gone. agent-sandbox and the Amazon EFS CSI driver stay.
 ```
 
-agent-sandbox and the Amazon EFS CSI driver stay installed, because other blueprints share
-them. If this is the last blueprint you ran, follow the
+<!-- LIVE: replace the two TODO lines in the block above with clean.sh's lines from the fresh run, and check the last line still reads as it prints -->
+
+agent-sandbox, the Amazon EFS CSI driver, the Gateway API CRDs and agentgateway stay installed,
+because other blueprints share them. To remove agentgateway and the Gateway API CRDs when nothing
+else uses them:
+
+```bash
+helm uninstall agentgateway -n agentgateway-system
+helm uninstall agentgateway-crds -n agentgateway-system
+kubectl delete -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+```
+
+If this is the last blueprint you ran, follow the
 [hello sandbox](../../getting-started/hello-sandbox/README.md#clean-up) clean up to remove the
 cluster.
 
