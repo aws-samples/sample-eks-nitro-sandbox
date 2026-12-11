@@ -86,16 +86,23 @@ if [[ "$assoc" == None ]]; then
   # new role everywhere; that answer alone is retried, for up to a minute.
   for try in 1 2 3 4 5 6 7; do
     rc=0
-    aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
+    assoc="$(aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
       --service-account "$GATEWAY" --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME" \
-      --tags ManagedBy="$SAMPLE",auto-delete=no >/dev/null 2>"$TMP_DIR/assoc.err" || rc=$?
+      --tags ManagedBy="$SAMPLE",auto-delete=no --query association.associationId --output text 2>"$TMP_DIR/assoc.err")" || rc=$?
     [[ $rc == 0 ]] && break
     grep -q 'Cross-account pass role is not allowed' "$TMP_DIR/assoc.err" && [[ $try -lt 7 ]] ||
       { cat "$TMP_DIR/assoc.err" >&2; die "could not associate $NAMESPACE/$GATEWAY with role $ROLE_NAME"; }
     echo "  IAM does not have role $ROLE_NAME everywhere yet; trying again in 10 s"
     sleep 10
   done
-  echo "  associated service account $NAMESPACE/$GATEWAY with role $ROLE_NAME"
+  # The association is read back: it must be the one for this service account, role and mark.
+  [[ "$assoc" =~ ^a-[a-z0-9]+$ ]] || die "create-pod-identity-association returned no association id ('$assoc')"
+  found="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$assoc" \
+    --query '[association.namespace, association.serviceAccount, association.roleArn, association.tags.ManagedBy]' --output text)" ||
+    die "could not read the Pod Identity association $assoc"
+  [[ "$found" == "$NAMESPACE"$'\t'"$GATEWAY"$'\t'"arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME"$'\t'"$SAMPLE" ]] ||
+    die "Pod Identity association $assoc reads back as '$found', not $NAMESPACE/$GATEWAY with role $ROLE_NAME marked $SAMPLE"
+  echo "  associated service account $NAMESPACE/$GATEWAY with role $ROLE_NAME ($assoc)"
 else
   found="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$assoc" \
     --query '[association.roleArn, association.tags.ManagedBy]' --output text)" ||

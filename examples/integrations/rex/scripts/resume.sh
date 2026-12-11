@@ -24,5 +24,8 @@ for _ in $(seq 1 90); do kc_present pod "$SANDBOX" -n "$NAMESPACE" && break; sle
 kc_present pod "$SANDBOX" -n "$NAMESPACE" || die "$(ts) no pod $SANDBOX after 15 minutes"
 kc -n "$NAMESPACE" wait "pod/$SANDBOX" --for=condition=Ready --timeout=900s >/dev/null ||
   die "$(ts) pod $SANDBOX is not Ready after 15 minutes"
-echo "$(ts) pod $SANDBOX is Ready${start:+ $(( $(date +%s) - start )) s after the Sandbox was set to Running}, on node $(kc -n "$NAMESPACE" get pod "$SANDBOX" -o jsonpath='{.spec.nodeName}')"
-kc -n "$NAMESPACE" logs "$SANDBOX" -c rex | grep '^\[rex-pod' | head -4 || true
+node="$(kc -n "$NAMESPACE" get pod "$SANDBOX" -o jsonpath='{.spec.nodeName}')" && [[ -n "$node" ]] ||
+  die "$(ts) could not read the node of pod $SANDBOX"
+logs="$(kc -n "$NAMESPACE" logs "$SANDBOX" -c rex)" || die "$(ts) could not read the logs of pod $SANDBOX"
+echo "$(ts) pod $SANDBOX is Ready${start:+ $(( $(date +%s) - start )) s after the Sandbox was set to Running}, on node $node"
+grep '^\[rex-pod' <<<"$logs" | head -4 || true

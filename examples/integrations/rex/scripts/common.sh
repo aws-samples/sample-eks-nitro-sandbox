@@ -28,7 +28,8 @@ load_env() {
   [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS_REGION '$AWS_REGION' is not a Region name"
   # The CLIs ask the gateway for these names, so each must be one the gateway serves (deploy/models.yaml).
   [[ "$DEFAULT_MODEL" =~ ^(opus|sonnet|haiku)$ ]] || die "DEFAULT_MODEL '$DEFAULT_MODEL' is not opus, sonnet or haiku"
-  [[ "$(awk -v m="    model: \"$CODEX_MODEL\"" '$0 == m {f = 1} f && /expression:/ {print; exit}' \
+  [[ "$CODEX_MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] &&
+  [[ "$(CODEX_MODEL="$CODEX_MODEL" awk '$0 == "    model: \"" ENVIRON["CODEX_MODEL"] "\"" {f = 1} f && /expression:/ {print; exit}' \
       "$SAMPLE_DIR/deploy/models.yaml")" == *'"openai.'* ]] ||
     die "CODEX_MODEL '$CODEX_MODEL' is not a GPT name in deploy/models.yaml, such as gpt-5.6-terra"
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
@@ -58,8 +59,13 @@ check_gateway_installs() {
   fi
   if [[ -z "$missing" ]]; then
     local ready
-    ready="$(kc -n agentgateway-system get deployment agentgateway -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" || ready=""
-    [[ "${ready:-0}" -ge 1 ]] || missing+=" a ready agentgateway controller in agentgateway-system"
+    if kc_present deployment agentgateway -n agentgateway-system; then
+      ready="$(kc -n agentgateway-system get deployment agentgateway -o jsonpath='{.status.readyReplicas}')" ||
+        die "could not determine whether the agentgateway controller in agentgateway-system is ready"
+      [[ "${ready:-0}" =~ ^[0-9]+$ && "${ready:-0}" -ge 1 ]] || missing+=" a ready agentgateway controller in agentgateway-system"
+    else
+      missing+=" the agentgateway controller in agentgateway-system"
+    fi
   fi
   [[ -z "$missing" ]] || die "missing:$missing. This blueprint does not install shared controllers. Install them once, then run this again:
   kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API_VERSION/standard-install.yaml
@@ -131,15 +137,56 @@ render() {
       -e "s|<SOURCE_RANGES>|${SOURCE_RANGES_YAML:-}|g" "$1"
 }
 
+# model_ids: the Bedrock model of each AgentgatewayModel in deploy/models.yaml as setup.sh applies it
+# (rendered), one per line, sorted.
+# Each document is read on its own and must be a Bedrock model with exactly one transformation, of
+# the field `model`, to a us.anthropic.claude-* profile on Bedrock Runtime (RuntimeOnly) or an
+# openai.* model on Bedrock Mantle (MantleOnly, Mantle's baseURL, signed for bedrock-mantle). Any
+# other document, or a second expression, fails with its name, so the policy is never written from
+# a line that is not a model mapping.
+model_ids() {
+  render "$SAMPLE_DIR/deploy/models.yaml" | awk -v region="$AWS_REGION" '
+    function check() {
+      if (kind == "") return
+      if (kind != "AgentgatewayModel") { bad = bad "\n  " name ": kind " kind; return }
+      if (provider != "Bedrock") { bad = bad "\n  " name ": provider " provider ", not Bedrock"; return }
+      if (nexpr != 1 || nfield != 1 || nmodel != 1) { bad = bad "\n  " name ": not exactly one transformation, of field model"; return }
+      if (id ~ /^us\.anthropic\.claude-[a-z0-9.-]+$/) {
+        if (pref != "RuntimeOnly" || base != "" || svc != "") bad = bad "\n  " name ": a Claude profile needs endpointPreference RuntimeOnly and no baseURL or auth"
+        else print id
+      } else if (id ~ /^openai\.[a-z0-9.-]+$/) {
+        if (pref != "MantleOnly" || base != "https://bedrock-mantle." region ".api.aws" || svc != "bedrock-mantle")
+          bad = bad "\n  " name ": a GPT model needs MantleOnly, baseURL https://bedrock-mantle." region ".api.aws and auth.aws.serviceName bedrock-mantle"
+        else print id
+      } else bad = bad "\n  " name ": model " id " is neither a us.anthropic.claude-* profile nor an openai.* model"
+    }
+    function reset() { kind = ""; name = "?"; provider = ""; pref = ""; base = ""; svc = ""; id = ""; nexpr = 0; nfield = 0; nmodel = 0; last = "" }
+    BEGIN { reset() }
+    /^---/ { check(); reset(); next }
+    /^kind: / { kind = $2 }
+    /^  name: / { name = $2 }
+    /^  provider: / { provider = $2 }
+    /^    endpointPreference: / { pref = $2 }
+    /^  baseURL: / { base = $2 }
+    /^        serviceName: / { svc = $2 }
+    /^ *- field: / { nfield++; last = $3; if ($3 == "model") nmodel++ }
+    /^ *expression: / {
+      nexpr++
+      if (last == "model" && match($0, /expression: \x27"[^"\x27]*"\x27$/)) { id = substr($0, RSTART + 14, RLENGTH - 16) }
+      else bad = bad "\n  " name ": an expression that is not one quoted model name for field model"
+    }
+    END { check(); if (bad != "") { printf "deploy/models.yaml:%s\n", bad > "/dev/stderr"; exit 1 } }
+  ' | sort -u
+  return "${PIPESTATUS[1]}"
+}
+
 # gateway_policy: the gateway role's policy, filled in from the name table, so the role may invoke
 # exactly the Bedrock models that deploy/models.yaml maps a name to: each US Claude inference profile,
 # its foundation models only through that profile, and each GPT model on Bedrock Mantle.
 gateway_policy() {
   local ids profiles fms gpts
-  ids="$(sed -n "s/^ *expression: '\"\(.*\)\"'$/\1/p" "$SAMPLE_DIR/deploy/models.yaml" | sort -u)"
+  ids="$(model_ids)" || die "deploy/models.yaml is not a table this blueprint can write a policy for (above)"
   [[ -n "$ids" ]] || die "deploy/models.yaml maps no model"
-  ! grep -vE '^(us\.anthropic\.claude-|openai\.)[a-z0-9.-]+$' <<<"$ids" >&2 ||
-    die "deploy/models.yaml maps a model above that is neither a us.anthropic.claude-* profile nor an openai.* model; the policy covers only those"
   profiles="$(grep '^us\.' <<<"$ids" | jq -R --arg p "arn:aws:bedrock:$AWS_REGION:$ACCOUNT_ID:inference-profile/" '$p + .' | jq -s -c .)"
   fms="$(grep '^us\.' <<<"$ids" | jq -R '"arn:aws:bedrock:*::foundation-model/" + ltrimstr("us.")' | jq -s -c .)"
   gpts="$(grep '^openai\.' <<<"$ids" | jq -R . | jq -s -c .)"
