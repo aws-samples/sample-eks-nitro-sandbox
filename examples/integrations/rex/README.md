@@ -217,7 +217,6 @@ sandbox.agents.x-k8s.io/rex-dev1 created
 
 </details>
 
-<!-- LIVE: the tag of the rerun's image (setup.sh's IMAGE= line); 106fb8a35e87 is the hash of image/ at the omp and Codex fixes -->
 `<TAG>` is the first 12 hex characters of a hash of the files in `image/`; for the files in this
 blueprint it is `106fb8a35e87`. The first start on a node that does not have the image yet
 includes the pull: 235 seconds here. The last lines come from the pod itself: a first start has no saved
@@ -285,7 +284,9 @@ rust                     1.100.1 (symlink)    /etc/mise/config.toml  1.100.1
 uv                       0.13.13              /etc/mise/config.toml  0.13.13
 ```
 
-To change a version, edit `mise.toml`, run `./scripts/build-image.sh`, then `stop.sh` and
+`setup.sh` run again builds and pushes the new image, and leaves a running pod as it is: it prints
+`Sandbox rex-dev1 exists; stop.sh deletes it`. To change a version, edit `mise.toml`, run
+`./scripts/build-image.sh` (or `setup.sh`), then `stop.sh` and
 `start.sh`: the pod's image is fixed when the sandbox boots, and the developer's sessions and
 workspace carry over to the new one.
 
@@ -632,10 +633,11 @@ service accounts with a Pod Identity association in the namespace, from your mac
 aws eks list-pod-identity-associations --cluster-name sandbox-demo --namespace rex --query 'associations[].serviceAccount' --output text
 ```
 
-<!-- LIVE: that command's output from the rerun (expect rex-gateway only) -->
 ```text
-TODO: output from the fresh run
+rex-gateway
 ```
+
+Only the gateway's service account has one.
 
 This blueprint adds no network policy, so a pod in the cluster can reach the gateway's Service;
 the [network policy](../../isolation/network-policy/README.md) blueprint shows how to let only
@@ -1071,11 +1073,23 @@ for c in claude pi omp codex opencode; do
 done
 ```
 
-<!-- LIVE (rerun with the new image): the five records from tmp/i319/check-resume3.sh; omp's has "trusted":true, rule omp and command /opt/rex/shims/omp --restore /workspace/.home/omp/agent/sessions/... -->
 <details><summary>Output</summary>
 
 ```text
-TODO: output from the fresh run
+--- claude
+{"records":[{"owner":{"pid":757,"name":"claude"},"program":"claude","cwd":"/workspace/app-claude","reported_at":"2026-12-11T15:48:14Z","chosen":true,"trusted":true,"rule":"claude","command":["claude","--resume","977f346f-0dc3-4fcf-a745-dc3f739236e7"],"env":["CLAUDE_CONFIG_DIR=/workspace/.home/claude"]}]}
+
+--- pi
+{"records":[{"owner":{"pid":811,"name":"pi"},"program":"pi","cwd":"/workspace/app-pi","reported_at":"2026-12-11T15:48:31Z","chosen":true,"trusted":true,"rule":"pi","command":["pi","--session","01a265ca-70d0-72a8-978f-9099282150da"]}]}
+
+--- omp
+{"records":[{"owner":{"pid":848,"name":"omp"},"program":"omp","cwd":"/workspace/app-omp","reported_at":"2026-12-11T15:48:41Z","chosen":true,"trusted":true,"rule":"omp","command":["/opt/rex/shims/omp","--restore","/workspace/.home/omp/agent/sessions/--workspace-app-omp--/2026-12-11T15-48-19-858Z_01a265ca-8112-722f-a9b0-c6ce9cd16216.jsonl"]}]}
+
+--- codex
+{"records":[{"owner":{"pid":883,"name":"codex"},"program":"codex","cwd":"/workspace/app-codex","reported_at":"2026-12-11T15:48:18Z","source":"detected","chosen":true,"trusted":true,"rule":"codex-continue","command":["codex","resume","--last"]}]}
+
+--- opencode
+{"records":[{"owner":{"pid":987,"name":"opencode"},"program":"opencode","cwd":"/workspace/app-opencode","reported_at":"2026-12-11T15:48:19Z","source":"detected","chosen":true,"trusted":true,"rule":"opencode-continue","command":["opencode","--continue"]}]}
 ```
 
 </details>
@@ -1096,10 +1110,10 @@ pod/rex-dev1 condition met
 ```text
 sandbox.agents.x-k8s.io/rex-dev1 created
   pod rex-dev1 Ready 26 s after the Sandbox was created, on node <NODE>
-[rex-pod 14:57:45] restored 13 files (112 KiB) from /workspace/.rex-data
-[rex-pod 14:57:45] machine-id 5083439927004e169d6183f65b251be4, host key SHA256:bulxaUZZ3Y888T83UmGwwaismosGzBx7Byyw7jqrIR8
-[rex-pod 14:57:47] sshd listening on 2222
-[rex-pod 14:57:47] Rex server started (pid 109), 2817 ms after the pod started
+[rex-pod 15:49:41] restored 19 files (148 KiB) from /workspace/.rex-data
+[rex-pod 15:49:41] machine-id 5083439927004e169d6183f65b251be4, host key SHA256:bulxaUZZ3Y888T83UmGwwaismosGzBx7Byyw7jqrIR8
+[rex-pod 15:49:43] sshd listening on 2222
+[rex-pod 15:49:43] Rex server started (pid 106), 2698 ms after the pod started
 ```
 
 *Figure 2: The developer's pod is stopped (or suspended, Step 10). No developer pod runs; the
@@ -1125,18 +1139,86 @@ for c in claude pi omp codex opencode; do
 done
 ```
 
-<!-- LIVE (rerun with the new image): rex ls, the server log lines (one "resuming saved program" per CLI, omp included) and each pane's last lines (abridged), from tmp/i319/check-resume3.sh -->
-<details><summary>Output (abridged: each pane's last lines)</summary>
+<details><summary>Output (abridged: each pane's last lines, and a second Oh My Pi session from an earlier test left out)</summary>
 
 ```text
-TODO: output from the fresh run
-```
+LABEL           ID
+cli-new         aca72d
+agent-claude    ed7f04
+agent-pi        5d70a5
+agent-omp       d5c02a
+agent-codex     4fd526
+agent-opencode  7705d6
+--- server log
+2026/12/11 15:49:43 INFO  restored saved sessions command="rex server run" component=persist sessions=7 skipped_sessions=0 skipped_blocks=0 kept_blocks=0 from_build=1.0.1 clean_shutdown=true
+2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=codex rule=codex-continue shell=bash shell_kind=bash job=true
+2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=opencode rule=opencode-continue shell=bash shell_kind=bash job=true
+2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=pi rule=pi shell=bash shell_kind=bash job=true
+2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=claude rule=claude shell=bash shell_kind=bash job=true env=CLAUDE_CONFIG_DIR
+2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=omp rule=omp shell=bash shell_kind=bash job=true
+
+--- claude after start
+ ▐▛███▛█   Claude Code v2.1.341
+▝▜██████▀  Sonnet 5.5 · API Usage Billing
+ ▝▝   ▝▝   /workspace/app-claude
+❯ Reply with the single word OTTER-claude.
+● OTTER-claude
+✻ Baked for 1s · done 3:48 PM
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+--- pi after start
+ Pi can explain its own features and look up its docs. Ask it how to use or
+ extend Pi.
+[Skills]
+  rex
+ Reply with the single word OTTER-pi.
+ OTTER-pi
+────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────
+/workspace/app-pi
+↑4 ↓9 W2.3k CH0.0% 1.8%/128k (auto)                             (gateway) sonnet
+--- omp after start
+                           ▒▒  ██                  █
+                               ██       v19.5.0
+      Tip: Say `workflowz` in your message to drive the task with parallel
+                 subagents in eval — watch it glow as you type
+ Reply with the single word OTTER-omp.
+ OTTER-omp
+ Restored: nothing was left unfinished.
+                                                  🦦 OTTER: Reply with OTTER-omp
+ π > ◒ sonnet > 📁 /workspace/app-omp ▶─────13%───────────────────╎───┃────128K─
+╰─
+--- codex after start
+  /model - choose what model and reasoning effort to use
+  /review - review any changes and find issues
+› Reply with the single word OTTER-codex.
+• OTTER-codex
+  Worked for <1s • 15:48
+────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────
+  GPT-5.6-Terra default · /workspace/app-codex
+  ← for agents · ? for shortcuts
+--- opencode after start
+  ┃  Reply with the single word OTTER-opencode.
+  ┃
+     OTTER-opencode
+     Build · sonnet · 4.0s · 14.5 tok/s
+  ┃
+  ┃
+  ┃
+  ┃  Build · sonnet AI gateway
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /workspace/app-opencode                           7.3K (4%)  ctrl+p commands```
 
 </details>
 
 Look for `clean_shutdown=true` (Rex saved its sessions on SIGTERM), one `resuming saved program`
-line per CLI, and each pane showing the reply it gave before the stop. The sixth session,
-`cli-new`, is the Claude Code pane from Step 6.
+line per CLI, and each pane showing the reply it gave before the stop. Oh My Pi's pane also
+shows `Restored: nothing was left unfinished.`: `--restore` found no turn that its last process
+left unfinished. The session `cli-new` is the Claude Code pane from Step 6.
 
 **Step 10: Suspend the pod on a schedule.** `stop.sh` deletes the `Sandbox`; `start.sh` creates
 it again from `deploy/sandbox.yaml` and the image recorded by `setup.sh`. `suspend.sh` keeps the
@@ -1210,9 +1292,43 @@ ERROR: Sandbox rex-dev1 is suspended and has no pod for the load balancer to rea
 kubectl logs -n rex rex-dev1 -c rex | grep -E "restored saved sessions|resuming saved program"
 ```
 
-<!-- LIVE (rerun with the new image, after check-resume3.sh): the three commands' output: "set to Running", "pod rex-dev1 is Ready N s after ...", the pod's [rex-pod] lines with "restored ... from /workspace/.rex-data", "already running", and one "resuming saved program" line per CLI, omp included; then rex capture -s agent-omp | tail -6 showing OTTER-omp -->
+Abridged: a second Oh My Pi session from an earlier test is left out.
+
 ```text
-TODO: output from the fresh run
+2026-12-11T15:54:33Z Sandbox rex-dev1 set to Running
+2026-12-11T15:54:56Z pod rex-dev1 is Ready 24 s after the Sandbox was set to Running, on node <NODE>
+[rex-pod 15:54:45] restored 24 files (168 KiB) from /workspace/.rex-data
+[rex-pod 15:54:45] machine-id 5083439927004e169d6183f65b251be4, host key SHA256:bulxaUZZ3Y888T83UmGwwaismosGzBx7Byyw7jqrIR8
+[rex-pod 15:54:47] sshd listening on 2222
+[rex-pod 15:54:47] Rex server started (pid 106), 2848 ms after the pod started
+2026-12-11T15:55:02Z Sandbox rex-dev1 is already running
+2026-12-11T15:55:05Z pod rex-dev1 is Ready, on node <NODE>
+[rex-pod 15:54:45] restored 24 files (168 KiB) from /workspace/.rex-data
+[rex-pod 15:54:45] machine-id 5083439927004e169d6183f65b251be4, host key SHA256:bulxaUZZ3Y888T83UmGwwaismosGzBx7Byyw7jqrIR8
+[rex-pod 15:54:47] sshd listening on 2222
+[rex-pod 15:54:47] Rex server started (pid 106), 2848 ms after the pod started
+2026/12/11 15:54:47 INFO  restored saved sessions command="rex server run" component=persist sessions=7 skipped_sessions=0 skipped_blocks=0 kept_blocks=0 from_build=1.0.1 clean_shutdown=true
+2026/12/11 15:54:47 INFO  terminal: resuming saved program command="rex server run" program=claude rule=claude shell=bash shell_kind=bash job=true env=CLAUDE_CONFIG_DIR
+2026/12/11 15:54:47 INFO  terminal: resuming saved program command="rex server run" program=codex rule=codex-continue shell=bash shell_kind=bash job=true
+2026/12/11 15:54:47 INFO  terminal: resuming saved program command="rex server run" program=pi rule=pi shell=bash shell_kind=bash job=true
+2026/12/11 15:54:47 INFO  terminal: resuming saved program command="rex server run" program=opencode rule=opencode-continue shell=bash shell_kind=bash job=true
+2026/12/11 15:54:47 INFO  terminal: resuming saved program command="rex server run" program=omp rule=omp shell=bash shell_kind=bash job=true
+```
+
+The pod comes back with the sessions of Step 9, and each CLI is resumed, Oh My Pi included. Once
+its screen has redrawn, Oh My Pi's pane shows the reply it gave before the suspend:
+
+```bash
+kubectl exec -n rex rex-dev1 -c rex -- rex capture -s agent-omp | grep -v '^\s*$' | tail -6
+```
+
+```text
+ Reply with the single word OTTER-omp.
+ OTTER-omp
+ Restored: nothing was left unfinished.
+                                                  🦦 OTTER: Reply with OTTER-omp
+ π > ◒ sonnet > 📁 /workspace/app-omp ▶─────13%───────────────────╎───┃────128K─
+╰─
 ```
 
 After `resume.sh` the conditions read:
@@ -1340,18 +1456,23 @@ the pod running.
   Step 7 the Rex container used 459m CPU and 1773Mi, the Docker sidecar 1m and
   128Mi, and the guest had 7.6 GB available. To change the size, change the values, then `stop.sh`
   and `start.sh`.
-<!-- LIVE (rerun with the new image): the sizes from build-image.sh ("built ... unpacked", "compressed size in ECR") -->
 - **The first start on a node pulls a large image.** The image is 5.07 GB unpacked and 2.20 GB
   compressed: the pod was Ready 235 seconds after the `Sandbox` was created on a node without
   the image, 26 seconds after `start.sh` and 22 seconds after `resume.sh` on a node that had it.
+  After a change to `image/`, the pod on the new image was Ready 113 seconds after `start.sh`, on
+  a node that had the previous image.
 - **A CLI comes back to its conversation once it has one.** Claude Code, Pi and Oh My Pi come back
   to their own session; Codex and OpenCode come back to the most recent conversation in their
   folder. A Claude Code, Pi or Oh My Pi pane that was never given a prompt has no session to
   report, and comes back as a shell in the same folder.
-<!-- LIVE (rerun with the new image): kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'ls "$XDG_STATE_HOME/omp/run/daemon" >/dev/null && echo local; ls /workspace/.home/omp' and grep -c "agent mesh unavailable" over $XDG_STATE_HOME/omp/logs/*.log (expect 0) -->
 - **Oh My Pi keeps its runtime state on local disk.** Its daemon makes a hard link in its runtime
-  folder, and S3 Files does not support hard links, so the image sets `XDG_STATE_HOME` to a folder
-  in the local `HOME`. Oh My Pi's settings and sessions stay on S3 Files.
+  folder, and S3 Files does not support hard links, so the image sets `XDG_STATE_HOME` to
+  `/home/rex1/.local/state`, in the local `HOME`: the daemon's folder, `run/daemon`, and Oh My
+  Pi's logs are there, and its logs have no `agent mesh unavailable` line. Its settings and
+  sessions stay in `/workspace/.home/omp/agent` on S3 Files, and no file under `/workspace` has a
+  second link (`find /workspace -type f -links +1` prints nothing). A `run`, `logs` or `debug`
+  folder that an earlier image of this blueprint left in `/workspace/.home/omp` is no longer
+  used.
 - **Caches start empty after each start.** `/cache` is an `emptyDir`, so the first build after a
   start downloads its dependencies again. The workspace and each CLI's configuration and history
   are on S3 Files and carry over.
