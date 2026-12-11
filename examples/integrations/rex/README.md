@@ -29,8 +29,9 @@ For this blueprint you also need:
   Auto Mode does not include it.
 - The Kubernetes Gateway API CRDs v1.7.0 and [agentgateway](https://agentgateway.dev/) v1.8.1
   (its CRDs and its controller, in `agentgateway-system`), which give the cluster the
-  GatewayClass `agentgateway`. Other blueprints may share them, so this blueprint only checks
-  them: `setup.sh` stops with these commands when one is missing, and `clean.sh` leaves them.
+  GatewayClass `agentgateway`. Other blueprints may share them, so this blueprint does not
+  install or remove them: `setup.sh` reads them in its first step (Step 1), and `clean.sh` leaves
+  them. To install them:
 
   ```bash
   kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
@@ -643,9 +644,25 @@ This blueprint adds no network policy, so a pod in the cluster can reach the gat
 the [network policy](../../isolation/network-policy/README.md) blueprint shows how to let only
 the developers' pods reach it.
 
-**Kiro CLI cannot use the gateway.** Kiro CLI 3.10.2 has no base URL, endpoint or provider
-setting (neither `kiro-cli chat --help` nor `kiro-cli settings list` lists one), and it uses only
-the models Kiro serves to a Kiro account. It stays in the image for a developer who has a Kiro
+**Kiro CLI cannot use the gateway.** Kiro CLI 3.10.2 has a model option and no base URL,
+endpoint or provider option. Its chat options, from the image:
+
+```bash
+docker run --rm --entrypoint bash <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/rex:<TAG> -c 'kiro-cli --version; kiro-cli chat --help | grep -i -E "url|endpoint|provider|base|model"'
+```
+
+```text
+kiro-cli 3.10.2
+      --model <MODEL>
+          Current model to use
+          Allows the model to use any tool to run commands without asking for confirmation
+      --list-models
+          List available models and exit
+          Output format for list commands (used with --list-models and --list-sessions)
+          - auto:   Auto-detect based on output target (default)
+```
+
+It uses the models Kiro serves to a Kiro account. It stays in the image for a developer who has a Kiro
 account: it signs in with that account, its sign-in is kept on S3 Files with the developer's
 other settings, and its requests go to Kiro, not to this account's Bedrock. Without that sign-in
 it has no model access.
@@ -871,9 +888,16 @@ gets the same Bedrock model as its short name.
 
 **Codex sub agents need the long GPT names.** Codex checks a sub agent's model name against its own
 model catalog before it sends anything, so a sub agent on `terra`, `luna`, `astra` or `gpt-5.4` is
-refused with "Unknown model" in Codex itself. Name Codex sub agents `gpt-5.6-terra`, `gpt-5.6-luna`
-or `gpt-6-astra`, which are in Codex's catalog and in the gateway's table. The short names work as
-Codex's main model and with `codex exec -m`.
+refused in Codex itself, and nothing reaches the gateway. Codex 0.175.0, asked for a sub agent
+on `terra`, logs (abridged: the list of models goes on):
+
+```text
+ERROR codex_core::tools::router: error=Unknown model `terra` for spawn_agent. Available models: gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5
+```
+
+Name Codex sub agents `gpt-5.6-terra`, `gpt-5.6-luna` or `gpt-6-astra`, which are in Codex's
+catalog and in the gateway's table. The short names work as Codex's main model and with
+`codex exec -m`, as above.
 
 A name that is not in the table gets a 404 from the gateway, with the error code
 `model_not_found`, and nothing reaches Bedrock:
@@ -1131,12 +1155,12 @@ the saved sessions and resumes each CLI, and each pane is back in its own conver
 
 ```bash
 kubectl exec -n rex rex-dev1 -c rex -- rex ls
-echo "--- server log"
-kubectl logs -n rex rex-dev1 -c rex | grep -E "restored saved sessions|resuming saved program"
 for c in claude pi omp codex opencode; do
   echo "--- $c after start"
   kubectl exec -n rex rex-dev1 -c rex -- rex capture -s agent-$c | grep -v '^\s*$' | tail -10
 done
+echo "--- server log"
+kubectl logs -n rex rex-dev1 -c rex | grep -E "restored saved sessions|resuming saved program"
 ```
 
 <details><summary>Output (abridged: each pane's last lines, and a second Oh My Pi session from an earlier test left out)</summary>
@@ -1149,14 +1173,6 @@ agent-pi        5d70a5
 agent-omp       d5c02a
 agent-codex     4fd526
 agent-opencode  7705d6
---- server log
-2026/12/11 15:49:43 INFO  restored saved sessions command="rex server run" component=persist sessions=7 skipped_sessions=0 skipped_blocks=0 kept_blocks=0 from_build=1.0.1 clean_shutdown=true
-2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=codex rule=codex-continue shell=bash shell_kind=bash job=true
-2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=opencode rule=opencode-continue shell=bash shell_kind=bash job=true
-2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=pi rule=pi shell=bash shell_kind=bash job=true
-2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=claude rule=claude shell=bash shell_kind=bash job=true env=CLAUDE_CONFIG_DIR
-2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=omp rule=omp shell=bash shell_kind=bash job=true
-
 --- claude after start
  ▐▛███▛█   Claude Code v2.1.341
 ▝▜██████▀  Sonnet 5.5 · API Usage Billing
@@ -1211,7 +1227,15 @@ agent-opencode  7705d6
   ┃
   ┃  Build · sonnet AI gateway
   ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
-  /workspace/app-opencode                           7.3K (4%)  ctrl+p commands```
+  /workspace/app-opencode                           7.3K (4%)  ctrl+p commands
+--- server log
+2026/12/11 15:49:43 INFO  restored saved sessions command="rex server run" component=persist sessions=7 skipped_sessions=0 skipped_blocks=0 kept_blocks=0 from_build=1.0.1 clean_shutdown=true
+2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=codex rule=codex-continue shell=bash shell_kind=bash job=true
+2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=opencode rule=opencode-continue shell=bash shell_kind=bash job=true
+2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=pi rule=pi shell=bash shell_kind=bash job=true
+2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=claude rule=claude shell=bash shell_kind=bash job=true env=CLAUDE_CONFIG_DIR
+2026/12/11 15:49:43 INFO  terminal: resuming saved program command="rex server run" program=omp rule=omp shell=bash shell_kind=bash job=true
+```
 
 </details>
 
@@ -1364,17 +1388,18 @@ runs other pods, it keeps a share of that node), and, if `expose.sh` ran, the Ne
 Balancer, which has no healthy target while the pod is suspended.
 
 **Step 11: Rex features that help in the cloud.** Two need a change in the image, and this
-blueprint makes it. Three work with no change once a Rex client is connected through
-`connect.sh` (Rex for Mac, or the `rex` CLI on another machine). The rest are left out, each for
-the reason in the table.
+blueprint makes it; both are shown below and in Steps 9 and 10. Three need no change and are used
+from a Rex client connected through `connect.sh` (Rex for Mac, or the `rex` CLI on another
+machine); this page does not show them, and the table says what Rex's documentation says they do.
+The rest are left out, each for the reason in the table.
 
 | Feature | In this blueprint | Why |
 |---|---|---|
 | [Rex's agent skill](https://www.superlogical.com/rex/docs/automate/agent-skill) for Claude Code, OpenCode and Pi (Codex reads the same `~/.agents/skills`) | set up by the entrypoint on every start | A CLI in the pod can open a pane beside it, read another pane's screen, or start a dev server in a tab. Codex's hook is left out: Codex asks to approve a new hook, and its settings are local, so it would ask in every new pod. |
 | [Program resume](https://www.superlogical.com/rex/docs/customize/resume-rules) for Oh My Pi | a rule in `image/init.lua` | Oh My Pi reports its own `--restore` command; the rule trusts it for a session file in the developer's settings. Shown in Steps 9 and 10. |
-| [`rex open`](https://www.superlogical.com/rex/docs/reference/cli), and `BROWSER=rex-open` | on by default | A URL or file opened in the pod opens on the client's machine, so a sign-in page that a CLI opens (such as `kiro-cli login`) opens in the developer's browser. |
-| [`rex forward open`](https://www.superlogical.com/rex/docs/reference/cli) | on by default | Reaches a dev server in the pod, such as the Spring Boot app of Step 7 on port 8080, from the client's machine over the same SSH connection, with no second port-forward. |
-| [`rex cp`](https://www.superlogical.com/rex/docs/reference/cli) | on by default | Copies files to and from the pod over the same connection. A server started with `--no-fs` refuses it. |
+| [`rex open`](https://www.superlogical.com/rex/docs/reference/cli), and `BROWSER=rex-open` | no change needed; not shown here | A URL or file opened in the pod opens on the client's machine, so a sign-in page that a CLI opens (such as `kiro-cli login`) opens in the developer's browser. |
+| [`rex forward open`](https://www.superlogical.com/rex/docs/reference/cli) | no change needed; not shown here | Reaches a dev server in the pod, such as the Spring Boot app of Step 7 on port 8080, from the client's machine over the same SSH connection, with no second port-forward. |
+| [`rex cp`](https://www.superlogical.com/rex/docs/reference/cli) | no change needed; not shown here | Copies files to and from the pod over the same connection. A server started with `--no-fs` refuses it. |
 | `rex forward ssh-agent` | left out | It lets every program in the pod's terminals use the developer's SSH keys while it runs. A developer may choose it for one session; the blueprint does not turn it on. |
 | Tailscale (`--tailscale`, `rex tailscale`) | left out | It adds a way into the pod that is outside the blueprint's exposure: a `ClusterIP` Service, and the optional load balancer that admits only `SOURCE_RANGES`. |
 | `rex login-server` | left out | It signs people in to the accounts of a shared host; the pod has one account. |
