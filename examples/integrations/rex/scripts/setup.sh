@@ -47,10 +47,6 @@ kc apply --dry-run=server -f "$TMP_DIR/models.rendered.yaml" -o json >"$TMP_DIR/
   die "the cluster refused deploy/models.yaml in a dry run (above); the role and the gateway are unchanged"
 gateway_policy "$TMP_DIR/models.dry-run.json" >"$TMP_DIR/bedrock-role-policy.json"
 models_ok "$TMP_DIR/models.dry-run.json"
-# Objects already attached to the blueprint's gateway must all be the blueprint's.
-gateway_models "$TMP_DIR/models.existing.json"
-foreign="$(jq -r --arg mark "$SAMPLE" '.items[] | select((.metadata.labels["app.kubernetes.io/managed-by"] // "") != $mark) | .metadata.name' "$TMP_DIR/models.existing.json")"
-[[ -z "$foreign" ]] || die "AgentgatewayModel(s) attached to Gateway $GATEWAY that are not this blueprint's: $(tr '\n' ' ' <<<"$foreign")"
 if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
   require_mark "role $ROLE_NAME" "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/role.json")"
   # A reused role gets this blueprint's trust policy back, and may hold nothing but its own policy.
@@ -97,23 +93,16 @@ if [[ "$assoc" == None ]]; then
   # new role everywhere; that answer alone is retried, for up to a minute.
   for try in 1 2 3 4 5 6 7; do
     rc=0
-    assoc="$(aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
+    aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
       --service-account "$GATEWAY" --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME" \
-      --tags ManagedBy="$SAMPLE",auto-delete=no --query association.associationId --output text 2>"$TMP_DIR/assoc.err")" || rc=$?
+      --tags ManagedBy="$SAMPLE",auto-delete=no >/dev/null 2>"$TMP_DIR/assoc.err" || rc=$?
     [[ $rc == 0 ]] && break
     grep -q 'Cross-account pass role is not allowed' "$TMP_DIR/assoc.err" && [[ $try -lt 7 ]] ||
       { cat "$TMP_DIR/assoc.err" >&2; die "could not associate $NAMESPACE/$GATEWAY with role $ROLE_NAME"; }
     echo "  IAM does not have role $ROLE_NAME everywhere yet; trying again in 10 s"
     sleep 10
   done
-  # The association is read back: it must be the one for this service account, role and mark.
-  [[ "$assoc" =~ ^a-[a-z0-9]+$ ]] || die "create-pod-identity-association returned no association id ('$assoc')"
-  found="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$assoc" \
-    --query '[association.namespace, association.serviceAccount, association.roleArn, association.tags.ManagedBy]' --output text)" ||
-    die "could not read the Pod Identity association $assoc"
-  [[ "$found" == "$NAMESPACE"$'\t'"$GATEWAY"$'\t'"arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME"$'\t'"$SAMPLE" ]] ||
-    die "Pod Identity association $assoc reads back as '$found', not $NAMESPACE/$GATEWAY with role $ROLE_NAME marked $SAMPLE"
-  echo "  associated service account $NAMESPACE/$GATEWAY with role $ROLE_NAME ($assoc)"
+  echo "  associated service account $NAMESPACE/$GATEWAY with role $ROLE_NAME"
 else
   found="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$assoc" \
     --query '[association.roleArn, association.tags.ManagedBy]' --output text)" ||

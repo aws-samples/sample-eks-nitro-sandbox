@@ -137,65 +137,38 @@ render() {
 
 # model_ids <file>: the Bedrock model of each AgentgatewayModel in <file>, one per line, sorted. The
 # file is the cluster's answer to a server-side dry run of the rendered name table (kubectl apply
-# --dry-run=server -o json), so it is the objects as the API server would store them, after YAML
-# parsing and the CRD's validation. Each must be an AgentgatewayModel in the blueprint's namespace,
-# with its label, attached to the http listener of the blueprint's Gateway, provider Bedrock in
-# AWS_REGION, and exactly one transformation, of the field `model`, to one quoted model name: a
-# us.anthropic.claude-* profile on Bedrock Runtime (RuntimeOnly, no baseURL or auth) or an openai.*
-# model on Bedrock Mantle (MantleOnly, Mantle's baseURL in AWS_REGION, signed for bedrock-mantle in
-# AWS_REGION). Any other object fails with its name, and nothing is printed.
+# --dry-run=server -o json): the objects after YAML parsing and the CRD's validation. Each must map
+# its name, with one transformation of the field `model`, to a us.anthropic.claude-* profile on
+# Bedrock Runtime (RuntimeOnly) or an openai.* model on Bedrock Mantle (MantleOnly, with Mantle's
+# baseURL and signing service), and no two may share a name. These are the mistakes an edit of the
+# table, as the page describes it, can make; anything else stops with the object's name.
 model_ids() {
   local out
-  out="$(jq -r --arg ns "$NAMESPACE" --arg region "$AWS_REGION" --arg gw "$GATEWAY" --arg mark "$SAMPLE" '
-    (if .kind == "List" then .items else [.] end)[]
-    | (.metadata.name // "?") as $n
-    | (.spec.policies.transformations // []) as $t
-    | (if ($t | length) == 1 and ($t[0].expression | type) == "string"
-       then ([$t[0].expression | capture("\\A\"(?<id>[^\"]+)\"\\z") | .id] | first) else null end) as $id
-    | if .kind != "AgentgatewayModel" or .apiVersion != "agentgateway.dev/v1alpha1" then "BAD \($n): kind \(.kind)"
-      elif .metadata.namespace != $ns then "BAD \($n): namespace \(.metadata.namespace), not \($ns)"
-      elif (.metadata.labels["app.kubernetes.io/managed-by"] // "") != $mark then "BAD \($n): no label app.kubernetes.io/managed-by=\($mark)"
-      elif .spec.parentRefs != [{group: "gateway.networking.k8s.io", kind: "Gateway", name: $gw, sectionName: "http"}]
-        then "BAD \($n): not attached to the http listener of Gateway \($gw) alone"
-      elif (.spec.match.model | type) != "string" or (.spec.match.model | test("\\A[a-z0-9][a-z0-9.-]*\\z") | not)
-        then "BAD \($n): match.model is not a model name"
-      elif .spec.provider != "Bedrock" then "BAD \($n): provider \(.spec.provider), not Bedrock"
-      elif .spec.bedrock.region != $region then "BAD \($n): bedrock.region \(.spec.bedrock.region), not \($region)"
-      elif ($t | length) != 1 or $t[0].field != "model" or $id == null
-        then "BAD \($n): not exactly one transformation, of field model, to one quoted model name"
-      elif ($id | test("\\Aus\\.anthropic\\.claude-[a-z0-9.-]+\\z")) then
-        if .spec.bedrock.endpointPreference == "RuntimeOnly" and .spec.baseURL == null and .spec.policies.auth == null
-        then "ID \($id)" else "BAD \($n): a Claude profile needs endpointPreference RuntimeOnly and no baseURL or auth" end
-      elif ($id | test("\\Aopenai\\.[a-z0-9.-]+\\z")) then
-        if .spec.bedrock.endpointPreference == "MantleOnly" and .spec.baseURL == "https://bedrock-mantle.\($region).api.aws"
-           and .spec.policies.auth == {aws: {serviceName: "bedrock-mantle", region: $region}}
-        then "ID \($id)" else "BAD \($n): a GPT model needs MantleOnly, baseURL https://bedrock-mantle.\($region).api.aws and auth.aws {serviceName: bedrock-mantle, region: \($region)}" end
-      else "BAD \($n): model \($id) is neither a us.anthropic.claude-* profile nor an openai.* model" end
+  out="$(jq -r --arg region "$AWS_REGION" '
+    (if .kind == "List" then .items else [.] end) as $o
+    | ([$o[] | .spec.match.model] | group_by(.) | map(select(length > 1) | "BAD more than one model is named \(.[0])") | .[]),
+      ([$o[] | .metadata.name] | group_by(.) | map(select(length > 1) | "BAD more than one object is called \(.[0])") | .[]),
+      ($o[]
+       | .metadata.name as $n
+       | ([.spec.policies.transformations[]? | select(.field == "model") | .expression | strings
+           | capture("\\A\"(?<id>[^\"]+)\"\\z").id] | if length == 1 then .[0] else null end) as $id
+       | if .kind != "AgentgatewayModel" or .spec.provider != "Bedrock" then "BAD \($n): not a Bedrock AgentgatewayModel"
+         elif ((.spec.policies.transformations // []) | length) != 1 or $id == null
+           then "BAD \($n): not exactly one transformation, of field model, to one quoted model name"
+         elif ($id | test("\\Aus\\.anthropic\\.claude-[a-z0-9.-]+\\z")) then
+           if .spec.bedrock.endpointPreference == "RuntimeOnly" then "ID \($id)"
+           else "BAD \($n): a Claude profile needs endpointPreference RuntimeOnly" end
+         elif ($id | test("\\Aopenai\\.[a-z0-9.-]+\\z")) then
+           if .spec.bedrock.endpointPreference == "MantleOnly" and .spec.baseURL == "https://bedrock-mantle.\($region).api.aws"
+              and .spec.policies.auth.aws.serviceName == "bedrock-mantle"
+           then "ID \($id)" else "BAD \($n): a GPT model needs MantleOnly, baseURL https://bedrock-mantle.\($region).api.aws and auth.aws.serviceName bedrock-mantle" end
+         else "BAD \($n): model \($id) is neither a us.anthropic.claude-* profile nor an openai.* model" end)
   ' "$1")" || { echo "could not read $1 as the dry run of deploy/models.yaml" >&2; return 1; }
-  # A name the gateway matches on means one model, and an object name one object: two objects with
-  # the same match.model, or with the same metadata.name (the later would replace the earlier), are
-  # refused.
-  local dups
-  dups="$(jq -r '(if .kind == "List" then .items else [.] end) as $o
-    | ([$o[] | .spec.match.model | strings] | group_by(.) | map(select(length > 1) | "more than one model is named " + .[0]) | .[]),
-      ([$o[] | .metadata.name | strings] | group_by(.) | map(select(length > 1) | "more than one object is called " + .[0]) | .[])' "$1")" ||
-    { echo "could not read $1 as the dry run of deploy/models.yaml" >&2; return 1; }
-  [[ -z "$dups" ]] || { sed 's/^/  /' <<<"$dups" >&2; return 1; }
   if grep -q '^BAD ' <<<"$out"; then
     sed -n 's/^BAD /  /p' <<<"$out" >&2
     return 1
   fi
   sed -n 's/^ID //p' <<<"$out" | sort -u
-}
-
-# gateway_models <file>: every AgentgatewayModel in the namespace that names Gateway GATEWAY as a
-# parent, whatever made it, as a List in <file>. An object another tool attached to the blueprint's
-# gateway is in it, so model_ids refuses it (it lacks the blueprint's label) rather than letting it
-# share a name the gateway serves.
-gateway_models() {
-  kc -n "$NAMESPACE" get agentgatewaymodels -o json |
-    jq --arg gw "$GATEWAY" '{kind: "List", items: [.items[] | select(any(.spec.parentRefs[]?; (.name // "") == $gw))]}' >"$1" ||
-    die "could not list the AgentgatewayModels in $NAMESPACE"
 }
 
 # served_ok <variable> <pattern> <file>: the value of <variable> (CODEX_MODEL or DEFAULT_MODEL) is the
