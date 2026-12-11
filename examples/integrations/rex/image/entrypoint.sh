@@ -25,7 +25,10 @@ trap 'log "SIGTERM before the Rex server started: nothing to save"; exit 0' TERM
 [[ ! -e "$SAVED" && -d "$SAVED.old" ]] && SAVED_FROM="$SAVED.old" || SAVED_FROM="$SAVED"
 if [[ -d "$SAVED_FROM" && -n "$(ls -A "$SAVED_FROM" 2>/dev/null)" ]]; then
   # A partial restore must not start a server whose next save would replace the good copy.
-  cp -a "$SAVED_FROM/." "$LIVE/" || { log "could not restore $SAVED_FROM; stopping, the saved copy is unchanged"; exit 1; }
+  # Copy what is inside the saved copy, not the directory itself: $LIVE is the root of an emptyDir
+  # owned by root, and rex1 may write into it but not set its times, so `cp -a "$SAVED_FROM/."` fails.
+  find "$SAVED_FROM" -mindepth 1 -maxdepth 1 -exec cp -a -t "$LIVE/" -- {} + ||
+    { log "could not restore $SAVED_FROM; stopping, the saved copy is unchanged"; exit 1; }
   log "restored $(find "$LIVE" -type f | wc -l) files ($(du -sk "$LIVE" | cut -f1) KiB) from $SAVED_FROM"
 else
   log "no saved state in $SAVED: first start"
