@@ -14,7 +14,7 @@ esac
 IMAGE="${IMAGE:-$(state_get IMAGE)}"; [[ -n "$IMAGE" ]] || die "no image recorded; run setup.sh first"
 kc -n "$NAMESPACE" get agentgatewaymodels -l app.kubernetes.io/managed-by="$SAMPLE" -o json >"$TMP_DIR/models.json" ||
   die "could not list the gateway's model names; run setup.sh first"
-codex_model_ok "$TMP_DIR/models.json"
+models_ok "$TMP_DIR/models.json"
 
 # The volume is cluster-scoped, so it is touched only when it carries the mark and is reserved for
 # this Sandbox's claim.

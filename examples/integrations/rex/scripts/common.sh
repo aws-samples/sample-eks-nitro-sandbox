@@ -28,7 +28,7 @@ load_env() {
   [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS_REGION '$AWS_REGION' is not a Region name"
   # The CLIs ask the gateway for these names, so each must be one the gateway serves (deploy/models.yaml).
   [[ "$DEFAULT_MODEL" =~ ^(opus|sonnet|haiku)$ ]] || die "DEFAULT_MODEL '$DEFAULT_MODEL' is not opus, sonnet or haiku"
-  # Whether the gateway serves CODEX_MODEL as a GPT name is checked against its objects (codex_model_ok).
+  # Whether the gateway serves these names is checked against its objects (models_ok).
   [[ "$CODEX_MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "CODEX_MODEL '$CODEX_MODEL' is not a model name, such as gpt-5.6-terra"
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
   [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
@@ -157,6 +157,8 @@ model_ids() {
       elif (.metadata.labels["app.kubernetes.io/managed-by"] // "") != $mark then "BAD \($n): no label app.kubernetes.io/managed-by=\($mark)"
       elif .spec.parentRefs != [{group: "gateway.networking.k8s.io", kind: "Gateway", name: $gw, sectionName: "http"}]
         then "BAD \($n): not attached to the http listener of Gateway \($gw) alone"
+      elif (.spec.match.model | type) != "string" or (.spec.match.model | test("\\A[a-z0-9][a-z0-9.-]*\\z") | not)
+        then "BAD \($n): match.model is not a model name"
       elif .spec.provider != "Bedrock" then "BAD \($n): provider \(.spec.provider), not Bedrock"
       elif .spec.bedrock.region != $region then "BAD \($n): bedrock.region \(.spec.bedrock.region), not \($region)"
       elif ($t | length) != 1 or $t[0].field != "model" or $id == null
@@ -170,6 +172,12 @@ model_ids() {
         then "ID \($id)" else "BAD \($n): a GPT model needs MantleOnly, baseURL https://bedrock-mantle.\($region).api.aws and auth.aws {serviceName: bedrock-mantle, region: \($region)}" end
       else "BAD \($n): model \($id) is neither a us.anthropic.claude-* profile nor an openai.* model" end
   ' "$1")" || { echo "could not read $1 as the dry run of deploy/models.yaml" >&2; return 1; }
+  # A name the gateway matches on means one model: two objects with the same match.model are refused.
+  local dups
+  dups="$(jq -r '[(if .kind == "List" then .items else [.] end)[] | .spec.match.model | strings]
+    | group_by(.) | map(select(length > 1) | .[0]) | .[]' "$1")" ||
+    { echo "could not read $1 as the dry run of deploy/models.yaml" >&2; return 1; }
+  [[ -z "$dups" ]] || { sed 's/^/  more than one model is named /' <<<"$dups" >&2; return 1; }
   if grep -q '^BAD ' <<<"$out"; then
     sed -n 's/^BAD /  /p' <<<"$out" >&2
     return 1
@@ -177,17 +185,25 @@ model_ids() {
   sed -n 's/^ID //p' <<<"$out" | sort -u
 }
 
-# codex_model_ok <file>: CODEX_MODEL is the match.model of an AgentgatewayModel in <file> (the
-# server's dry run of the table, or the gateway's objects as kubectl get -o json lists them) that
-# model_ids accepts as an openai.* model. Stops otherwise.
-codex_model_ok() {
-  model_ids "$1" >/dev/null || die "the gateway's model names are not a table this blueprint knows (above)"
-  jq -e --arg m "$CODEX_MODEL" '
+# served_ok <variable> <pattern> <file>: the value of <variable> (CODEX_MODEL or DEFAULT_MODEL) is the
+# match.model of exactly one AgentgatewayModel in <file> (the server's dry run of the table, or the
+# gateway's objects as kubectl get -o json lists them), and that object, which model_ids accepts,
+# maps to a model matching <pattern>. Stops otherwise.
+served_ok() {
+  local var="$1" pattern="$2" file="$3"
+  model_ids "$file" >/dev/null || die "the gateway's model names are not a table this blueprint knows (above)"
+  jq -e --arg m "${!var}" --arg p "$pattern" '
     [(if .kind == "List" then .items else [.] end)[]
      | select(.kind == "AgentgatewayModel" and .spec.match.model == $m)
      | .spec.policies.transformations[0].expression
-     | select(type == "string" and test("\\A\"openai\\.[a-z0-9.-]+\"\\z"))] | length == 1' "$1" >/dev/null ||
+     | select(type == "string" and test($p))] | length == 1' "$file" >/dev/null
+}
+# The CLIs start on these two names (deploy/sandbox.yaml), so each must be one the gateway serves.
+models_ok() {
+  served_ok CODEX_MODEL '\A"openai\.[a-z0-9.-]+"\z' "$1" ||
     die "CODEX_MODEL '$CODEX_MODEL' is not a GPT name the gateway serves (deploy/models.yaml), such as gpt-5.6-terra"
+  served_ok DEFAULT_MODEL '\A"us\.anthropic\.claude-[a-z0-9.-]+"\z' "$1" ||
+    die "DEFAULT_MODEL '$DEFAULT_MODEL' is not a Claude name the gateway serves (deploy/models.yaml), such as sonnet"
 }
 
 # gateway_policy <dry-run file>: the gateway role's policy, filled in from the name table (see

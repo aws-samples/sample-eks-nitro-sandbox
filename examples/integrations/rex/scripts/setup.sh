@@ -46,7 +46,7 @@ render "$SAMPLE_DIR/deploy/models.yaml" >"$TMP_DIR/models.rendered.yaml"
 kc apply --dry-run=server -f "$TMP_DIR/models.rendered.yaml" -o json >"$TMP_DIR/models.dry-run.json" ||
   die "the cluster refused deploy/models.yaml in a dry run (above); the role and the gateway are unchanged"
 gateway_policy "$TMP_DIR/models.dry-run.json" >"$TMP_DIR/bedrock-role-policy.json"
-codex_model_ok "$TMP_DIR/models.dry-run.json"
+models_ok "$TMP_DIR/models.dry-run.json"
 if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
   require_mark "role $ROLE_NAME" "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/role.json")"
   # A reused role gets this blueprint's trust policy back, and may hold nothing but its own policy.
