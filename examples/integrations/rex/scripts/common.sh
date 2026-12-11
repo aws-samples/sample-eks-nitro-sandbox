@@ -29,8 +29,15 @@ load_env() {
   # The CLIs ask the gateway for these names, so each must be one the gateway serves (deploy/models.yaml).
   [[ "$DEFAULT_MODEL" =~ ^(opus|sonnet|haiku)$ ]] || die "DEFAULT_MODEL '$DEFAULT_MODEL' is not opus, sonnet or haiku"
   [[ "$CODEX_MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] &&
-  [[ "$(CODEX_MODEL="$CODEX_MODEL" awk '$0 == "    model: \"" ENVIRON["CODEX_MODEL"] "\"" {f = 1} f && /expression:/ {print; exit}' \
-      "$SAMPLE_DIR/deploy/models.yaml")" == *'"openai.'* ]] ||
+  # A document of the table whose match.model is CODEX_MODEL and whose model is an openai.* one.
+  [[ "$(CODEX_MODEL="$CODEX_MODEL" awk '
+      { sub(/\r$/, "") }
+      /^---/ { if (m && g) exit; m = g = 0; next }
+      { line = $0; sub(/[ \t]+#.*$/, "", line) }
+      line ~ /^[ \t]*model:[ \t]*/ { v = line; sub(/^[ \t]*model:[ \t]*/, "", v); gsub(/^["\x27]|["\x27]$/, "", v)
+                                     if (v == ENVIRON["CODEX_MODEL"]) m = 1 }
+      line ~ /"openai\.[a-z0-9.-]+"/ { g = 1 }
+      END { if (m && g) print "yes" }' "$SAMPLE_DIR/deploy/models.yaml")" == yes ]] ||
     die "CODEX_MODEL '$CODEX_MODEL' is not a GPT name in deploy/models.yaml, such as gpt-5.6-terra"
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
   [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
@@ -137,55 +144,55 @@ render() {
       -e "s|<SOURCE_RANGES>|${SOURCE_RANGES_YAML:-}|g" "$1"
 }
 
-# model_ids: the Bedrock model of each AgentgatewayModel in deploy/models.yaml as setup.sh applies it
-# (rendered), one per line, sorted.
-# Each document is read on its own and must be a Bedrock model with exactly one transformation, of
-# the field `model`, to a us.anthropic.claude-* profile on Bedrock Runtime (RuntimeOnly) or an
-# openai.* model on Bedrock Mantle (MantleOnly, Mantle's baseURL, signed for bedrock-mantle). Any
-# other document, or a second expression, fails with its name, so the policy is never written from
-# a line that is not a model mapping.
+# model_ids <file>: the Bedrock model of each AgentgatewayModel in <file>, one per line, sorted. The
+# file is the cluster's answer to a server-side dry run of the rendered name table (kubectl apply
+# --dry-run=server -o json), so it is the objects as the API server would store them, after YAML
+# parsing and the CRD's validation. Each must be an AgentgatewayModel in the blueprint's namespace,
+# with its label, attached to the http listener of the blueprint's Gateway, provider Bedrock in
+# AWS_REGION, and exactly one transformation, of the field `model`, to one quoted model name: a
+# us.anthropic.claude-* profile on Bedrock Runtime (RuntimeOnly, no baseURL or auth) or an openai.*
+# model on Bedrock Mantle (MantleOnly, Mantle's baseURL in AWS_REGION, signed for bedrock-mantle in
+# AWS_REGION). Any other object fails with its name, and nothing is printed.
 model_ids() {
-  render "$SAMPLE_DIR/deploy/models.yaml" | awk -v region="$AWS_REGION" '
-    function check() {
-      if (kind == "") return
-      if (kind != "AgentgatewayModel") { bad = bad "\n  " name ": kind " kind; return }
-      if (provider != "Bedrock") { bad = bad "\n  " name ": provider " provider ", not Bedrock"; return }
-      if (nexpr != 1 || nfield != 1 || nmodel != 1) { bad = bad "\n  " name ": not exactly one transformation, of field model"; return }
-      if (id ~ /^us\.anthropic\.claude-[a-z0-9.-]+$/) {
-        if (pref != "RuntimeOnly" || base != "" || svc != "") bad = bad "\n  " name ": a Claude profile needs endpointPreference RuntimeOnly and no baseURL or auth"
-        else print id
-      } else if (id ~ /^openai\.[a-z0-9.-]+$/) {
-        if (pref != "MantleOnly" || base != "https://bedrock-mantle." region ".api.aws" || svc != "bedrock-mantle")
-          bad = bad "\n  " name ": a GPT model needs MantleOnly, baseURL https://bedrock-mantle." region ".api.aws and auth.aws.serviceName bedrock-mantle"
-        else print id
-      } else bad = bad "\n  " name ": model " id " is neither a us.anthropic.claude-* profile nor an openai.* model"
-    }
-    function reset() { kind = ""; name = "?"; provider = ""; pref = ""; base = ""; svc = ""; id = ""; nexpr = 0; nfield = 0; nmodel = 0; last = "" }
-    BEGIN { reset() }
-    /^---/ { check(); reset(); next }
-    /^kind: / { kind = $2 }
-    /^  name: / { name = $2 }
-    /^  provider: / { provider = $2 }
-    /^    endpointPreference: / { pref = $2 }
-    /^  baseURL: / { base = $2 }
-    /^        serviceName: / { svc = $2 }
-    /^ *- field: / { nfield++; last = $3; if ($3 == "model") nmodel++ }
-    /^ *expression: / {
-      nexpr++
-      if (last == "model" && match($0, /expression: \x27"[^"\x27]*"\x27$/)) { id = substr($0, RSTART + 14, RLENGTH - 16) }
-      else bad = bad "\n  " name ": an expression that is not one quoted model name for field model"
-    }
-    END { check(); if (bad != "") { printf "deploy/models.yaml:%s\n", bad > "/dev/stderr"; exit 1 } }
-  ' | sort -u
-  return "${PIPESTATUS[1]}"
+  local out
+  out="$(jq -r --arg ns "$NAMESPACE" --arg region "$AWS_REGION" --arg gw "$GATEWAY" --arg mark "$SAMPLE" '
+    (if .kind == "List" then .items else [.] end)[]
+    | (.metadata.name // "?") as $n
+    | (.spec.policies.transformations // []) as $t
+    | (if ($t | length) == 1 and ($t[0].expression | type) == "string"
+       then ([$t[0].expression | capture("^\"(?<id>[^\"]+)\"$") | .id] | first) else null end) as $id
+    | if .kind != "AgentgatewayModel" or .apiVersion != "agentgateway.dev/v1alpha1" then "BAD \($n): kind \(.kind)"
+      elif .metadata.namespace != $ns then "BAD \($n): namespace \(.metadata.namespace), not \($ns)"
+      elif (.metadata.labels["app.kubernetes.io/managed-by"] // "") != $mark then "BAD \($n): no label app.kubernetes.io/managed-by=\($mark)"
+      elif .spec.parentRefs != [{group: "gateway.networking.k8s.io", kind: "Gateway", name: $gw, sectionName: "http"}]
+        then "BAD \($n): not attached to the http listener of Gateway \($gw) alone"
+      elif .spec.provider != "Bedrock" then "BAD \($n): provider \(.spec.provider), not Bedrock"
+      elif .spec.bedrock.region != $region then "BAD \($n): bedrock.region \(.spec.bedrock.region), not \($region)"
+      elif ($t | length) != 1 or $t[0].field != "model" or $id == null
+        then "BAD \($n): not exactly one transformation, of field model, to one quoted model name"
+      elif ($id | test("^us\\.anthropic\\.claude-[a-z0-9.-]+$")) then
+        if .spec.bedrock.endpointPreference == "RuntimeOnly" and .spec.baseURL == null and .spec.policies.auth == null
+        then "ID \($id)" else "BAD \($n): a Claude profile needs endpointPreference RuntimeOnly and no baseURL or auth" end
+      elif ($id | test("^openai\\.[a-z0-9.-]+$")) then
+        if .spec.bedrock.endpointPreference == "MantleOnly" and .spec.baseURL == "https://bedrock-mantle.\($region).api.aws"
+           and .spec.policies.auth == {aws: {serviceName: "bedrock-mantle", region: $region}}
+        then "ID \($id)" else "BAD \($n): a GPT model needs MantleOnly, baseURL https://bedrock-mantle.\($region).api.aws and auth.aws {serviceName: bedrock-mantle, region: \($region)}" end
+      else "BAD \($n): model \($id) is neither a us.anthropic.claude-* profile nor an openai.* model" end
+  ' "$1")" || { echo "could not read $1 as the dry run of deploy/models.yaml" >&2; return 1; }
+  if grep -q '^BAD ' <<<"$out"; then
+    sed -n 's/^BAD /  /p' <<<"$out" >&2
+    return 1
+  fi
+  sed -n 's/^ID //p' <<<"$out" | sort -u
 }
 
-# gateway_policy: the gateway role's policy, filled in from the name table, so the role may invoke
-# exactly the Bedrock models that deploy/models.yaml maps a name to: each US Claude inference profile,
-# its foundation models only through that profile, and each GPT model on Bedrock Mantle.
+# gateway_policy <dry-run file>: the gateway role's policy, filled in from the name table (see
+# model_ids), so the role may invoke exactly the Bedrock models that deploy/models.yaml maps a name
+# to: each US Claude inference profile, its foundation models only through that profile, and each
+# GPT model on Bedrock Mantle.
 gateway_policy() {
   local ids profiles fms gpts
-  ids="$(model_ids)" || die "deploy/models.yaml is not a table this blueprint can write a policy for (above)"
+  ids="$(model_ids "$1")" || die "deploy/models.yaml is not a table this blueprint can write a policy for (above)"
   [[ -n "$ids" ]] || die "deploy/models.yaml maps no model"
   profiles="$(grep '^us\.' <<<"$ids" | jq -R --arg p "arn:aws:bedrock:$AWS_REGION:$ACCOUNT_ID:inference-profile/" '$p + .' | jq -s -c .)"
   fms="$(grep '^us\.' <<<"$ids" | jq -R '"arn:aws:bedrock:*::foundation-model/" + ltrimstr("us.")' | jq -s -c .)"

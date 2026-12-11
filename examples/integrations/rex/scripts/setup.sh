@@ -39,6 +39,12 @@ IMAGE="$(sed -n 's/^IMAGE=//p' "$TMP_DIR/build-image.out" | tail -1)"
 [[ -n "$IMAGE" ]] || die "build-image.sh printed no image"
 
 say "5/7 the AI gateway, and its Bedrock role through EKS Pod Identity"
+# The name table as the cluster would store it (a server-side dry run, which changes nothing) is what
+# the role's policy is written from, before the role or the gateway change; the same rendered file
+# is applied below.
+render "$SAMPLE_DIR/deploy/models.yaml" >"$TMP_DIR/models.rendered.yaml"
+kc apply --dry-run=server -f "$TMP_DIR/models.rendered.yaml" -o json >"$TMP_DIR/models.dry-run.json" ||
+  die "the cluster refused deploy/models.yaml in a dry run (above); the role and the gateway are unchanged"
 if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
   require_mark "role $ROLE_NAME" "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/role.json")"
   # A reused role gets this blueprint's trust policy back, and may hold nothing but its own policy.
@@ -58,7 +64,7 @@ else
     --tags Key=ManagedBy,Value="$SAMPLE" Key=auto-delete,Value=no >/dev/null
   echo "  created role $ROLE_NAME"
 fi
-gateway_policy >"$TMP_DIR/bedrock-role-policy.json"
+gateway_policy "$TMP_DIR/models.dry-run.json" >"$TMP_DIR/bedrock-role-policy.json"
 aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name bedrock-invoke \
   --policy-document "file://$TMP_DIR/bedrock-role-policy.json"
 kc_present serviceaccount rex -n "$NAMESPACE" || render "$SAMPLE_DIR/deploy/service-account.yaml" | kc create -f -
@@ -116,7 +122,7 @@ fi
 # The gateway and its model names. The association exists before the proxy pod starts, so the pod gets
 # the role's credentials from its first start.
 render "$SAMPLE_DIR/deploy/gateway.yaml" | kc apply -f -
-render "$SAMPLE_DIR/deploy/models.yaml" | kc apply -f - >"$TMP_DIR/models-apply.out"
+kc apply -f "$TMP_DIR/models.rendered.yaml" >"$TMP_DIR/models-apply.out"
 # A name taken out of deploy/models.yaml goes from the gateway too.
 wanted="$(sed -n 's|^agentgatewaymodel\.agentgateway\.dev/\([^ ]*\) .*|\1|p' "$TMP_DIR/models-apply.out")"
 [[ -n "$wanted" ]] || die "kubectl apply of deploy/models.yaml printed no model names"
