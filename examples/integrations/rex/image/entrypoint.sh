@@ -13,11 +13,20 @@ KEEP=/workspace/.home           # the configuration and session history that per
 log() { echo "[rex-pod $(date -u +%H:%M:%S)] $*"; }
 T0=$(date +%s%N)
 ms() { echo $(( ($(date +%s%N) - T0) / 1000000 )); }
+# The pod has terminationGracePeriodSeconds 60: up to REX_STOP_SECONDS for Rex to save its sessions,
+# then up to SAVE_SECONDS for the copy to S3 Files.
+REX_STOP_SECONDS=30 SAVE_SECONDS=20
+REX=""
+# A SIGTERM before the Rex server runs has nothing new to save: the saved copy stays as it is.
+trap 'log "SIGTERM before the Rex server started: nothing to save"; exit 0' TERM INT
 
 # --- restore -----------------------------------------------------------------------------------
-if [[ -d "$SAVED" && -n "$(ls -A "$SAVED" 2>/dev/null)" ]]; then
-  cp -a "$SAVED/." "$LIVE/"
-  log "restored $(find "$LIVE" -type f | wc -l) files ($(du -sk "$LIVE" | cut -f1) KiB) from $SAVED"
+# A save that stopped between its two renames leaves only $SAVED.old: that is the last good copy.
+[[ ! -e "$SAVED" && -d "$SAVED.old" ]] && SAVED_FROM="$SAVED.old" || SAVED_FROM="$SAVED"
+if [[ -d "$SAVED_FROM" && -n "$(ls -A "$SAVED_FROM" 2>/dev/null)" ]]; then
+  # A partial restore must not start a server whose next save would replace the good copy.
+  cp -a "$SAVED_FROM/." "$LIVE/" || { log "could not restore $SAVED_FROM; stopping, the saved copy is unchanged"; exit 1; }
+  log "restored $(find "$LIVE" -type f | wc -l) files ($(du -sk "$LIVE" | cut -f1) KiB) from $SAVED_FROM"
 else
   log "no saved state in $SAVED: first start"
 fi
@@ -111,31 +120,47 @@ rex skill setup --agent claude >/dev/null || log "rex skill setup failed"
 log "sshd listening on 2222"
 
 # --- save on SIGTERM ---------------------------------------------------------------------------
-# Copy into a new directory and swap it in, so a copy cut short never replaces a good one. Copies
-# without hard links and without Rex's per-process lock directories.
+# Copy into a new directory, without hard links and without Rex's per-process lock directories, and
+# only when that copy is complete swap it in. Any step that fails leaves the previous copy in place.
 save() {
-  local t=$(date +%s%N) new="$SAVED.new.$$"
-  rm -rf "$new"; mkdir -p "$new"
-  cp -a --no-preserve=links "$LIVE/." "$new/"
-  find "$new" -depth -type d -name .locks -exec rm -rf {} + 2>/dev/null
-  rm -rf "$SAVED.old"; [[ -d "$SAVED" ]] && mv "$SAVED" "$SAVED.old"
-  mv "$new" "$SAVED" && rm -rf "$SAVED.old"
+  local t=$(date +%s%N) new="$SAVED.new"
+  fail() { rm -rf "$new"; log "save failed: $1; the previous copy in $SAVED is unchanged"; return 1; }
+  rm -rf "$new" && mkdir -p "$new" || { fail "could not prepare $new"; return 1; }
+  timeout "$SAVE_SECONDS" cp -a --no-preserve=links "$LIVE/." "$new/" ||
+    { fail "the copy did not finish within $SAVE_SECONDS s"; return 1; }
+  find "$new" -depth -type d -name .locks -exec rm -rf {} + || { fail "could not drop the lock directories"; return 1; }
+  rm -rf "$SAVED.old" || { fail "could not remove $SAVED.old"; return 1; }
+  if [[ -d "$SAVED" ]]; then mv "$SAVED" "$SAVED.old" || { fail "could not move the previous copy aside"; return 1; }; fi
+  if ! mv "$new" "$SAVED"; then
+    [[ -d "$SAVED.old" ]] && mv "$SAVED.old" "$SAVED"
+    rm -rf "$new"; log "save failed: could not put the new copy in place; the previous copy is back"; return 1
+  fi
+  rm -rf "$SAVED.old"
   log "saved $(find "$SAVED" -type f | wc -l) files to $SAVED in $(( ($(date +%s%N) - t) / 1000000 )) ms"
 }
 
+on_term() {
+  local t=$(date +%s%N) waited=0 rc
+  [[ -n "$REX" ]] || { log "SIGTERM before the Rex server started: nothing to save"; exit 0; }
+  log "SIGTERM: stopping Rex so it saves its sessions"
+  kill -TERM "$REX" 2>/dev/null
+  while kill -0 "$REX" 2>/dev/null && (( waited < REX_STOP_SECONDS * 5 )); do sleep 0.2; waited=$((waited + 1)); done
+  if kill -0 "$REX" 2>/dev/null; then
+    # A server that did not finish saving is not copied: the previous copy is the better one.
+    kill -KILL "$REX" 2>/dev/null
+    log "Rex did not stop within $REX_STOP_SECONDS s; not saving, the previous copy in $SAVED is unchanged"
+    exit 1
+  fi
+  wait "$REX"; rc=$?
+  log "Rex exited with $rc after $(( ($(date +%s%N) - t) / 1000000 )) ms"
+  save; rc=$?
+  kill -TERM "$(cat /tmp/sshd.pid 2>/dev/null)" 2>/dev/null
+  exit "$rc"
+}
+trap on_term TERM INT
 rex server run --state-dir "$LIVE/rex" &
 REX=$!
 log "Rex server started (pid $REX), $(ms) ms after the pod started"
-on_term() {
-  local t=$(date +%s%N)
-  log "SIGTERM: stopping Rex so it saves its sessions"
-  kill -TERM "$REX" 2>/dev/null; wait "$REX"; local rc=$?
-  log "Rex exited with $rc after $(( ($(date +%s%N) - t) / 1000000 )) ms"
-  save
-  kill -TERM "$(cat /tmp/sshd.pid 2>/dev/null)" 2>/dev/null
-  exit 0
-}
-trap on_term TERM INT
 wait "$REX"; rc=$?
 log "Rex stopped on its own with $rc"
 save
