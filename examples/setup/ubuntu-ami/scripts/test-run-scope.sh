@@ -65,7 +65,7 @@ WORK="$(mktemp -d "$REPO_ROOT_REAL/tmp/test-run-scope.XXXXXX")"
 HOLDER=""   # section 2d's background lock holder, killed by its pid
 trap '[ -z "$HOLDER" ] || kill "$HOLDER" 2>/dev/null; rm -rf "$WORK"' EXIT
 export ISSUE10_RUN_DIR="$WORK/run" AWS_REGION=us-west-2 CLUSTER_NAME=example-cluster RESOURCE_PREFIX=ubuntu-ami-sample NAMESPACE=ubuntu-ami-sample
-unset RUN_ID KUBECTL NODEGROUP_NAME
+unset RUN_ID KUBECTL NODEGROUP_NAME NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE EXTRA_TAG_KEY EXTRA_TAG_VALUE   # each case sets its own
 ACCT=111122223333
 OTHER_ACCT=444455556666
 
@@ -817,6 +817,28 @@ AWS_REGION=us-east-1 cl_refused cl-otherregion "REJECT clean.sh with AWS_REGION 
 st cl-recordok; two_runs "$FAKE_AWS_STATE"
 rc=0; cl cl-recordok --dry-run --run-id testrun1 || rc=$?
 check "ACCEPT clean.sh --dry-run on a run whose record matches" 0 "$rc" "$WORK/cl-recordok.log" 'nothing was deleted'
+# clean.sh checks the run's names, cluster and Region only: it finds resources by ManagedBy and RunId and
+# uses neither the architecture nor the extra tag. An arm64 run with an extra tag is cleaned from a shell
+# with neither set, and a record written before those lines existed is cleaned too.
+OWN_NS='{"metadata": {"labels": {"app.kubernetes.io/part-of": "ubuntu-ami-sample", "app.kubernetes.io/instance": "testrun1"}}}'
+for rec in arm64 prechange; do
+  case $rec in
+    arm64) printf '%s\n' "${REC_GOOD/NODE_ARCH=amd64/NODE_ARCH=arm64}" | sed 's/^EXTRA_TAG_KEY=$/EXTRA_TAG_KEY=auto-delete/; s/^EXTRA_TAG_VALUE=$/EXTRA_TAG_VALUE=no/' > "$RD/run-state.env" ;;
+    prechange) printf '%s\n' "$REC_GOOD" | grep -vE '^(NODE_ARCH|EXTRA_TAG_KEY|EXTRA_TAG_VALUE)=' > "$RD/run-state.env" ;;
+  esac
+  st "cl-rec-$rec"; two_runs "$FAKE_AWS_STATE"
+  rc=0; STUB_NS_JSON="$OWN_NS" cl "cl-rec-$rec" --delete-aws-resources --run-id testrun1 || rc=$?
+  check "ACCEPT clean.sh --delete-aws-resources of a run with a $rec record, from a shell with NODE_ARCH and the extra tag unset" 0 "$rc" "$WORK/cl-rec-$rec.log" 'Clean up of run testrun1 complete'
+  python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); e=s["ec2"]; left=[i["InstanceId"] for i in e["instances"] if i["State"]["Name"]!="terminated" and "testrun1" in i["InstanceId"]]+[x["ImageId"] for x in e["images"] if "testrun1" in x["ImageId"]]; other=[x["ImageId"] for x in e["images"] if "testrun2" in x["ImageId"]]; sys.exit(0 if not left and other else 1)' "$FAKE_AWS_STATE"
+  ok "  ... run testrun1's instances and AMI are gone, run testrun2's AMI stays ($rec)" $?
+done
+printf '%s\n' "${REC_GOOD/NODE_ARCH=amd64/NODE_ARCH=arm64}" > "$RD/run-state.env"
+AWS_REGION=us-east-1 cl_refused cl-arm-otherregion "REJECT clean.sh of an arm64 record with another AWS_REGION" \
+  'has AWS_REGION=us-west-2, but this run has AWS_REGION=us-east-1' --delete-aws-resources --run-id testrun1
+printf '%s\n' "${REC_GOOD//testrun1/testrun9}" > "$RD/run-state.env"
+cl_refused cl-otherid "REJECT clean.sh when the record names another run id" \
+  'has RUN_ID=testrun9, but this run has RUN_ID=testrun1' --delete-aws-resources --run-id testrun1
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
 rm -f "$RD/run-state.env"
 # A second holder takes the run's lock with the real lock_run, as setup.sh or test.sh would.
 rm -f "$WORK/holder.ready"

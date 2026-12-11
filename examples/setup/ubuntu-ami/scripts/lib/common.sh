@@ -251,10 +251,16 @@ write_run_record() { # write_run_record: the record setup.sh writes when it rese
   local k
   for k in $RUN_RECORD_KEYS; do printf '%s=%s\n' "$k" "${!k}"; done > "$RUN_STATE_DIR/run-state.env"
 }
+# check_run_record [<key>...]: the keys default to RUN_RECORD_KEYS (a resume, --join, test.sh: they build
+# or read with NODE_ARCH and the extra tag, so those must match too). clean.sh passes RUN_SCOPE_KEYS only:
+# it finds resources by ManagedBy and RunId and uses neither the architecture nor the extra tag, so an
+# arm64 run is cleaned from a shell that has NODE_ARCH unset, and a record written before those lines
+# existed is still cleaned.
+RUN_SCOPE_KEYS="RUN_ID RESOURCE_PREFIX NODEGROUP_NAME NAMESPACE CLUSTER_NAME AWS_REGION"
 check_run_record() {
-  local f="$RUN_STATE_DIR/run-state.env" k got
+  local f="$RUN_STATE_DIR/run-state.env" k got keys="${*:-$RUN_RECORD_KEYS}"
   [ -f "$f" ] || die "run $RUN_ID has no record at $f: RUN_ID=<id> only resumes a run this checkout started (leave RUN_ID unset for a new run). Nothing was changed."
-  for k in $RUN_RECORD_KEYS; do
+  for k in $keys; do
     if ! grep -q "^$k=" "$f"; then
       die "run $RUN_ID's record $f has no $k line, but this run has $k=${!k}; refusing to act on it. Nothing was changed."
     fi
@@ -505,8 +511,17 @@ lock_check() {
   # Strict UTF-8 is Python's decoder, the one the two Python readers use (iconv accepts code points above
   # U+10FFFF and 5-byte forms); no python3 is a refusal, not a pass.
   command -v python3 > /dev/null 2>&1 || { echo "python3 is required to check sources.lock as UTF-8" >&2; return 1; }
-  python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$LOCK_FILE" > /dev/null 2>&1 \
-    || { echo "sources.lock is not valid UTF-8" >&2; return 1; }
+  local __u8=0
+  python3 -c 'import sys
+try:
+    open(sys.argv[1], "rb").read().decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(3)' "$LOCK_FILE" > /dev/null 2>&1 || __u8=$?
+  case "$__u8" in
+    0) ;;
+    3) echo "sources.lock is not valid UTF-8" >&2; return 1 ;;
+    *) echo "python3 could not check sources.lock as UTF-8 (exit $__u8)" >&2; return 1 ;;
+  esac
   awk -F= -v arch="$NODE_ARCH" '
     function flush() {
       if (bid == "") { delete keys; return }

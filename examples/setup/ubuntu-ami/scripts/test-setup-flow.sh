@@ -47,7 +47,7 @@ HOLDER=""   # section 6's background lock holder, killed by its pid
 trap '[ -z "$HOLDER" ] || kill "$HOLDER" 2>/dev/null; [ -n "${KEEP_WORK:-}" ] && echo "kept $WORK" || rm -rf "$WORK"' EXIT
 export ISSUE10_RUN_DIR="$WORK/run" AWS_REGION=us-west-2 CLUSTER_NAME=example-cluster RESOURCE_PREFIX=ubuntu-ami-sample \
        NAMESPACE=ubuntu-ami-sample SSM_POLL_SECONDS=0 AMI_POLL_SECONDS=0 REBOOT_POLL_SECONDS=0 AWS_READ_RETRIES=3
-unset RUN_ID KUBECTL NODEGROUP_NAME KUBE_CONTEXT
+unset RUN_ID KUBECTL NODEGROUP_NAME KUBE_CONTEXT NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE EXTRA_TAG_KEY EXTRA_TAG_VALUE   # each case sets its own
 
 pass=0; fail=0
 check() { # check <description> <expected-rc> <actual-rc> <log> [<regex the log must match>]

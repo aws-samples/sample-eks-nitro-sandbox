@@ -20,7 +20,7 @@ mkdir -p "$REPO_ROOT_REAL/tmp"
 WORK="$(mktemp -d "$REPO_ROOT_REAL/tmp/test-arch.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 export UBUNTU_AMI_TESTS_IGNORE_CONFIG_ENV=1 ISSUE10_RUN_DIR="$WORK/run"
-unset NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE
+unset NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE EXTRA_TAG_KEY EXTRA_TAG_VALUE   # each case sets its own
 pass=0; fail=0
 # t <description> <expected-rc> <regex the output must match, or ''> <command...>
 t() {

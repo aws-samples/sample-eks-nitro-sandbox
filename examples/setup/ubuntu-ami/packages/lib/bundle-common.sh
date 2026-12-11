@@ -38,8 +38,17 @@ _bundle_lock_read() {
   # Strict UTF-8 is Python's decoder, the one the Python readers use (iconv accepts code points above U+10FFFF
   # and 5-byte forms); no python3 is a refusal, not a pass.
   command -v python3 > /dev/null 2>&1 || { echo "FATAL: python3 is required to check sources.lock as UTF-8" >&2; return 2; }
-  python3 -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$lock_file" > /dev/null 2>&1 \
-    || { echo "FATAL: sources.lock is not valid UTF-8" >&2; return 2; }
+  local u8=0
+  python3 -c 'import sys
+try:
+    open(sys.argv[1], "rb").read().decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(3)' "$lock_file" > /dev/null 2>&1 || u8=$?
+  case "$u8" in
+    0) ;;
+    3) echo "FATAL: sources.lock is not valid UTF-8" >&2; return 2 ;;
+    *) echo "FATAL: python3 could not check sources.lock as UTF-8 (exit $u8)" >&2; return 2 ;;
+  esac
   awk -v mode="$mode" -v want="$id" -v field="$field" -v arch="$arch" '
     function bad(m) { print "FATAL: sources.lock " m > "/dev/stderr"; failed = 1; exit 2 }
     function flush() {

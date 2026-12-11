@@ -131,7 +131,7 @@ require_run_id
 # before any call, unless the reader passes --lost-run.
 if [ -d "$RUN_STATE_DIR" ]; then
   lock_run
-  if [ -f "$RUN_STATE_DIR/run-state.env" ]; then check_run_record
+  if [ -f "$RUN_STATE_DIR/run-state.env" ]; then check_run_record $RUN_SCOPE_KEYS   # names, cluster and Region only
   else log "run $RUN_ID has a folder but no record in this checkout; acting on its tags alone"; fi
 elif [[ "$DRY_RUN" == 1 ]]; then
   log "run $RUN_ID has no folder in this checkout: no run lock could be taken; --dry-run lists its resources by their tags and changes nothing"
