@@ -1,5 +1,84 @@
 # Strands Stash in a Nitro sandbox: an agent whose context is files
 
+[Strands Stash](https://strandsagents.com/docs/user-guide/stash/overview/) mounts the sources an agent works from as one
+directory of files, so only what the agent reads enters its context window. This blueprint runs a
+[Strands Agents](https://strandsagents.com) agent with Stash in a Nitro sandbox pod and walks through each part of Stash that applies there.
+
+## Use cases
+
+Each row is a part of this page that you run. The step column says where.
+
+| Use case | Problem | What Stash in a Nitro sandbox pod does | Step |
+|---|---|---|---|
+| Large tool results | A 183 KiB result goes into the context and is sent again on every call | Saves the result as a file and returns a preview and a path; 156,445 input tokens fall to 21,677 in MCP mode | [6](#step-6), [15](#step-15) |
+| Small tool results | Stash adds its own prompt and tools | Costs tokens and does not help: 7,843 against 2,576 input tokens, so call the tool directly | [15](#step-15) |
+| Starting informed | The agent does not know what it can read | Puts a digest of the mount in the system prompt before the first turn | [4](#step-4), [5](#step-5) |
+| Connecting sources | Sources live in different places | Presents a local MCP server, a plugin, AgentCore Memory and notes as one folder; a remote MCP source reads its token from a file | [3](#step-3), [8](#step-8), [20](#step-20) |
+| Gateway and knowledge base | The agent needs web search and managed retrieval | Calls both through an AgentCore Gateway, signed with the pod's role | [16](#step-16), [19](#step-19) |
+| Learning across sessions | A context window is gone when the session ends | Keeps notes as files and writes each turn to AgentCore Memory as events | [7](#step-7), [13](#step-13), [21](#step-21) |
+| A growing mount | Files pile up | Applies a size limit and expires files | [9](#step-9) |
+| Tool schema size | Tool schemas ride on every model call | Shows MCP mode and CLI mode and the context each one carries | [10](#step-10) |
+| State that survives | A restart or a deleted pod loses the work | Keeps the mounts and notes on an S3 Files volume, with one access point for each session | [14](#step-14) |
+| A source that fails | One bad source could stop the mount | Reports the mount as degraded, names the source and serves the others | [18](#step-18) |
+| Two agents, one source | Each agent pays for the same export | Both read the saved file, and the source is called once | [22](#step-22) |
+| Coding harness | A coding agent needs the same mount | `stash attach` connects Claude Code to a mount | [23](#step-23) |
+| Proof of the sandbox | You need to know the pod has its own kernel | Compares the pod with an ordinary pod | [2](#step-2) |
+| Security | What the sandbox adds and what Stash does not protect | Shows file modes, the private control socket and what stays open | [12](#step-12) |
+| Limiting the agent | The agent's process can reach everything the pod can | Strands Box limits what it can read, write, run and connect to | [17](#step-17) |
+| Sandbox lifecycle (optional) | A session needs an expiry and a pause | Runs the session as a `Sandbox` with a `shutdownTime`, a pause that keeps the volume, and one delete | [24](#step-24) |
+
+Prerequisites and the shared setup are in [Before you start](#before-you-start).
+
+
+
+*Figure 1: One Nitro sandbox pod holds the agent, Stash and the two local sources. The agent
+reads and searches the mount through Stash, calls Amazon Bedrock, and Stash writes each turn
+to AgentCore Memory with the pod's Pod Identity role.*
+
+![The operator runs kubectl exec into a Nitro sandbox pod inside an Amazon EKS cluster in an AWS Cloud. In the pod, the Strands agent and Stash, which holds the daemon and the mount, exchange file reads and stash tool calls. Stash calls a local MCP server and a local plugin. The agent calls Amazon Bedrock outside the cluster, and Stash writes back to and hydrates from Amazon Bedrock AgentCore Memory. A Pod Identity role, drawn beside the pod, grants Bedrock model invocation and access to one memory.](images/strands-stash-overview.png)
+
+## About this blueprint
+
+An agent's context window is its only state. Every tool result sits in it, you pay for it on
+each model call, and it is gone when the session ends.
+[Strands Stash](https://strandsagents.com/docs/user-guide/stash/overview/) mounts the sources
+an agent works from (an MCP server, a store behind a plugin, Amazon Bedrock AgentCore Memory)
+as one directory of files, and the agent reads that directory with `ls`, `grep`, `cat` and
+`jq`, so only what it reads enters the window. This blueprint runs a
+[Strands Agents](https://strandsagents.com) agent in a Nitro sandbox pod, with the Stash
+daemon and its mount inside the same sandbox, and walks through every part of Stash that
+applies there.
+
+- **The mount, the daemon, the sources and the agent run in one sandbox.** The pod uses
+  `runtimeClassName: isolated-sandbox`, so the files Stash writes, the processes that write
+  them and the agent that reads them share the pod's own kernel.
+- **The model is Amazon Bedrock, with no API key in the pod.** The agent uses the credentials
+  EKS Pod Identity gives the pod. The role lets it invoke one model and read, search and
+  write events to one AgentCore Memory and invoke one AgentCore Gateway, and step 1 shows the policy.
+- **The pod has a network and nothing in this blueprint restricts it.** It connects to
+  Amazon Bedrock and AgentCore Memory, and the blueprint ships no network policy, so nothing
+  in it limits what else the pod can reach. To restrict where a pod can connect, see the
+  [network policy](../../isolation/network-policy/README.md) blueprint.
+- **Session storage is durable, and each session has its own.** `/stash` is an Amazon S3 Files volume
+  with one access point for each session: a container restart and a deleted pod both keep the mounts and
+  the notes, and a second session's pod sees none of the first one's files (step 14). Step 24 is an optional
+  variant that runs a session as an agent-sandbox `Sandbox`, with an expiry and a pause.
+- **The agent's own process can be boxed.** Step 17 runs the same agent inside Strands Box: it reads the
+  mount, it cannot write to it, and what it can run, read and connect to is listed in the box's configuration.
+  The pod that runs Box has privileged containers, and the box limits what the agent can run, read and connect to.
+- **The comparison is measured.** Step 15 runs the same tasks, with the same model and data,
+  with and without Stash, and reports the cases where Stash does not help.
+
+**How this maps to Amazon Bedrock AgentCore Runtime.** The Stash documentation runs Stash next to
+an agent in an Amazon Bedrock AgentCore Runtime session. In this blueprint the Nitro sandbox pod is
+that unit: one pod is one sandbox with its own kernel, Stash's own storage and mount, and, through
+EKS Pod Identity, the role the agent signs its requests with, as the execution role is on Runtime. As
+on Runtime, the session's storage is durable: Stash's data and mount sit on an Amazon S3 Files volume
+with its own access point for the session, and step 14 shows what comes back after a container restart
+and after the pod is deleted.
+
+## Before you start
+
 Before you start, review the [prerequisites and shared setup](../../README.md#prerequisites)
 on the home page, and run the [hello sandbox](../../getting-started/hello-sandbox/README.md)
 blueprint first so you have a cluster with the runtime classes. The commands below use files
@@ -53,49 +132,7 @@ The setup script's stop message is shown in
 step 1. The
 [S3 Files blueprint](../../storage/s3-files/README.md#install-the-efs-csi-driver-for-s3-files) explains the driver in more depth.
 
-An agent's context window is its only state. Every tool result sits in it, you pay for it on
-each model call, and it is gone when the session ends.
-[Strands Stash](https://strandsagents.com/docs/user-guide/stash/overview/) mounts the sources
-an agent works from (an MCP server, a store behind a plugin, Amazon Bedrock AgentCore Memory)
-as one directory of files, and the agent reads that directory with `ls`, `grep`, `cat` and
-`jq`, so only what it reads enters the window. This blueprint runs a
-[Strands Agents](https://strandsagents.com) agent in a Nitro sandbox pod, with the Stash
-daemon and its mount inside the same sandbox, and walks through every part of Stash that
-applies there.
 
-- **The mount, the daemon, the sources and the agent run in one sandbox.** The pod uses
-  `runtimeClassName: isolated-sandbox`, so the files Stash writes, the processes that write
-  them and the agent that reads them share the pod's own kernel.
-- **The model is Amazon Bedrock, with no API key in the pod.** The agent uses the credentials
-  EKS Pod Identity gives the pod. The role lets it invoke one model and read, search and
-  write events to one AgentCore Memory and invoke one AgentCore Gateway, and step 1 shows the policy.
-- **The pod has a network and nothing in this blueprint restricts it.** It connects to
-  Amazon Bedrock and AgentCore Memory, and the blueprint ships no network policy, so nothing
-  in it limits what else the pod can reach. To restrict where a pod can connect, see the
-  [network policy](../../isolation/network-policy/README.md) blueprint.
-- **Session storage is durable, and each session has its own.** `/stash` is an Amazon S3 Files volume
-  with one access point for each session: a container restart and a deleted pod both keep the mounts and
-  the notes, and a second session's pod sees none of the first one's files (step 14). Step 24 is an optional
-  variant that runs a session as an agent-sandbox `Sandbox`, with an expiry and a pause.
-- **The agent's own process can be boxed.** Step 17 runs the same agent inside Strands Box: it reads the
-  mount, it cannot write to it, and what it can run, read and connect to is listed in the box's configuration.
-  The pod that runs Box has privileged containers, and the box limits what the agent can run, read and connect to.
-- **The comparison is measured.** Step 15 runs the same tasks, with the same model and data,
-  with and without Stash, and reports the cases where Stash does not help.
-
-**How this maps to Amazon Bedrock AgentCore Runtime.** The Stash documentation runs Stash next to
-an agent in an Amazon Bedrock AgentCore Runtime session. In this blueprint the Nitro sandbox pod is
-that unit: one pod is one sandbox with its own kernel, Stash's own storage and mount, and, through
-EKS Pod Identity, the role the agent signs its requests with, as the execution role is on Runtime. As
-on Runtime, the session's storage is durable: Stash's data and mount sit on an Amazon S3 Files volume
-with its own access point for the session, and step 14 shows what comes back after a container restart
-and after the pod is deleted.
-
-*Figure 1: One Nitro sandbox pod holds the agent, Stash and the two local sources. The agent
-reads and searches the mount through Stash, calls Amazon Bedrock, and Stash writes each turn
-to AgentCore Memory with the pod's Pod Identity role.*
-
-![The operator runs kubectl exec into a Nitro sandbox pod inside an Amazon EKS cluster in an AWS Cloud. In the pod, the Strands agent and Stash, which holds the daemon and the mount, exchange file reads and stash tool calls. Stash calls a local MCP server and a local plugin. The agent calls Amazon Bedrock outside the cluster, and Stash writes back to and hydrates from Amazon Bedrock AgentCore Memory. A Pod Identity role, drawn beside the pod, grants Bedrock model invocation and access to one memory.](images/strands-stash-overview.png)
 
 This folder was built against these releases:
 
@@ -140,7 +177,7 @@ The files:
 | [`src/runbooks_plugin.py`](src/runbooks_plugin.py), [`runbooks/`](runbooks/upstream-dependency-timed-out.md) | The plugin and the runbooks it serves |
 | [`src/bench.sh`](src/bench.sh), [`src/summarize.py`](src/summarize.py) | The comparison runner and its summary |
 
-**Step 1: Build, give the pod a role, and start it.** Set the variables from the home page,
+<a id="step-1"></a>**Step 1: Build, give the pod a role, and start it.** Set the variables from the home page,
 then run the setup script. It checks the account and that your kube context is the cluster
 you named, creates the namespace (labeled `app.kubernetes.io/managed-by=strands-stash`), creates the session storage (an S3 bucket, an Amazon S3 Files file system on it with one mount target in each Availability Zone, and the access point, volume and claim of the first session), pushes the
 image to a new ECR repository, creates two memories (the agent's, with a summary and a facts strategy, and a team's), a knowledge base over the runbooks, the Gateway with its web-search and knowledge-base targets and its role, the
@@ -271,6 +308,10 @@ It is the limit this blueprint enforces, and it grants exactly this:
 }
 ```
 
+*Figure 2: The pod's Pod Identity role reaches four things. The role has one statement for each: the Amazon Bedrock model, the agent's memory, the team memory and one AgentCore Gateway.*
+
+![Inside an Amazon EKS cluster in an AWS Cloud, an agent and Stash in a Nitro sandbox pod get credentials as a URI and a token file from the Pod Identity role, drawn outside the pod. The role has four arrows to the resources its statements name: Amazon Bedrock for InvokeModel on one model, the agent's AgentCore Memory for four actions that read, search and write events, the team AgentCore Memory for notes, and one AgentCore Gateway for InvokeGateway.](images/strands-stash-pod-role.png)
+
 The two resource ARNs on the first statement are the one inference profile and the one
 foundation model behind it. The second statement names the agent's memory, and its four actions
 are what Stash documents for browsing, searching and writing turns back
@@ -394,7 +435,7 @@ From here on, `sx` runs a command in the pod:
 sx() { kubectl -n $NAMESPACE exec strands-stash -- "$@"; }
 ```
 
-**Step 2: Prove the pod runs in a sandbox.** Create an ordinary pod from the same image and
+<a id="step-2"></a>**Step 2: Prove the pod runs in a sandbox.** Create an ordinary pod from the same image and
 compare what each reports. The ordinary pod is the same container on the node's own kernel:
 
 ```bash
@@ -431,7 +472,7 @@ created the node a moment ago, as it can for a first pod, so compare it with the
 own hardware reports (`m8a.enclave`, where the ordinary pod reads the instance type `m8a.large`) and
 virtio disks (`vda`, `vdb`, `vdc`, where the ordinary pod sees the instance's `nvme` disks).
 
-**Step 3: Create the mount, and read it as one interface.** The mount is a Stash config and
+<a id="step-3"></a>**Step 3: Create the mount, and read it as one interface.** The mount is a Stash config and
 one command. The config names four things the agent will work from: a local MCP server whose
 tool results are large, a small plugin that serves runbooks, the AgentCore Memory, and notes.
 
@@ -553,7 +594,11 @@ Files: browse and grep them at /stash/ops/agentcore-memory/memory/
 Search: supported. Search path: '/agentcore-memory/memory/*'. It fetches more from the source into the files. Use it when the files do not hold enough.
 ```
 
-**Step 4: Hydration. The mount is ready before the first turn.** `StrandsStash` puts a
+*Figure 3: Each source becomes a folder under one mount, and the agent starts with a digest of it. The daemon fetches from the two local sources, hydrates from AgentCore Memory with the pod's role, and writes the files; the agent reads them with `ls`, `grep`, `cat` and `jq`.*
+
+![Inside an Amazon EKS cluster in an AWS Cloud, a Nitro sandbox pod holds an MCP server, a plugin, the Stash daemon, the mount at /stash/ops and the Strands agent. The daemon fetches from the MCP server, lists the plugin's runbooks and hydrates from Amazon Bedrock AgentCore Memory, which sits outside the cluster. The daemon writes files into the mount, one folder per source. The mount gives the agent a digest, and the agent reads the mount with ls, grep, cat and jq.](images/strands-stash-sources.png)
+
+<a id="step-4"></a>**Step 4: Hydration. The mount is ready before the first turn.** `StrandsStash` puts a
 digest of the mount in the agent's system prompt when the agent is built, so the agent knows
 what is on disk before it reads anything. This command builds the agent and prints that
 part of its prompt, without asking the model anything:
@@ -578,7 +623,7 @@ This is a new pod with a new memory, so the memory has nothing to load yet and t
 (which the plugin lists when the mount starts) are there. Step 14 repeats this command in a
 new pod after a session has written to the memory.
 
-**Step 5: Ask the agent.** The agent has the `shell` and `read` tools, the model on Amazon
+<a id="step-5"></a>**Step 5: Ask the agent.** The agent has the `shell` and `read` tools, the model on Amazon
 Bedrock and `StrandsStash` as its memory manager, which adds the Stash tools (`search`,
 `status`, `save_note` and one tool for each source tool). One question needs the MCP source,
 the plugin and a note:
@@ -631,7 +676,7 @@ interesting part. `ticketing__export_incidents` is the MCP tool, through Stash. 
 `shell` calls with `jq` read the saved result file, so the 400 incident records never entered
 the context. The runbook came from the plugin's folder, and `save_note` wrote the note.
 
-**Step 6: Progressive disclosure. A large result is a preview and a path.** Call the same
+<a id="step-6"></a>**Step 6: Progressive disclosure. A large result is a preview and a path.** Call the same
 tool by hand to see what the agent saw. The result is 183 KiB. Stash saves it whole and
 prints a preview, which names the file and says how to read the rest:
 
@@ -655,6 +700,14 @@ fields: id, service, severity, state, opened_at, owner, region, title, root_caus
   region: "us-east-1" ×141, "us-west-2" ×139, "eu-west-1" ×120
   title: 137 distinct, e.g. "search saturation above threshold in on…, "payments timeouts above threshold in on…
 ```
+
+*Figure 4: Without Stash, the 183 KiB result goes into the context window, and every model call after it carries the result again.*
+
+![In a Nitro sandbox pod in an Amazon EKS cluster, an MCP server returns the export_incidents result, 183 KiB, into the context window of a Strands agent without Stash. From the agent, each model call to Amazon Bedrock outside the cluster sends the result again.](images/strands-stash-disclosure-without.png)
+
+*Figure 5: With Stash, the result is saved whole in the mount and the context window holds a preview and the file's path. Only that goes to the model.*
+
+![In a Nitro sandbox pod in an Amazon EKS cluster, an MCP server's result is saved whole in the Stash mount. The context window of the Strands agent holds only a preview, a profile and the first rows, and the file's path. Model calls to Amazon Bedrock outside the cluster send only the context window.](images/strands-stash-disclosure-with.png)
 
 Abridged to the first 14 lines. The preview is a profile of the 400 records, with the
 count of each severity, and the first rows. The agent then reads one slice of the file with
@@ -698,7 +751,11 @@ stash.content.surfaced ticketing 29818
 
 The agent saw 29,818 of 374,228 bytes, about 8%, and the rest stayed in the file.
 
-**Step 7: Local memory. A note survives a compaction and a new session.** The note the
+*Figure 6: Of the 374,228 bytes Stash retrieved from the ticketing source in this step, the agent saw 29,818, about 8%. The numbers are the metrics shown above.*
+
+![A bar graph with two bars. Retrieved from the source: 374,228 bytes, saved whole in the mount. Shown to the agent: 29,818 bytes, about 8%.](images/strands-stash-graph-surfaced.png)
+
+<a id="step-7"></a>**Step 7: Local memory. A note survives a compaction and a new session.** The note the
 agent saved in step 5 is one Markdown file in a folder for that session:
 
 ```bash
@@ -804,7 +861,7 @@ This suggests the ledger service has had recurring issues with upstream dependen
 After the history was cleared the agent read the note and the memory files with `read` and
 `shell`, and answered.
 
-**Step 8: A small plugin is one more source.** The plugin is a Python file that serves a
+<a id="step-8"></a>**Step 8: A small plugin is one more source.** The plugin is a Python file that serves a
 folder of runbooks with `list`, `get`, `search` and `plan` (what loads when the mount
 starts), written with the `strands-stash-plugin` SDK:
 
@@ -877,7 +934,7 @@ Each search result above is a file path followed by its preview. Read the file i
 The plugin process does not get the AWS credential variables the daemon has (step 12 lists
 them).
 
-**Step 9: Managed workspace. The mount has a size limit and files expire.** A second mount
+<a id="step-9"></a>**Step 9: Managed workspace. The mount has a size limit and files expire.** A second mount
 has the smallest budget Stash accepts, 10 MB, and a two minute expiry:
 
 ```toml
@@ -916,9 +973,11 @@ shard 11: 84.4% (8.1 MiB of 9.5 MiB)  results kept: 9
 shard 12: 93.8% (8.9 MiB of 9.5 MiB)  results kept: 10
 ```
 
-At shard 11 the mount was at 93.8% and Stash removed the least recently used result, so it
-kept nine, then ten again. Two and a half minutes after the last call, the expiry removed
-the files nobody had read:
+*Figure 7: Mount use after each of the twelve archive calls, from the output above. At the eleventh call Stash removed the least recently used result, so the mount fell from 93.8% to 84.4% and it kept nine results, then ten again. After 150 seconds with no reads the mount was at 0%.*
+
+![A column graph of mount use after each call on a mount with a 10 MB budget: 9.4, 18.7, 28.1, 37.5, 46.9, 56.3, 65.6, 75, 84.4 and 93.8 percent for calls 1 to 10, 84.4 percent at call 11, 93.8 percent at call 12 and 0 percent after 150 seconds. Results kept, in the same order: 1 to 10, then 9, 10 and 0.](images/strands-stash-graph-mount-budget.png)
+
+Two and a half minutes after the last call, the expiry removed the files nobody had read:
 
 ```bash
 sleep 150
@@ -943,7 +1002,7 @@ and the new result can differ. Refreshing a file in place is a separate setting
 (`refresh_interval_seconds`) that applies to records Stash can fetch again by ID, such as
 memory records; this blueprint does not change it.
 
-**Step 10: Both attachment modes.** MCP mode, the default, registers the Stash tools with
+<a id="step-10"></a>**Step 10: Both attachment modes.** MCP mode, the default, registers the Stash tools with
 the agent. CLI mode (`mcp=False`) registers none, and the agent calls `stash` in its shell.
 The difference is in the context the agent carries into every model call. These three
 commands print the size of the system prompt and of the tool schemas for the agent without
@@ -968,9 +1027,11 @@ done
 | Stash, MCP mode | 8 | 5,015 bytes | 8,457 bytes |
 | Stash, CLI mode | 2 | 1,241 bytes | 8,563 bytes |
 
-CLI mode carries the fewest tool schemas, 1,241 bytes against 5,015 in MCP mode, and the
-steering text in the system prompt grows by about the same amount in both. The agent in CLI
-mode works through its shell:
+*Figure 8: What the agent carries into every model call, from the table above. CLI mode carries the fewest tool schemas, 1,241 bytes against 5,015 in MCP mode, and the steering text in the system prompt grows by about the same amount in both.*
+
+![A bar graph in bytes for three setups. Tool schemas: 2,731 without Stash with 5 tools, 5,015 with Stash in MCP mode with 8 tools, and 1,241 with Stash in CLI mode with 2 tools. System prompt: 147 without Stash, 8,457 in MCP mode and 8,563 in CLI mode.](images/strands-stash-graph-context-per-call.png)
+
+The agent in CLI mode works through its shell:
 
 ```bash
 sx python /opt/sample/src/agent.py --arm stash-cli --config /etc/stash/ops.toml --mount-name ops \
@@ -1003,7 +1064,7 @@ tool calls:
 Every tool call went through `shell`: it read the tool's schema file, ran
 `stash tool call`, and then read the saved result.
 
-**Step 11: Observe the mount, and usage analytics.** `stash status` reports the state, the
+<a id="step-11"></a>**Step 11: Observe the mount, and usage analytics.** `stash status` reports the state, the
 cache use and each source, `stash daemon status` the daemon and every mount, and the daemon
 writes one log a day:
 
@@ -1083,7 +1144,7 @@ usage analytics: off (DO_NOT_TRACK was set)
      Stopped daemon
 ```
 
-**Step 12: Security. What the sandbox adds and what Stash does not protect.** Stash writes
+<a id="step-12"></a>**Step 12: Security. What the sandbox adds and what Stash does not protect.** Stash writes
 the files of its sources with mode 444 and keeps its control socket private to the pod's
 user. The write to a source file fails, which protects a file from being overwritten by
 mistake, not from being removed by a process of the same user:
@@ -1145,7 +1206,7 @@ agent reads: the same guide says `write.trajectory` sends each tool result in fu
 this blueprint is the incident data the agent read. Retention and deletion stay with the source: deleting the
 pod does not delete the memory.
 
-**Step 13: Feedback loop. Each turn is written to AgentCore Memory.** With
+<a id="step-13"></a>**Step 13: Feedback loop. Each turn is written to AgentCore Memory.** With
 `write.trajectory.actor`, Stash writes each turn of the agent as events of one actor, and the
 memory's strategies turn them into records. From your machine, list the events of the first
 session, then wait for the records:
@@ -1161,6 +1222,10 @@ aws bedrock-agentcore list-events --memory-id $MEMORY_ID --actor-id ops-agent \
 ```text
 USER ASSISTANT TOOL TOOL ASSISTANT TOOL TOOL ASSISTANT TOOL TOOL ASSISTANT TOOL TOOL ASSISTANT TOOL TOOL ASSISTANT TOOL TOOL ASSISTANT
 ```
+
+*Figure 9: The agent saves a note into the mount, and Stash writes each turn to AgentCore Memory as events. The memory turns the events into records a minute or two later, and the next session's digest lists the notes and the memory files.*
+
+![A Strands agent and a Stash mount sit in a Nitro sandbox pod in an Amazon EKS cluster, and AgentCore Memory sits outside the cluster. 1, the agent saves a note into the mount. 2, Stash writes each turn to AgentCore Memory as events. 3, the memory returns records a minute or two later. 4, in the next session Stash gives the agent a digest that lists the notes and memory files.](images/strands-stash-notes-loop.png)
 
 The agent's turn was written as one event whose payload holds the user prompt, each
 assistant message and each tool call and result. The memory makes records from it in a
@@ -1181,13 +1246,13 @@ aws bedrock-agentcore list-memory-records --memory-id $MEMORY_ID --namespace-pat
 
 Abridged, and the counts differ from run to run, because the memory's strategies are model-generated. Each session has its own summaries, and the facts strategy keeps what holds across sessions.
 
-**Step 14: What persists.** `/stash` is not the pod's disk. `setup.sh` created an Amazon S3 Files
+<a id="step-14"></a>**Step 14: What persists.** `/stash` is not the pod's disk. `setup.sh` created an Amazon S3 Files
 file system on a small S3 bucket, gave this session its own access point rooted at
 `/sessions/session-a`, and the pod mounts that access point through a volume and a claim
 (`deploy/session-volume.yaml`). Stash's data root (`/stash/data`), its home, the mounts and the
 agent's notes are all below `/stash`, so they are on the volume.
 
-*Figure 2: Each session has its own access point on one S3 Files file system. Pod A can be deleted and
+*Figure 10: Each session has its own access point on one S3 Files file system. Pod A can be deleted and
 started again on the same access point, and pod B, a second session, reaches only its own.*
 
 ![Inside an Amazon EKS cluster in an AWS Cloud, two Nitro sandbox pods, A and B, each run a session with its own mount. Pod A reaches Amazon S3 Files through the session-a access point and pod B through the session-b access point, and S3 Files holds the durable /stash of each session.](images/strands-stash-storage.png)
@@ -1274,6 +1339,10 @@ strands-stash   2/2   Running   1 (12s ago)   6m9s
 strands-stash   2/2   Running   1 (23s ago)   6m20s
 ```
 
+*Figure 11: A container restart keeps the pod. The entrypoint starts the daemon again, and the daemon restores the mounts from the data root on the S3 Files volume.*
+
+![A Nitro sandbox pod in an Amazon EKS cluster whose container restarted once holds the Stash daemon, which was stopped and started again, and its mounts, ops and cache, which are ready. An arrow from Amazon S3 Files, through the session-a access point, to the pod is labelled mounts restored from the data root.](images/strands-stash-persist-restart.png)
+
 The container restarted (the watch output is cut to the lines around the restart, `RESTARTS 1`), and
 the mount and the note are back:
 
@@ -1292,6 +1361,18 @@ ops   /stash/ops   ready  4m29s
 oncall-1
 1
 ```
+
+*Figure 12: Before: the pod runs on its claim. Stash's data root, the mounts, the note and the file are on the S3 Files volume, not on the pod's disk.*
+
+![A Nitro sandbox pod in an Amazon EKS cluster runs the Stash daemon with the mounts ops and cache. A two-way arrow to Amazon S3 Files, through the session-a access point, is labelled /stash is on the volume.](images/strands-stash-persist-before.png)
+
+*Figure 13: During: the pod is deleted and nothing on the pod survives. The claim and the volume stay, and so do the files.*
+
+![In the same cluster the Nitro sandbox pod is replaced by an empty dashed frame labelled Pod deleted, with the text that nothing on the pod survives and that the claim and the volume stay. Amazon S3 Files, with the session-a access point, stays outside the cluster.](images/strands-stash-persist-during.png)
+
+*Figure 14: After: setup starts a new pod on the same claim. The mounts are ready with no `stash create`, and the note and the file are there.*
+
+![A new Nitro sandbox pod on the same claim runs the Stash daemon, with no stash create run, and the mounts ops and cache are ready. An arrow from Amazon S3 Files, through the same access point, to the pod is labelled same access point: note and file are there.](images/strands-stash-persist-after.png)
 
 Now delete the pod. Nothing on the pod survives, and the volume is not part of the pod. Run the setup
 script again, which reuses the memory, the role, the image and the storage, and starts a new pod on the
@@ -1493,7 +1574,7 @@ Comparing the two starts: the first pod's mounts came back with no `stash create
 them from the data root, and the new session's mount had to be created from its sources. With these small sources
 both were quick; a source with more to fetch makes the cold start slower.
 
-**Step 15: With versus without Stash.** The runner starts each run in a new session. Stash
+<a id="step-15"></a>**Step 15: With versus without Stash.** The runner starts each run in a new session. Stash
 runs get a new mount, and the model, the base system prompt, the `shell` and `read` tools and
 the data are the same in every run. Stash adds its own steering and digest to the system
 prompt, which is part of what is measured. The three arms:
@@ -1554,6 +1635,14 @@ question, and "source calls" is how many times the MCP server was called.
 | `small`: input tokens | 2,576 | 7,843 | 13,221 |
 | `small`: turns, seconds | 2.0, 2.4 | 2.0, 3.1 | 4.0, 6.4 |
 
+*Figure 15: Input tokens the model was sent for the `big` task, from the table above: without Stash 10 runs, each Stash arm 5 runs. Without Stash the second answer was right in 8 of 10 runs.*
+
+![A bar graph. Question 1: without Stash 156,445 tokens and 10 of 10 right, Stash in MCP mode 21,677 tokens and 5 of 5 right, Stash in CLI mode 29,851 tokens and 5 of 5 right. Question 2: without Stash 155,168 tokens and 8 of 10 right, MCP mode 18,718 tokens and 5 of 5 right, CLI mode 21,218 tokens and 5 of 5 right.](images/strands-stash-graph-tokens-big.png)
+
+*Figure 16: Input tokens for the `small` task, from the same table: five runs of each arm, every arm right. Here Stash costs tokens and does not help.*
+
+![A bar graph. Without Stash 2,576 tokens in 2 turns, Stash in MCP mode 7,843 tokens in 2 turns, Stash in CLI mode 13,221 tokens in 4 turns, and all three answered correctly in 5 of 5 runs.](images/strands-stash-graph-tokens-small.png)
+
 - **With a large result, Stash kept the agent right and cut the tokens by about 7 times.**
   The 183 KiB export went into the context in full without Stash, and each of the following
   model calls carried it again: 156,445 input tokens for the first question against 21,677
@@ -1580,7 +1669,7 @@ These runs used one model, one task and a synthetic data set of 400 incident rec
 show how Stash behaves when a result is large, not how much it saves for your data. Use the
 same comparison on a task from your own work.
 
-**Step 16: AgentCore Gateway. A web-search source, signed with the pod's role.** Setup created an
+<a id="step-16"></a>**Step 16: AgentCore Gateway. A web-search source, signed with the pod's role.** Setup created an
 AgentCore Gateway with one connector target, `web-search`. The connector's configuration is
 named `WebSearch`, with that exact case, and the Gateway's own role (not the pod's) is the one
 that may call the AWS web search tool. The pod's role may only call this one Gateway, which
@@ -1646,6 +1735,10 @@ Sources
 
 Each search result above is a file path followed by its preview. Read the file if the preview is not sufficient.
 ```
+
+*Figure 17: Two roles, two jobs. The pod's role may call this one Gateway, and Stash signs each call with it. The Gateway's own role is the one that may call the web search tool and `bedrock:Retrieve` on the knowledge base.*
+
+![A Stash mount named web, in a Nitro sandbox pod in an Amazon EKS cluster, sends a call signed with the pod's role to an AgentCore Gateway with AWS_IAM inbound authorization outside the cluster. The Pod Identity role is attached to the pod, and the Gateway role is attached to the Gateway. The Gateway reaches a web search target, web-search, and a knowledge base target, managed-kb, with the Retrieve tool.](images/strands-stash-gateway.png)
 
 Each search call goes to the Gateway, and the pages it finds are saved as files under
 `gateway/web-search/web/`, so the agent searches and reads them like any other source. The
@@ -1751,7 +1844,7 @@ The pod holds no key for any of this: step 12 lists the pod's variables, which a
 Identity URI and token file. Per the Stash documentation, Stash has Gateway sources for web
 search, a knowledge base and AWS Context. This step shows web search.
 
-**Step 17: Strands Box. Limit what the agent's own process can touch.** The sandbox puts the
+<a id="step-17"></a>**Step 17: Strands Box. Limit what the agent's own process can touch.** The sandbox puts the
 whole pod behind its own kernel (step 2). It does not separate the agent from the other
 processes and files in the pod: step 12 showed them all running as one user. Strands Box
 adds that separation inside the pod, with a deny-by-default configuration for the files the
@@ -1771,7 +1864,7 @@ that may run. The model call leaves the box through its gateway, which signs the
 the pod's role, so the agent process never holds credentials. This paragraph and the figure
 describe the configuration. The probe and the agent runs below are the evidence.
 
-*Figure 3: In the Box pod, the agent runs inside the box with the mount read-only. It reaches Stash only through the stash tool, which runs in a sandbox of its own, and the box signs its model calls with the pod's Pod Identity role. The pod's containers are privileged inside the sandbox's guest kernel, which is the outer boundary. Box is the inner one that limits the agent.*
+*Figure 18: In the Box pod, the agent runs inside the box with the mount read-only. It reaches Stash only through the stash tool, which runs in a sandbox of its own, and the box signs its model calls with the pod's Pod Identity role. The pod's containers are privileged inside the sandbox's guest kernel, which is the outer boundary. Box is the inner one that limits the agent.*
 
 ![Inside an Amazon EKS cluster in an AWS Cloud, a Nitro sandbox pod holds a Strands Box and the Stash daemon and mount. Inside the box are the Strands agent, which has the mount read-only, and the stash tool in its own sandbox. The agent sends stash commands to the stash tool, which talks to the Stash daemon over its control socket. The agent's model calls go to Amazon Bedrock, outside the cluster, signed with the pod's Pod Identity role, which is drawn beside the pod.](images/strands-stash-box.png)
 
@@ -2059,6 +2152,10 @@ Identity variables (the probe above). The file the second question asked for was
 | A program the agent writes or downloads | Box: nothing in the scratch directory is on the program list, and the download is refused. A script run through an interpreter that is on the list is not stopped, see below | Running the written file directly is refused (`Permission denied`), and a request to another host is refused by the box's gateway |
 | A file read in the mount, then uploaded | Box: the gateway's policy permits only Amazon Bedrock Runtime | The upload to `example.com` returns 403 |
 
+*Figure 19: What the box closes and what it leaves open, from the table above. Inside the box the agent can read the mount and run the listed `stash` command lines. It cannot write to the mount, read the data root or the Pod Identity token, or reach another host. Its model call goes through the box's gateway.*
+
+![A Strands agent inside a Strands Box with deny by default, inside a Nitro sandbox pod. Green arrows, allowed: read the Stash mount, run the listed command lines of the stash tool, which runs in its own sandbox, and a model call to Amazon Bedrock through the box gateway signed with the pod's role. Red dashed arrows, refused: write to the mount, read the Stash data root and socket and source configuration, read the Pod Identity token and variables, and a request to another host, which the box gateway answers with 403.](images/strands-stash-box-paths.png)
+
 What stays open, and what to do about it:
 
 - **What the agent reads is sent to the model.** The mount's content leaves in model requests, which
@@ -2084,7 +2181,7 @@ What stays open, and what to do about it:
 Box is optional for Stash: steps 1 to 16 run without it. Add it when the agent's tools can run
 commands or read files you do not want it to reach, and the agent reads content you do not fully control.
 
-**Step 18: A source that cannot start, and a mount that is deleted.** One source in a mount can
+<a id="step-18"></a>**Step 18: A source that cannot start, and a mount that is deleted.** One source in a mount can
 fail without taking the mount down. This config has the runbooks plugin and a second source
 whose program is not installed:
 
@@ -2134,7 +2231,7 @@ command terminated with exit code 2
 exit code: 1
 ```
 
-**Step 19: A knowledge base through the same Gateway.** Setup also created a managed Amazon
+<a id="step-19"></a>**Step 19: A knowledge base through the same Gateway.** Setup also created a managed Amazon
 Bedrock knowledge base over the `runbooks/` folder (an S3 bucket, a role that reads it, the
 knowledge base and one ingestion job) and a second Gateway target, `managed-kb`, with the
 `Retrieve` tool. The Gateway's role may call `bedrock:Retrieve` on that one knowledge base,
@@ -2177,7 +2274,7 @@ As with web search, each hit is a file that the search wrote, named after its do
 agent opens one only when the preview is not enough, and a follow-up question about the same
 passages is a `grep` over files that are already there.
 
-**Step 20: A remote MCP source with a token in a file, and two limits of an MCP source.** The
+<a id="step-20"></a>**Step 20: A remote MCP source with a token in a file, and two limits of an MCP source.** The
 pod's second container runs a small MCP server over Streamable HTTP on `127.0.0.1`. It
 accepts only the bearer token that setup put in a Kubernetes Secret, which the pod mounts as
 a file. The config names the file, never the token. Per the Stash documentation, Stash reads a
@@ -2236,7 +2333,7 @@ local MCP server ran at the same time here, not one after the other. The image c
 `content/1.png`, and the preview names it instead of showing it: the agent gets the path, and its own
 tools decide whether it can read the image.
 
-**Step 21: Notes written back, two memories in one mount, and a write that fails.** The
+<a id="step-21"></a>**Step 21: Notes written back, two memories in one mount, and a write that fails.** The
 `team` mount reads two AgentCore memories, the agent's own and a team's, and keeps a copy of
 each note the agent saves in the team memory. The pod's role may write notes to that one
 memory and no other (step 1):
@@ -2323,7 +2420,7 @@ aws bedrock-agentcore-control get-memory --memory-id "$TEAM_MEMORY" --query 'mem
 7
 ```
 
-**Step 22: Two agents on one mount.** Two agents that work on one problem should not each pay
+<a id="step-22"></a>**Step 22: Two agents on one mount.** Two agents that work on one problem should not each pay
 for the same export. Here two separate agent processes, each with its own model context and
 session, use the `ops` mount. The first fetches the incident export. The second answers a
 question about it from the saved file, and the call log of the ticketing server counts the
@@ -2348,7 +2445,11 @@ source calls: 0
 calls in the log: 1
 ```
 
-**Step 23: Attach a coding harness.** `stash attach` connects a coding agent in a project
+*Figure 20: Two agents, one source call. Agent A asks for the export and the mount saves it once. Agent B reads the saved file, and the call log of the ticketing server counts one call.*
+
+![Agent A and Agent B, two processes in a Nitro sandbox pod in an Amazon EKS cluster, use one Stash mount. Agent A asks for the export, and the mount makes one tool call to the MCP server. Agent B reads the saved file. Agent A made 1 source call, agent B made 0, and the call log has 1.](images/strands-stash-two-agents.png)
+
+<a id="step-23"></a>**Step 23: Attach a coding harness.** `stash attach` connects a coding agent in a project
 folder to a mount: hooks that send each turn to Stash, a steering block, and the `stash` MCP
 server, kept apart from whatever the folder already holds. The image has Claude Code, which
 uses Amazon Bedrock with the pod's role. A mount config lists the harnesses it may attach to:
@@ -2432,7 +2533,7 @@ also has agent skills for setting Stash up, importing the MCP servers a harness 
 does not work in a folder (`/stash-diagnose`) and measuring Stash against native tools on your own work
 (`/stash-run-eval`); step 15 does its own comparison.
 
-**Step 24 (optional): A session as a Sandbox.** Steps 1 to 23 run each session as a plain pod, and that stays
+<a id="step-24"></a>**Step 24 (optional): A session as a Sandbox.** Steps 1 to 23 run each session as a plain pod, and that stays
 the way to run this blueprint. This step runs a session as a `Sandbox`, the resource of
 [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox), on the same S3 Files volume. A `Sandbox` is one
 object per session that owns the pod and the claim of the session's volume. It adds three things a bare pod does
@@ -2443,6 +2544,10 @@ below show that.
 agent-sandbox is a shared install, and this step only reads it. The script checks for it and, when it is missing,
 stops with the install command. The step was run with the `agent-sandbox-controller` at v1.0.10. For other samples
 that use agent-sandbox, including its warm pools, see [examples/agent-sandbox](../../agent-sandbox/pause-resume/README.md).
+
+*Figure 21: A Sandbox running. The Sandbox owns the pod and the claim named for it. The claim binds the volume through its `claimRef`, and the volume's access point is the session's folder on S3 Files.*
+
+![In an Amazon EKS cluster a dashed Sandbox frame holds a Nitro sandbox pod, which is Ready, and the claim named for the Sandbox. The pod mounts the claim. The claim binds a volume with reclaim policy Retain by claimRef. The volume reaches Amazon S3 Files through the access point root folder.](images/strands-stash-sandbox-running.png)
 
 [`deploy/session-sandbox.yaml`](deploy/session-sandbox.yaml) is the pod of [`deploy/session-pod.yaml`](deploy/session-pod.yaml) inside a
 `Sandbox`. The differences are these:
@@ -2519,6 +2624,10 @@ note.txt
 results
 ```
 
+*Figure 22: A Sandbox deleted. The pod and the claim go with it, the volume is Released and kept, and the files stay on S3 Files. A new Sandbox of the same name binds it again.*
+
+![In the Amazon EKS cluster there is no Sandbox. The text says the Sandbox is deleted, its pod and claim go with it, and a new Sandbox of the same name binds the volume again. The volume remains with its status Released and reclaim policy Retain, and it still reaches Amazon S3 Files, where the files stay.](images/strands-stash-sandbox-deleted.png)
+
 **Delete the Sandbox, and bring the files back.** `sandbox.sh down` deletes the Sandbox. Its pod and claim go with it,
 because the Sandbox owns them. The volume has the reclaim policy `Retain`, so it stays, and the files stay on it. A
 claim named for a different object cannot take the released volume either: the check below creates a claim named
@@ -2585,6 +2694,10 @@ command terminated with exit code 2
 
 (Abridged: the lines that `sandbox.sh` prints for the checks, the volume and the waits are left out.)
 
+*Figure 23: A Sandbox paused. `operatingMode: Suspended` deletes the pod and keeps the Sandbox and its volume. The pod was gone after about 30 seconds, and the pod started by `Running` was Ready after 4.6 seconds.*
+
+![In the Amazon EKS cluster the dashed Sandbox frame, with operatingMode Suspended, holds no pod. The text says the pod was deleted, which took about 30 seconds, and a new pod was Ready 4.6 seconds after setting Running. The volume with reclaim policy Retain stays and reaches Amazon S3 Files.](images/strands-stash-sandbox-paused.png)
+
 **Pause, and expiry.** `operatingMode: Suspended` deletes the pod and keeps the Sandbox and its volume. Setting it back to
 `Running` starts a new pod on the same files. `shutdownTime` with `shutdownPolicy: Delete` deletes the Sandbox, and its
 pod, when the time comes. Here the time was moved to 60 seconds ahead:
@@ -2634,6 +2747,10 @@ run 3: plain pod 8.3 s (node 703 s old), Sandbox 8.3 s (node 747 s old)
 run 4: plain pod 8.4 s (node 788 s old), Sandbox 8.3 s (node 831 s old)
 run 5: plain pod 8.3 s (node 872 s old), Sandbox 8.3 s (node 915 s old)
 ```
+
+*Figure 24: Seconds until the pod is Ready, from the benchmark above. On a node that was already there a plain pod and a Sandbox took about 8.3 seconds in each of five runs. When a new node had to start, a Sandbox pod took 68.4 and 78.9 seconds and a plain pod 77.1 seconds in an earlier run (one measurement).*
+
+![A bar graph. Node already there: plain pod 8.7, 8.3, 8.3, 8.4 and 8.3 seconds and Sandbox 8.1, 8.3, 8.3, 8.3 and 8.3 seconds in runs 1 to 5. A new node had to start: Sandbox 68.4 and 78.9 seconds, plain pod 77.1 seconds.](images/strands-stash-graph-start-time.png)
 
 On a node that is already there, both take about 8 seconds. A pod that needs a new node waits for the node: a Sandbox pod
 took 68.4 and 78.9 seconds in this run, and a plain pod 77.1 seconds in an earlier run of the same script (one measurement). A
