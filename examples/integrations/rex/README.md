@@ -155,7 +155,7 @@ account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context <KUBE_CONTEXT>, 
   driver 3.6.0, node role arn:aws:iam::<ACCOUNT_ID>:role/<EFS_CSI_NODE_ROLE> (read, not changed)
 
 == 2/7 namespace
-  reusing namespace rex
+namespace/rex created
 
 == 3/7 the workspace on S3 Files
   file system fs-<id> is available
@@ -167,10 +167,10 @@ persistentvolume/rex-rex-dev1 created
 == 4/7 the image
   created ECR repository rex (scan on push)
   ...
-  built in 1 s, 4.74 GB unpacked
-  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/rex:956d2d9dd5c8
+  built in 143 s, 4.74 GB unpacked
+  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/rex:<TAG>
   compressed size in ECR: 2.04 GB
-IMAGE=<ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/rex:956d2d9dd5c8
+IMAGE=<ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/rex:<TAG>
 
 == 5/7 the Bedrock role, through EKS Pod Identity
   created role rex-bedrock
@@ -184,16 +184,17 @@ service/rex-dev1-ssh created
 == 7/7 the developer's pod
 sandbox.agents.x-k8s.io/rex-dev1 created
   pod rex-dev1 Ready 219 s after the Sandbox was created, on node <NODE>
-[rex-pod 08:38:38] no saved state in /workspace/.rex-data: first start
-[rex-pod 08:38:38] machine-id 59ee30d58a4644b59eff32eab4d612c2, host key SHA256:aNOVxiSDy1I2eRy+L0Hwz0OmGymuPclU3Y8JyBvEfIU
-[rex-pod 08:38:40] sshd listening on 2222
-[rex-pod 08:38:40] Rex server started (pid 96), 2058 ms after the pod started
+[rex-pod 10:31:26] no saved state in /workspace/.rex-data: first start
+[rex-pod 10:31:26] machine-id 456adc0c41214be5816d35bb0eb153e0, host key SHA256:Xxmw2aYcVHVgkrPSFGXiA4ugjsaIWT4/wJb3MNDqLgE
+[rex-pod 10:31:28] sshd listening on 2222
+[rex-pod 10:31:28] Rex server started (pid 97), 2080 ms after the pod started
 ```
 
 </details>
 
-The image is 4.74 GB unpacked and 2.04 GB compressed in Amazon ECR, so the first start on a node
-that does not have it yet includes the pull: 219 seconds here. The last lines come from the pod
+`<TAG>` is the first 12 hex characters of a hash of the files in `image/`; for the files in this
+blueprint it is `f79919df125e`. The image is 4.74 GB unpacked and 2.04 GB compressed in Amazon
+ECR, so the first start on a node that does not have it yet includes the pull: 219 seconds here. The last lines come from the pod
 itself: a first start has no saved Rex state, so it makes a machine ID and an SSH host key, then
 starts sshd and the Rex server as uid 1000.
 
@@ -312,6 +313,23 @@ account and Region for any model the account can use on that endpoint, the same 
 the AWS managed policy
 [AmazonBedrockMantleInferenceAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonBedrockMantleInferenceAccess.html).
 
+The IAM policy simulator (`aws iam simulate-custom-policy`), given the policy as `setup.sh` fills
+it in for `MODEL_ID=us.anthropic.claude-sonnet-5-5`, answers each call as below. "Through" is the
+inference profile the request names, when it names one. Step 6 shows the pod's own Claude Code
+refused a second model.
+
+| Action | Resource | Through | Result |
+|---|---|---|---|
+| `InvokeModel` | `inference-profile/us.anthropic.claude-sonnet-5-5` | | allowed |
+| `InvokeModelWithResponseStream` | `inference-profile/us.anthropic.claude-sonnet-5-5` | | allowed |
+| `InvokeModel` | `inference-profile/us.anthropic.claude-opus-5-5` | | implicitDeny |
+| `InvokeModel` | `foundation-model/anthropic.claude-sonnet-5-5` in us-east-1 | the configured profile | allowed |
+| `InvokeModel` | `foundation-model/anthropic.claude-sonnet-5-5` in us-east-1 | (called directly) | implicitDeny |
+| `InvokeModel` | `foundation-model/anthropic.claude-sonnet-5-5` in us-east-1 | the Opus profile | implicitDeny |
+| `InvokeModel` | `foundation-model/amazon.nova-pro-v1:0` in us-east-1 | the configured profile | implicitDeny |
+| `bedrock-mantle:CreateInference` | `project/default` in us-west-2 | | allowed |
+| `bedrock-mantle:CreateInference` | `project/default` in us-east-1 | | implicitDeny |
+
 The pod has the Pod Identity credential variables and the Bedrock settings, and no model API
 key. Listing the names only:
 
@@ -344,24 +362,31 @@ add the host it prints.
 ```
 
 ```text
-TODO: output from the fresh run
+In Rex for Mac, add the host ssh://rex1@127.0.0.1:2222 (key: the one for <SSH_PUBLIC_KEY_FILE>)
+Forwarding from 127.0.0.1:2222 -> 2222
 ```
 
-From a pod in the cluster, a key login reaches the Rex server, and a login with no key, offering
-only a password, is refused. Abridged:
+From a pod in the cluster, a key login reaches the Rex server. Abridged:
 
 ```text
-NAME           TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)    AGE    SELECTOR
-rex-dev1-ssh   ClusterIP   10.100.198.60   <none>        2222/TCP   4m3s   rex/developer=dev1
+NAME           TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)    AGE    SELECTOR
+rex-dev1-ssh   ClusterIP   <CLUSTER_IP>   <none>        2222/TCP   4m4s   rex/developer=dev1
 == key login, rex ls
 LABEL  ID
 login-ok uid=1000
 == host key seen by the client
-256 SHA256:aNOVxiSDy1I2eRy+L0Hwz0OmGymuPclU3Y8JyBvEfIU |1|sFOPwI2mhsgGfHPpGdGLFb0ccO4=|+BULTe2j1r7SIugePz3tsoHRU70= (ED25519)
+256 SHA256:Xxmw2aYcVHVgkrPSFGXiA4ugjsaIWT4/wJb3MNDqLgE |1|LW2pwLxh5ycGaoA4cMTdFUMwIwA=|ZtWBHeH6org4mXhO/NEacSqhxG8= (ED25519)
+```
+
+A login that offers no key, only a password, is refused:
+
+```bash
+kubectl exec -n rex rex-dev1 -c rex -- sh -c 'ssh -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive -p 2222 rex1@rex-dev1-ssh true; echo "ssh exit $?"'
 ```
 
 ```text
-TODO: output from the fresh run (the refused password login)
+rex1@rex-dev1-ssh: Permission denied (publickey).
+ssh exit 255
 ```
 
 The host key the client sees is the one the pod printed at its first start, and it stays the same
@@ -386,8 +411,23 @@ kubectl delete pod rex-ordinary-pod -n rex
 ```
 
 ```text
-TODO: output from the fresh run
+--- rex-dev1 ---
+6.18.65 #1 SMP PREEMPT_DYNAMIC Thu Dec 10 02:18:38 UTC 2026
+187.35 545.79
+dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc vdd
+c6i.enclave
+--- rex-ordinary-pod ---
+6.18.65 #2 SMP PREEMPT_DYNAMIC Thu Dec 10 02:24:14 UTC 2026
+2671.86 20700.42
+dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 nvme0n1 nvme1n1 zram0
+c6i.2xlarge
 ```
+
+The two pods share a node and get different answers. The developer's pod has its own kernel,
+built at a different time (`#1 ... 02:18:38`), up for 187 seconds since its sandbox booted, with
+virtio disks (`vda` to `vdd`), on a machine that reports itself as `c6i.enclave`. The ordinary
+pod sees the node: its kernel (`#2 ... 02:24:14`), up for 2,671 seconds, its NVMe disks, and the
+instance type `c6i.2xlarge`.
 
 **Step 6: Ask Claude Code.** Claude Code runs on Amazon Bedrock with the pod's role. In a Rex
 pane, or from your machine through a login shell in the pod:
@@ -429,6 +469,19 @@ kubectl exec -n rex rex-dev1 -c rex -- rex capture -s cli-new
 
 </details>
 
+Asked for a model other than `MODEL_ID`, Claude Code gets a 403 from Amazon Bedrock, because the
+pod's role may call only the configured inference profile (Step 3); the configured model answers:
+
+```bash
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && claude -p --model us.anthropic.claude-opus-5-5 "Reply with OK." < /dev/null 2>&1 | tail -4'
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /workspace/proj-new && claude -p "Reply with the single word READY." < /dev/null 2>&1 | tail -2'
+```
+
+```text
+AWS authentication failed · refresh your AWS credentials (SSO sign-in, access keys, API key or proxy token) and retry · if credentials are current, check AWS permissions and model access · API Error: 403 {"Message":"User: arn:aws:sts::<ACCOUNT_ID>:assumed-role/rex-bedrock/<SESSION> is not authorized to perform: bedrock:InvokeModelWithResponseStream on resource: arn:aws:bedrock:us-west-2:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-opus-5-5 because no identity-based policy allows the bedrock:InvokeModelWithResponseStream action"}
+READY
+```
+
 **Step 7: Build with the toolchain, and keep caches off S3 Files.** `HOME` is on local disk, and
 every runtime's cache and temporary directory points at the local `emptyDir` at `/cache` (or
 `/tmp`), through variables in the image that SSH shells and Rex panes both get:
@@ -464,7 +517,7 @@ toolchain then built a small project under `/workspace`: Go, Python with `uv`, a
 starter with Maven and with Gradle, Rust, npm, and a Playwright script that drives headless
 Chromium with no install of its own.
 
-<details><summary>Output (abridged to each build's result and time; the Maven lines are from a second run of the Maven build in the same pod)</summary>
+<details><summary>Output (abridged to each build's result and time)</summary>
 
 ```text
 == go
@@ -472,30 +525,35 @@ go ok
 go 5 s
 == python
 python ok 3.15.3 2.34.2
-python 5 s
+python 6 s
 == spring boot with maven
 -rw-r--r--. 1 rex1 rex1 20172229 Feb  1  1980 target/demo-0.0.1-SNAPSHOT.jar
-maven cold 9 s
+maven cold 10 s
 maven warm 4 s
 69M	/cache/m2
 == spring boot app starts and answers
-2026-12-11T08:49:07.867Z  INFO 2431 --- [demo] [           main] com.example.demo.DemoApplication         : Started DemoApplication in 1.611 seconds (process running for 2.77)
-== spring boot (maven and gradle)
+http 404 after 4s
+2026-12-11T11:12:31.114Z  INFO 2529 --- [demo] [           main] com.example.demo.DemoApplication         : Started DemoApplication in 1.68 seconds (process running for 2.71)
+== spring boot with gradle
 gradle cold 29 s
+$ ls -la /cache/gradle-build/workspace/t-sb-gradle/libs/
+-rw-r--r--. 1 rex1 rex1 20170876 Dec 11 11:11 demo-0.0.1-SNAPSHOT.jar
 == rust
 Hello, world!
 rust 3 s
 == node + playwright
-playwright ok: rendered in a sandbox 159.0.8154.6
-playwright 4 s
+playwright ok: rendered in a sandbox chromium 159.0.8154.6
+playwright 1 s
 == npm
 npm ok   x
-npm 1 s
+npm 2 s
 ```
 
 </details>
 
-Then the directories the builds created on `/workspace`, and where the caches went:
+The Spring Boot app starts and answers HTTP on its port, with a 404 because the starter project
+has no controller. Gradle's jar is under `/cache/gradle-build`, not in the project. Then the
+directories the builds created on `/workspace`, and where the caches went:
 
 <details><summary>Output</summary>
 
@@ -568,7 +626,7 @@ kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'mkdir -p /workspace/t-docker &&
 ```text
 client 29.9.2 server 29.9.2
 storage overlayfs root /var/lib/docker
-sha256:72ddc9a6298b2653b4c3cf41987d8f8f9dc2cc3b278412159a7545395f3f18e2
+sha256:a952cc4f685405b960fabfedce20332c667bb3d1f4f92949bc428ab92266c655
 built-in-sandbox
 ```
 
@@ -593,13 +651,13 @@ done
 
 ```text
 --- claude
-{"records":[{"owner":{"pid":3810,"name":"claude"},"program":"claude","cwd":"/workspace/app-claude","reported_at":"2026-12-11T08:53:57Z","chosen":true,"trusted":true,"rule":"claude","command":["claude","--resume","480a99aa-57a1-4436-a71c-5e0d777f1a4c"],"env":["CLAUDE_CONFIG_DIR=/workspace/.home/claude"]}]}
+{"records":[{"owner":{"pid":2547,"name":"claude"},"program":"claude","cwd":"/workspace/app-claude","reported_at":"2026-12-11T11:06:44Z","chosen":true,"trusted":true,"rule":"claude","command":["claude","--resume","e6a7b62d-9930-4fe0-84a4-7810bda92563"],"env":["CLAUDE_CONFIG_DIR=/workspace/.home/claude"]}]}
 --- pi
-{"records":[{"owner":{"pid":3837,"name":"pi"},"program":"pi","cwd":"/workspace/app-pi","reported_at":"2026-12-11T08:54:37Z","chosen":true,"trusted":true,"rule":"pi","command":["pi","--session","01a2644f-243b-7675-80d1-3816f3314d8b"]}]}
+{"records":[{"owner":{"pid":2602,"name":"pi"},"program":"pi","cwd":"/workspace/app-pi","reported_at":"2026-12-11T11:07:26Z","chosen":true,"trusted":true,"rule":"pi","command":["pi","--session","01a264c8-bad6-71d2-a5b0-396e79048776"]}]}
 --- codex
-{"records":[{"owner":{"pid":3882,"name":"codex"},"program":"codex","cwd":"/workspace/app-codex","reported_at":"2026-12-11T08:53:58Z","source":"detected","chosen":true,"trusted":true,"rule":"codex-continue","command":["codex","resume","--last"]}]}
+{"records":[{"owner":{"pid":2634,"name":"codex"},"program":"codex","cwd":"/workspace/app-codex","reported_at":"2026-12-11T11:06:46Z","source":"detected","chosen":true,"trusted":true,"rule":"codex-continue","command":["codex","resume","--last"]}]}
 --- opencode
-{"records":[{"owner":{"pid":4007,"name":"opencode"},"program":"opencode","cwd":"/workspace/app-opencode","reported_at":"2026-12-11T08:53:59Z","source":"detected","chosen":true,"trusted":true,"rule":"opencode-continue","command":["opencode","--continue"]}]}
+{"records":[{"owner":{"pid":2744,"name":"opencode"},"program":"opencode","cwd":"/workspace/app-opencode","reported_at":"2026-12-11T11:06:47Z","source":"detected","chosen":true,"trusted":true,"rule":"opencode-continue","command":["opencode","--continue"]}]}
 ```
 
 </details>
@@ -620,10 +678,10 @@ pod/rex-dev1 condition met
 ```text
 sandbox.agents.x-k8s.io/rex-dev1 created
   pod rex-dev1 Ready 26 s after the Sandbox was created, on node <NODE>
-[rex-pod 08:56:56] restored 18 files (148 KiB) from /workspace/.rex-data
-[rex-pod 08:56:56] machine-id 59ee30d58a4644b59eff32eab4d612c2, host key SHA256:aNOVxiSDy1I2eRy+L0Hwz0OmGymuPclU3Y8JyBvEfIU
-[rex-pod 08:56:58] sshd listening on 2222
-[rex-pod 08:56:58] Rex server started (pid 103), 2774 ms after the pod started
+[rex-pod 11:09:45] restored 19 files (140 KiB) from /workspace/.rex-data
+[rex-pod 11:09:45] machine-id 456adc0c41214be5816d35bb0eb153e0, host key SHA256:Xxmw2aYcVHVgkrPSFGXiA4ugjsaIWT4/wJb3MNDqLgE
+[rex-pod 11:09:46] sshd listening on 2222
+[rex-pod 11:09:46] Rex server started (pid 100), 2437 ms after the pod started
 ```
 
 *Figure 2: The developer's pod is stopped. No pod runs; the workspace and the saved Rex state are
@@ -649,28 +707,24 @@ kubectl exec -n rex rex-dev1 -c rex -- rex capture -s agent-claude
 
 ```text
 LABEL           ID
-cli-new         7b71cf
-cli-claude      defac8
-cli-pi          641118
-cli-codex       5cda73
-cli-opencode    db0789
-agent-claude    f9b5f7
-agent-pi        311653
-agent-codex     121d27
-agent-opencode  696fb3
+cli-new         ce997e
+agent-claude    93f2dc
+agent-pi        1df12d
+agent-codex     429862
+agent-opencode  a76c66
 --- server log
-2026/12/11 08:56:58 INFO  restored saved sessions command="rex server run" component=persist sessions=9 skipped_sessions=0 skipped_blocks=0 kept_blocks=0 from_build=1.0.1 clean_shutdown=true
-2026/12/11 08:56:58 INFO  terminal: resuming saved program command="rex server run" program=claude rule=claude shell=bash shell_kind=bash job=true env=CLAUDE_CONFIG_DIR
-2026/12/11 08:56:58 INFO  terminal: resuming saved program command="rex server run" program=opencode rule=opencode-continue shell=bash shell_kind=bash job=true
-2026/12/11 08:56:58 INFO  terminal: resuming saved program command="rex server run" program=pi rule=pi shell=bash shell_kind=bash job=true
-2026/12/11 08:56:58 INFO  terminal: resuming saved program command="rex server run" program=codex rule=codex-continue shell=bash shell_kind=bash job=true
+2026/12/11 11:09:46 INFO  restored saved sessions command="rex server run" component=persist sessions=5 skipped_sessions=0 skipped_blocks=0 kept_blocks=0 from_build=1.0.1 clean_shutdown=true
+2026/12/11 11:09:46 INFO  terminal: resuming saved program command="rex server run" program=opencode rule=opencode-continue shell=bash shell_kind=bash job=true
+2026/12/11 11:09:46 INFO  terminal: resuming saved program command="rex server run" program=pi rule=pi shell=bash shell_kind=bash job=true
+2026/12/11 11:09:46 INFO  terminal: resuming saved program command="rex server run" program=codex rule=codex-continue shell=bash shell_kind=bash job=true
+2026/12/11 11:09:46 INFO  terminal: resuming saved program command="rex server run" program=claude rule=claude shell=bash shell_kind=bash job=true env=CLAUDE_CONFIG_DIR
 --- claude after start
  ▐▛███▛█   Claude Code v2.1.341
 ▝▜██████▀  Sonnet 5.5 · Amazon Bedrock
  ▝▝   ▝▝   /workspace/app-claude
 ❯ Reply with the single word OTTER-claude.
 ● OTTER-claude
-✻ Brewed for 1s · done 8:54 AM
+✻ Cogitated for 0s · done 11:07 AM
 --- pi after start
  Reply with the single word OTTER-pi.
  OTTER-pi
@@ -679,20 +733,20 @@ agent-opencode  696fb3
 --- codex after start
 › Reply with the single word OTTER-codex.
 • OTTER-codex
-  Worked for <1s • 08:54
+  Worked for <1s • 11:07
   GPT-5.6 Terra default · /workspace/app-codex
 --- opencode after start
   ┃  Reply with the single word OTTER-opencode.
      OTTER-opencode
-     Build · Claude Sonnet 5.5 (US) · 3.3s · 14.0 tok/s
+     Build · Claude Sonnet 5.5 (US) · 4.0s · 7.1 tok/s
   /workspace/app-opencode                   7.3K (1%) · $0.02  ctrl+p commands
 ```
 
 </details>
 
 Look for `clean_shutdown=true` (Rex saved its sessions on SIGTERM), one `resuming saved program`
-line per CLI, and each pane showing the reply it gave before the stop. The server log above is
-trimmed to one line per CLI; the other sessions on the pod resumed the same way.
+line per CLI, and each pane showing the reply it gave before the stop. The fifth session,
+`cli-new`, is the Claude Code pane from Step 6.
 
 ## Optional: an address for Rex for iOS
 
@@ -742,13 +796,15 @@ the pod running.
 ## Good to know
 
 - **A sandbox is sized when it boots.** The pod asks for 4 vCPU and 8 GiB (`POD_CPU` and
-  `POD_MEMORY` in `.env`), and the guest booted with 4 CPUs and `MemTotal: 8375116 kB`. During the
-  builds in Step 7 the Rex container used 1283m CPU and 1528Mi, the Docker sidecar 1m and 128Mi,
-  and the guest still had 7.7 GB available. To change the size, change the values, then `stop.sh`
+  `POD_MEMORY` in `.env`), and the guest booted with 4 CPUs and `MemTotal: 8375124 kB`. Right after
+  the builds in Step 7 the Rex container used 459m CPU and 1773Mi, the Docker sidecar 1m and
+  128Mi, and the guest had 7.6 GB available. To change the size, change the values, then `stop.sh`
   and `start.sh`.
 - **The first start on a node pulls a large image.** The image is 4.74 GB unpacked and 2.04 GB
   compressed: the pod was Ready 219 seconds after the `Sandbox` was created on a node without
-  the image, and 26 seconds after `start.sh` on a node that had it.
+  the image, and 26 seconds after `start.sh` on a node that had it. After a change to one file in
+  `image/`, the new image's pod was Ready 105 seconds after the `Sandbox` was created, on a node
+  that had the previous image.
 - **A CLI comes back to its conversation once it has one.** Claude Code and Pi come back to their
   own session; Codex and OpenCode come back to the most recent conversation in their folder. A
   Claude Code or Pi pane that was never given a prompt has no session to report, and comes back as
