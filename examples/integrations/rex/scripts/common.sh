@@ -28,17 +28,8 @@ load_env() {
   [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS_REGION '$AWS_REGION' is not a Region name"
   # The CLIs ask the gateway for these names, so each must be one the gateway serves (deploy/models.yaml).
   [[ "$DEFAULT_MODEL" =~ ^(opus|sonnet|haiku)$ ]] || die "DEFAULT_MODEL '$DEFAULT_MODEL' is not opus, sonnet or haiku"
-  [[ "$CODEX_MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] &&
-  # A document of the table whose match.model is CODEX_MODEL and whose model is an openai.* one.
-  [[ "$(CODEX_MODEL="$CODEX_MODEL" awk '
-      { sub(/\r$/, "") }
-      /^---/ { if (m && g) exit; m = g = 0; next }
-      { line = $0; sub(/[ \t]+#.*$/, "", line) }
-      line ~ /^[ \t]*model:[ \t]*/ { v = line; sub(/^[ \t]*model:[ \t]*/, "", v); gsub(/^["\x27]|["\x27]$/, "", v)
-                                     if (v == ENVIRON["CODEX_MODEL"]) m = 1 }
-      line ~ /"openai\.[a-z0-9.-]+"/ { g = 1 }
-      END { if (m && g) print "yes" }' "$SAMPLE_DIR/deploy/models.yaml")" == yes ]] ||
-    die "CODEX_MODEL '$CODEX_MODEL' is not a GPT name in deploy/models.yaml, such as gpt-5.6-terra"
+  # Whether the gateway serves CODEX_MODEL as a GPT name is checked against its objects (codex_model_ok).
+  [[ "$CODEX_MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "CODEX_MODEL '$CODEX_MODEL' is not a model name, such as gpt-5.6-terra"
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
   [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
   export CLUSTER_NAME AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION" NAMESPACE DEVELOPER
@@ -160,7 +151,7 @@ model_ids() {
     | (.metadata.name // "?") as $n
     | (.spec.policies.transformations // []) as $t
     | (if ($t | length) == 1 and ($t[0].expression | type) == "string"
-       then ([$t[0].expression | capture("^\"(?<id>[^\"]+)\"$") | .id] | first) else null end) as $id
+       then ([$t[0].expression | capture("\\A\"(?<id>[^\"]+)\"\\z") | .id] | first) else null end) as $id
     | if .kind != "AgentgatewayModel" or .apiVersion != "agentgateway.dev/v1alpha1" then "BAD \($n): kind \(.kind)"
       elif .metadata.namespace != $ns then "BAD \($n): namespace \(.metadata.namespace), not \($ns)"
       elif (.metadata.labels["app.kubernetes.io/managed-by"] // "") != $mark then "BAD \($n): no label app.kubernetes.io/managed-by=\($mark)"
@@ -170,10 +161,10 @@ model_ids() {
       elif .spec.bedrock.region != $region then "BAD \($n): bedrock.region \(.spec.bedrock.region), not \($region)"
       elif ($t | length) != 1 or $t[0].field != "model" or $id == null
         then "BAD \($n): not exactly one transformation, of field model, to one quoted model name"
-      elif ($id | test("^us\\.anthropic\\.claude-[a-z0-9.-]+$")) then
+      elif ($id | test("\\Aus\\.anthropic\\.claude-[a-z0-9.-]+\\z")) then
         if .spec.bedrock.endpointPreference == "RuntimeOnly" and .spec.baseURL == null and .spec.policies.auth == null
         then "ID \($id)" else "BAD \($n): a Claude profile needs endpointPreference RuntimeOnly and no baseURL or auth" end
-      elif ($id | test("^openai\\.[a-z0-9.-]+$")) then
+      elif ($id | test("\\Aopenai\\.[a-z0-9.-]+\\z")) then
         if .spec.bedrock.endpointPreference == "MantleOnly" and .spec.baseURL == "https://bedrock-mantle.\($region).api.aws"
            and .spec.policies.auth == {aws: {serviceName: "bedrock-mantle", region: $region}}
         then "ID \($id)" else "BAD \($n): a GPT model needs MantleOnly, baseURL https://bedrock-mantle.\($region).api.aws and auth.aws {serviceName: bedrock-mantle, region: \($region)}" end
@@ -186,6 +177,19 @@ model_ids() {
   sed -n 's/^ID //p' <<<"$out" | sort -u
 }
 
+# codex_model_ok <file>: CODEX_MODEL is the match.model of an AgentgatewayModel in <file> (the
+# server's dry run of the table, or the gateway's objects as kubectl get -o json lists them) that
+# model_ids accepts as an openai.* model. Stops otherwise.
+codex_model_ok() {
+  model_ids "$1" >/dev/null || die "the gateway's model names are not a table this blueprint knows (above)"
+  jq -e --arg m "$CODEX_MODEL" '
+    [(if .kind == "List" then .items else [.] end)[]
+     | select(.kind == "AgentgatewayModel" and .spec.match.model == $m)
+     | .spec.policies.transformations[0].expression
+     | select(type == "string" and test("\\A\"openai\\.[a-z0-9.-]+\"\\z"))] | length == 1' "$1" >/dev/null ||
+    die "CODEX_MODEL '$CODEX_MODEL' is not a GPT name the gateway serves (deploy/models.yaml), such as gpt-5.6-terra"
+}
+
 # gateway_policy <dry-run file>: the gateway role's policy, filled in from the name table (see
 # model_ids), so the role may invoke exactly the Bedrock models that deploy/models.yaml maps a name
 # to: each US Claude inference profile, its foundation models only through that profile, and each
@@ -194,14 +198,16 @@ gateway_policy() {
   local ids profiles fms gpts
   ids="$(model_ids "$1")" || die "deploy/models.yaml is not a table this blueprint can write a policy for (above)"
   [[ -n "$ids" ]] || die "deploy/models.yaml maps no model"
-  profiles="$(grep '^us\.' <<<"$ids" | jq -R --arg p "arn:aws:bedrock:$AWS_REGION:$ACCOUNT_ID:inference-profile/" '$p + .' | jq -s -c .)"
-  fms="$(grep '^us\.' <<<"$ids" | jq -R '"arn:aws:bedrock:*::foundation-model/" + ltrimstr("us.")' | jq -s -c .)"
-  gpts="$(grep '^openai\.' <<<"$ids" | jq -R . | jq -s -c .)"
+  profiles="$({ grep '^us\.' <<<"$ids" || true; } | jq -R --arg p "arn:aws:bedrock:$AWS_REGION:$ACCOUNT_ID:inference-profile/" '$p + .' | jq -s -c .)"
+  fms="$({ grep '^us\.' <<<"$ids" || true; } | jq -R '"arn:aws:bedrock:*::foundation-model/" + ltrimstr("us.")' | jq -s -c .)"
+  gpts="$({ grep '^openai\.' <<<"$ids" || true; } | jq -R . | jq -s -c .)"
   render "$SAMPLE_DIR/deploy/bedrock-role-policy.json" |
     jq --argjson p "$profiles" --argjson f "$fms" --argjson g "$gpts" '
       .Statement[0].Resource = $p | .Statement[1].Resource = $f |
       .Statement[1].Condition.StringEquals["bedrock:InferenceProfileArn"] = $p |
-      .Statement[2].Condition.StringEquals["bedrock-mantle:Model"] = $g'
+      .Statement[2].Condition.StringEquals["bedrock-mantle:Model"] = $g |
+      # A family the table does not map gets no statement, rather than one with an empty list.
+      .Statement |= [.[] | select(if .Sid == "TheMappedGptModelsOnBedrockMantle" then ($g | length) > 0 else ($p | length) > 0 end)]'
 }
 
 state_get() { [[ -f "$STATE_FILE" ]] && sed -n "s/^$1=//p" "$STATE_FILE" | tail -1 || true; }

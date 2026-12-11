@@ -45,6 +45,8 @@ say "5/7 the AI gateway, and its Bedrock role through EKS Pod Identity"
 render "$SAMPLE_DIR/deploy/models.yaml" >"$TMP_DIR/models.rendered.yaml"
 kc apply --dry-run=server -f "$TMP_DIR/models.rendered.yaml" -o json >"$TMP_DIR/models.dry-run.json" ||
   die "the cluster refused deploy/models.yaml in a dry run (above); the role and the gateway are unchanged"
+gateway_policy "$TMP_DIR/models.dry-run.json" >"$TMP_DIR/bedrock-role-policy.json"
+codex_model_ok "$TMP_DIR/models.dry-run.json"
 if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
   require_mark "role $ROLE_NAME" "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/role.json")"
   # A reused role gets this blueprint's trust policy back, and may hold nothing but its own policy.
@@ -64,7 +66,6 @@ else
     --tags Key=ManagedBy,Value="$SAMPLE" Key=auto-delete,Value=no >/dev/null
   echo "  created role $ROLE_NAME"
 fi
-gateway_policy "$TMP_DIR/models.dry-run.json" >"$TMP_DIR/bedrock-role-policy.json"
 aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name bedrock-invoke \
   --policy-document "file://$TMP_DIR/bedrock-role-policy.json"
 kc_present serviceaccount rex -n "$NAMESPACE" || render "$SAMPLE_DIR/deploy/service-account.yaml" | kc create -f -
