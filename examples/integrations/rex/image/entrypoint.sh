@@ -67,7 +67,15 @@ echo 'export PATH="/opt/rex/shims:$PATH"' >>"$HOME/.rex-pod-env"
 # --- HOME: local, with named configuration and session history kept on S3 Files ---------------
 mkdir -p "$HOME/.ssh" "$REX_RUNTIME_DIR" "$HOME/.config" "$HOME/.local/share" "$HOME/.codex" \
   "$KEEP/claude" "$KEEP/pi/agent" "$KEEP/omp/agent" "$KEEP/codex/sessions" "$KEEP/opencode" "$KEEP/kiro-cli" \
-  /cache/xdg/omp /tmp/kiro-sessions
+  /cache/xdg/omp "$XDG_STATE_HOME/omp" /tmp/kiro-sessions
+# Oh My Pi uses $XDG_CACHE_HOME/omp and $XDG_STATE_HOME/omp only when the folder exists, so they are
+# made here: its caches and its runtime state (run/daemon, where it makes a hard link, logs, terminal
+# breadcrumbs) stay on local disk, and only its settings and sessions go to S3 Files.
+# omp's first start asks whether to copy what it finds in Claude Code's config (CLAUDE_CONFIG_DIR) into
+# its own, and the question takes the first keys typed into the pane. The pod answers it: omp reads its
+# own settings only. omp keeps the answer in its state, which is local, so it is written on every start.
+[[ -e "$XDG_STATE_HOME/omp/foreign-config-reviewed" ]] ||
+  date -u +%FT%TZ >"$XDG_STATE_HOME/omp/foreign-config-reviewed"
 chmod 700 "$REX_RUNTIME_DIR" "$HOME/.ssh"
 link() { [[ -L "$2" ]] || ln -s "$1" "$2"; }
 link "$KEEP/pi" "$HOME/.pi"                                     # Pi settings and sessions
@@ -209,7 +217,7 @@ rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "re
       continue
     fi
     printf ' %s="%s"' "$name" "$value"
-  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
+  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
   echo
 } >/tmp/sshd_config
 /usr/sbin/sshd -f /tmp/sshd_config -E /tmp/sshd.log || { log "sshd did not start"; cat /tmp/sshd.log; exit 1; }

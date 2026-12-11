@@ -156,7 +156,9 @@ COPY --chmod=0644 gradle/ /opt/rex/gradle/
 # gateway serves as a long name. ANTHROPIC_AUTH_TOKEN is not a credential: Claude Code needs a value to
 # send, and the gateway does not pass it on. Oh My Pi keeps its settings and sessions in
 # /workspace/.home/omp, a path with no symbolic link in it, so the session file it reports to Rex is
-# the file Rex finds there (PI_CONFIG_DIR is a folder name under HOME; Pi does not read it).
+# the file Rex finds there (PI_CONFIG_DIR is a folder name under HOME; Pi does not read it). Its
+# runtime state (the daemon's socket and token, logs, terminal breadcrumbs) goes to XDG_STATE_HOME on
+# local disk, because omp makes a hard link there and S3 Files does not support hard links.
 ENV HOME=/home/rex1 \
     REX_CONFIG=/opt/rex/init.lua \
     REX_RUNTIME_DIR=/home/rex1/.rex-run \
@@ -169,6 +171,7 @@ ENV HOME=/home/rex1 \
     PI_SKIP_VERSION_CHECK=1 \
     PI_CONFIG_FILES=/home/rex1/.config/omp/gateway.yml \
     PI_CONFIG_DIR=../../workspace/.home/omp \
+    XDG_STATE_HOME=/home/rex1/.local/state \
     GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig
 
 USER 1000:1000
