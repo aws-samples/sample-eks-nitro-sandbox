@@ -5,7 +5,7 @@ SAMPLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "$SAMPLE_DIR/../../.." && pwd)"
 TMP_DIR="$REPO_ROOT/tmp/$SAMPLE"
 STATE_FILE="$TMP_DIR/state.env"
-AGENT_SANDBOX_VERSION=v1.0.14   # the version the page was run with
+AGENT_SANDBOX_VERSION=v1.0.10   # the version the page was run with
 mkdir -p "$TMP_DIR"
 
 say() { printf '\n== %s\n' "$*"; }
