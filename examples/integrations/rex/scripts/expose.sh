@@ -78,9 +78,10 @@ if [[ -n "$ZONE_ID" ]]; then
     target="$(aws route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" --start-record-name "$ADDRESS." \
       --max-items 1 --query "ResourceRecordSets[?Name=='$ADDRESS.' && Type=='A'] | [0].AliasTarget.DNSName" --output text)" ||
       die "could not read record $ADDRESS"
-    target="${target%.}"; target="${target#dualstack.}"
+    # DNS names compare without case, a trailing dot or the dualstack. label, on both sides.
+    norm() { local n="${1%.}"; n="${n,,}"; printf '%s' "${n#dualstack.}"; }
     recorded="$(state_get EXPOSE_NLB_DNS)"
-    [[ -n "$recorded" && "${target,,}" == "${recorded,,}" ]] ||
+    [[ -n "$recorded" && "$(norm "$target")" == "$(norm "$recorded")" ]] ||
       die "$ADDRESS now points at '$target', not the load balancer expose.sh recorded ('$recorded'); not changing it"
   fi
 fi
