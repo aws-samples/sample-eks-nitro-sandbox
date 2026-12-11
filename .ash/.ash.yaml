@@ -641,27 +641,27 @@ global_settings:
       expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
       path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
-      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 5 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
       expiration: '2027-12-31'
     - rule_id: CKV_K8S_22
       path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
-      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 5 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
       expiration: '2027-12-31'
     - rule_id: CKV_K8S_29
       path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
-      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 5 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
       expiration: '2027-12-31'
     - rule_id: CKV_K8S_40
       path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
-      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 5 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
       expiration: '2027-12-31'
     - rule_id: CKV_K8S_8
       path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
-      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 5 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
       expiration: '2027-12-31'
     - rule_id: CKV_K8S_9
       path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
-      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 5 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
       expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
       path: 'examples/ci-cd/github-actions/deploy/ordinary-pod.yaml'
