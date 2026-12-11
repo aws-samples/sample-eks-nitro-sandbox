@@ -12,7 +12,13 @@ if kc_present sandbox "$SANDBOX" -n "$NAMESPACE"; then
   echo "  Sandbox $SANDBOX exists; stop.sh deletes it"
   exit 0
 fi
-phase="$(kc get pv "$PV" -o jsonpath='{.status.phase}')" || die "could not read volume $PV; run setup.sh first"
+# The volume is cluster-scoped, so it is touched only when it carries the mark and is reserved for
+# this Sandbox's claim.
+pv="$(kc get pv "$PV" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}|{.spec.claimRef.namespace}|{.spec.claimRef.name}|{.status.phase}')" ||
+  die "could not read volume $PV; run setup.sh first"
+IFS='|' read -r mark claim_ns claim_name phase <<<"$pv"
+[[ "$mark" == "$SAMPLE" && "$claim_ns" == "$NAMESPACE" && "$claim_name" == "workspace-$SANDBOX" ]] ||
+  die "volume $PV is not this blueprint's volume for $NAMESPACE/workspace-$SANDBOX (managed-by '$mark', claimRef '$claim_ns/$claim_name'); not touching it"
 # After a stop the claim is gone and the volume is Released, still pointing at the old claim's uid.
 # Clearing that uid (not the name or namespace) lets the new claim of the same name bind.
 if [[ "$phase" == Released ]]; then
