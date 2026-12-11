@@ -169,7 +169,7 @@ mkdir -p ../../../tmp/rex
 ./scripts/setup.sh 2>&1 | tee ../../../tmp/rex/setup.log
 ```
 
-<!-- LIVE: fresh8 (clean.sh, then setup.sh on these files): setup.sh's output, abridged as before (the image build's own lines left out); step 5 now ends its association line with the association id, shown as a-<id> -->
+<!-- LIVE: fresh8 (clean.sh, then setup.sh on these files): setup.sh's output, abridged as before (the image build's own lines left out); step 5 now ends its association line with the association id, shown as a-<id>. Also replace, in the paragraph below the block, the tag (setup.sh's IMAGE= line) and the seconds of the first pull (step 7's "Ready N s after the Sandbox was created"). -->
 <details><summary>Output (abridged: the image build's own lines are left out)</summary>
 
 ```text
@@ -846,6 +846,7 @@ refused in Codex itself, and nothing reaches the gateway:
 
 ```bash
 kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /tmp && codex exec --skip-git-repo-check "Start two sub agents with your spawn_agent tool, one with model terra and one with model gpt-5.6-terra. Each replies with the single word pong. Report what each returned." < /dev/null 2>&1 | grep -E "Unknown model|pong" | cut -c1-160 | head -6'
+kubectl logs -n rex deploy/rex-gateway --since=3m | awk '/request gateway=/ {l = ""; for (i = 1; i <= NF; i++) if ($i ~ /^(http.path|http.status|agw.ai.original_model|gen_ai.request.model)=/) l = l " " $i; print substr(l, 2)}'
 ```
 
 <!-- LIVE: fresh8: that command's output (Codex's "Unknown model `terra` for spawn_agent" line, and the gpt-5.6-terra sub agent's pong), then the gateway's lines for it (only gpt-5.6-terra reaches the gateway) -->
