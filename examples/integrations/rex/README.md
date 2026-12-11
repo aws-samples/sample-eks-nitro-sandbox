@@ -169,58 +169,18 @@ mkdir -p ../../../tmp/rex
 ./scripts/setup.sh 2>&1 | tee ../../../tmp/rex/setup.log
 ```
 
+<!-- LIVE: fresh8 (clean.sh, then setup.sh on these files): setup.sh's output, abridged as before (the image build's own lines left out); step 5 now ends its association line with the association id, shown as a-<id> -->
 <details><summary>Output (abridged: the image build's own lines are left out)</summary>
 
 ```text
-== 1/7 checks
-account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context <KUBE_CONTEXT>, namespace rex, developer dev1
-  agent-sandbox controller agent-sandbox-controller:v1.0.10 (read, not changed)
-  Gateway API CRDs, agentgateway controller and GatewayClass agentgateway (read, not changed)
-  driver 3.6.0, node role arn:aws:iam::<ACCOUNT_ID>:role/<EFS_CSI_NODE_ROLE> (read, not changed)
-
-== 2/7 namespace
-namespace/rex created
-
-== 3/7 the workspace on S3 Files
-  file system fs-<id> is available
-  S3 Files file system fs-<id> is available, with its policy
-  access point rex-dev1 is available
-persistentvolume/rex-rex-dev1 created
-  developer dev1: access point fsap-<id>, volume rex-rex-dev1
-
-== 4/7 the image
-  created ECR repository rex (scan on push)
-  ...
-  pushed <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/rex:<TAG>
-  compressed size in ECR: 2.20 GB
-IMAGE=<ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/rex:<TAG>
-
-== 5/7 the AI gateway, and its Bedrock role through EKS Pod Identity
-  created role rex-bedrock
-serviceaccount/rex created
-  associated service account rex/rex-gateway with role rex-bedrock
-agentgatewayparameters.agentgateway.dev/rex-gateway created
-gateway.gateway.networking.k8s.io/rex-gateway created
-  gateway rex-gateway is Programmed; Service rex-gateway is ClusterIP; 24 model names
-
-== 6/7 SSH: the developer's key, and sshd inside the cluster only
-configmap/rex-dev1-ssh-keys created
-service/rex-dev1-ssh created
-
-== 7/7 the developer's pod
-sandbox.agents.x-k8s.io/rex-dev1 created
-  pod rex-dev1 Ready 235 s after the Sandbox was created, on node <NODE>
-[rex-pod 14:43:29] no saved state in /workspace/.rex-data: first start
-[rex-pod 14:43:29] machine-id 5083439927004e169d6183f65b251be4, host key SHA256:bulxaUZZ3Y888T83UmGwwaismosGzBx7Byyw7jqrIR8
-[rex-pod 14:43:31] sshd listening on 2222
-[rex-pod 14:43:31] Rex server started (pid 102), 2228 ms after the pod started
+TODO: output from the fresh run
 ```
 
 </details>
 
 `<TAG>` is the first 12 hex characters of a hash of the files in `image/`; for the files in this
-blueprint it is `106fb8a35e87`. The first start on a node that does not have the image yet
-includes the pull: 235 seconds here. The last lines come from the pod itself: a first start has no saved
+blueprint it is `TODO: tag from the fresh run`. The first start on a node that does not have the
+image yet includes the pull: `TODO` seconds here. The last lines come from the pod itself: a first start has no saved
 Rex state, so it makes a machine ID and an SSH host key, then starts sshd and the Rex server as
 uid 1000.
 
@@ -645,21 +605,15 @@ the [network policy](../../isolation/network-policy/README.md) blueprint shows h
 the developers' pods reach it.
 
 **Kiro CLI cannot use the gateway.** Kiro CLI 3.10.2 has a model option and no base URL,
-endpoint or provider option. Its chat options, from the image:
+endpoint or provider option. Its chat options, in the pod:
 
 ```bash
-docker run --rm --entrypoint bash <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/rex:<TAG> -c 'kiro-cli --version; kiro-cli chat --help | grep -i -E "url|endpoint|provider|base|model"'
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'kiro-cli --version; kiro-cli chat --help | grep -i -E "url|endpoint|provider|base|model"'
 ```
 
+<!-- LIVE: fresh8: that command's output -->
 ```text
-kiro-cli 3.10.2
-      --model <MODEL>
-          Current model to use
-          Allows the model to use any tool to run commands without asking for confirmation
-      --list-models
-          List available models and exit
-          Output format for list commands (used with --list-models and --list-sessions)
-          - auto:   Auto-detect based on output target (default)
+TODO: output from the fresh run
 ```
 
 It uses the models Kiro serves to a Kiro account. It stays in the image for a developer who has a Kiro
@@ -888,11 +842,15 @@ gets the same Bedrock model as its short name.
 
 **Codex sub agents need the long GPT names.** Codex checks a sub agent's model name against its own
 model catalog before it sends anything, so a sub agent on `terra`, `luna`, `astra` or `gpt-5.4` is
-refused in Codex itself, and nothing reaches the gateway. Codex 0.175.0, asked for a sub agent
-on `terra`, logs (abridged: the list of models goes on):
+refused in Codex itself, and nothing reaches the gateway:
 
+```bash
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'cd /tmp && codex exec --skip-git-repo-check "Start two sub agents with your spawn_agent tool, one with model terra and one with model gpt-5.6-terra. Each replies with the single word pong. Report what each returned." < /dev/null 2>&1 | grep -E "Unknown model|pong" | cut -c1-160 | head -6'
+```
+
+<!-- LIVE: fresh8: that command's output (Codex's "Unknown model `terra` for spawn_agent" line, and the gpt-5.6-terra sub agent's pong), then the gateway's lines for it (only gpt-5.6-terra reaches the gateway) -->
 ```text
-ERROR codex_core::tools::router: error=Unknown model `terra` for spawn_agent. Available models: gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5
+TODO: output from the fresh run
 ```
 
 Name Codex sub agents `gpt-5.6-terra`, `gpt-5.6-luna` or `gpt-6-astra`, which are in Codex's
@@ -1390,16 +1348,17 @@ Balancer, which has no healthy target while the pod is suspended.
 **Step 11: Rex features that help in the cloud.** Two need a change in the image, and this
 blueprint makes it; both are shown below and in Steps 9 and 10. Three need no change and are used
 from a Rex client connected through `connect.sh` (Rex for Mac, or the `rex` CLI on another
-machine); this page does not show them, and the table says what Rex's documentation says they do.
+machine); they were not tested here, because no Rex client was connected in the run, and the table
+gives what Rex's documentation says they do.
 The rest are left out, each for the reason in the table.
 
 | Feature | In this blueprint | Why |
 |---|---|---|
 | [Rex's agent skill](https://www.superlogical.com/rex/docs/automate/agent-skill) for Claude Code, OpenCode and Pi (Codex reads the same `~/.agents/skills`) | set up by the entrypoint on every start | A CLI in the pod can open a pane beside it, read another pane's screen, or start a dev server in a tab. Codex's hook is left out: Codex asks to approve a new hook, and its settings are local, so it would ask in every new pod. |
 | [Program resume](https://www.superlogical.com/rex/docs/customize/resume-rules) for Oh My Pi | a rule in `image/init.lua` | Oh My Pi reports its own `--restore` command; the rule trusts it for a session file in the developer's settings. Shown in Steps 9 and 10. |
-| [`rex open`](https://www.superlogical.com/rex/docs/reference/cli), and `BROWSER=rex-open` | no change needed; not shown here | A URL or file opened in the pod opens on the client's machine, so a sign-in page that a CLI opens (such as `kiro-cli login`) opens in the developer's browser. |
-| [`rex forward open`](https://www.superlogical.com/rex/docs/reference/cli) | no change needed; not shown here | Reaches a dev server in the pod, such as the Spring Boot app of Step 7 on port 8080, from the client's machine over the same SSH connection, with no second port-forward. |
-| [`rex cp`](https://www.superlogical.com/rex/docs/reference/cli) | no change needed; not shown here | Copies files to and from the pod over the same connection. A server started with `--no-fs` refuses it. |
+| [`rex open`](https://www.superlogical.com/rex/docs/reference/cli), and `BROWSER=rex-open` | not tested here: no Rex client was connected | Rex's documentation: A URL or file opened in the pod opens on the client's machine, so a sign-in page that a CLI opens (such as `kiro-cli login`) opens in the developer's browser. |
+| [`rex forward open`](https://www.superlogical.com/rex/docs/reference/cli) | not tested here: no Rex client was connected | Rex's documentation: Reaches a dev server in the pod, such as the Spring Boot app of Step 7 on port 8080, from the client's machine over the same SSH connection, with no second port-forward. |
+| [`rex cp`](https://www.superlogical.com/rex/docs/reference/cli) | not tested here: no Rex client was connected | Rex's documentation: Copies files to and from the pod over the same connection. A server started with `--no-fs` refuses it. |
 | `rex forward ssh-agent` | left out | It lets every program in the pod's terminals use the developer's SSH keys while it runs. A developer may choose it for one session; the blueprint does not turn it on. |
 | Tailscale (`--tailscale`, `rex tailscale`) | left out | It adds a way into the pod that is outside the blueprint's exposure: a `ClusterIP` Service, and the optional load balancer that admits only `SOURCE_RANGES`. |
 | `rex login-server` | left out | It signs people in to the accounts of a shared host; the pod has one account. |
