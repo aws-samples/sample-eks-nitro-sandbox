@@ -78,11 +78,9 @@ else
 fi
 
 say "6/7 SSH: the developer's key, and sshd inside the cluster only"
-if kc_present configmap "$SANDBOX-ssh-keys" -n "$NAMESPACE"; then
-  echo "  reusing ConfigMap $SANDBOX-ssh-keys"
-else
-  kc -n "$NAMESPACE" create configmap "$SANDBOX-ssh-keys" --from-file=authorized_keys="$SSH_PUBLIC_KEY_FILE"
-fi
+# The ConfigMap always holds the key file named in .env, so a changed file replaces the old key.
+kc -n "$NAMESPACE" create configmap "$SANDBOX-ssh-keys" --from-file=authorized_keys="$SSH_PUBLIC_KEY_FILE" \
+  --dry-run=client -o yaml | kc apply -f -
 kc_present service "$SANDBOX-ssh" -n "$NAMESPACE" || render "$SAMPLE_DIR/deploy/ssh-service.yaml" | kc create -f -
 
 say "7/7 the developer's pod"
