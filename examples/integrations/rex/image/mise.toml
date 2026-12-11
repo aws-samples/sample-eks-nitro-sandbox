@@ -1,4 +1,4 @@
-# Every language and build tool in the developer's pod, and the coding CLIs that use Amazon Bedrock,
+# Every language and build tool in the developer's pod, and the coding CLIs that call the AI gateway,
 # one version each. The Dockerfile pins the rest: Rex, Kiro CLI, the Docker CLI and Buildx.
 # The image build copies this file to /etc/mise/config.toml and runs `mise install`, so a version
 # change here is a new image (scripts/build-image.sh tags it by the hash of this file and the
@@ -23,6 +23,7 @@ claude = "2.1.341"
 codex = "0.175.0"
 opencode = "2.5.1"
 pi = "1.9.0"
+"github:can1357/oh-my-pi" = "19.5.0"   # Oh My Pi (omp); the Dockerfile checks the binary's SHA-256
 
 # Playwright, for headless Chromium (the browser is installed by the image build)
 "npm:playwright" = "1.65.2"

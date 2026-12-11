@@ -6,6 +6,18 @@
 rex.set("resume.trust.claude.dir", "/workspace")   -- reports through Rex's hook
 rex.set("resume.trust.pi.dir", "/workspace")       -- reports for itself
 
+-- Oh My Pi reports for itself too, as `<path of omp> --restore <session file>`. The path is the link
+-- the image puts first on PATH, /opt/rex/shims/omp, which stays the same when omp's version changes; a
+-- rule that names omp by its name does not trust that report. Its sessions are in the developer's
+-- settings on S3 Files (PI_CONFIG_DIR, set in the image), on a path with no symbolic link in it, so
+-- Rex's second check of the path, after it follows links, finds the same folder. The rule trusts that
+-- command only, for a session file there and a pane under /workspace; it matches the command it runs,
+-- so a pane that came back once comes back again.
+rex.set("resume.trust.omp", {
+  command = { "/opt/rex/shims/omp", "--restore", rex.match.under("/workspace/.home/omp/agent/sessions") },
+  dir     = "/workspace",
+})
+
 -- Programs that do not report yet: a detect rule restarts them in their "continue" mode, which opens
 -- the most recent conversation in that directory. Each rule also matches the command it runs, so a
 -- program that came back once comes back again after the next stop and start.

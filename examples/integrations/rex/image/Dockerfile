@@ -18,6 +18,10 @@ ARG REX_SHA256_ARM64=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d
 ARG KIRO_CLI_VERSION=3.10.2
 ARG KIRO_CLI_SHA256_AMD64=af99870412f40defdf81024a55464e7a6844d22840cc206fa87edb552d5e22d0
 ARG KIRO_CLI_SHA256_ARM64=c4fbbb7e18632c3fa054afcf00da84b0be42ef1fd82fc17dc37204d36e91424e
+# Oh My Pi's binary, which mise installs from its GitHub release (the version is in mise.toml): the
+# SHA-256 of the release assets omp-linux-x64 and omp-linux-arm64 of v19.5.0, checked after mise install.
+ARG OMP_SHA256_AMD64=121da09c31e57240efcad8d0de15bbd0f6274b8dc662eba7e37821d1f03424c9
+ARG OMP_SHA256_ARM64=133f47568ac5cdaa4490f1b4b4a62766a11f94d8674902efa518efcf77cc0345
 ARG DOCKER_VERSION=29.9.2
 ARG BUILDX_VERSION=0.39.1
 # Docker's release key (https://docs.docker.com/engine/install/debian/)
@@ -91,6 +95,11 @@ RUN mkdir -p /cache; \
     mise install; \
     test -z "$(mise ls --missing)" || { mise ls --missing; exit 1; }; \
     mise reshim; mise ls; \
+    case "$TARGETARCH" in amd64) s=$OMP_SHA256_AMD64 ;; arm64) s=$OMP_SHA256_ARM64 ;; esac; \
+    echo "$s  $(mise which omp)" | sha256sum -c -; omp --version; \
+    # omp reports its resume command with the path it finds itself at on PATH. /opt/rex/shims comes
+    # first on PATH, so the path is this link, whatever the version: init.lua's rule names it.
+    mkdir -p /opt/rex/shims; ln -s "$(mise which omp)" /opt/rex/shims/omp; \
     rm -rf /cache/* /root/.cache
 
 # Headless Chromium for Playwright, with the system libraries it needs.
@@ -145,7 +154,9 @@ COPY --chmod=0644 gradle/ /opt/rex/gradle/
 # starting models from .env (DEFAULT_MODEL, CODEX_MODEL). The coding CLIs ask the gateway for a model
 # by name. Claude Code sends its own ID for an alias (`opus` goes out as claude-opus-5-5), which the
 # gateway serves as a long name. ANTHROPIC_AUTH_TOKEN is not a credential: Claude Code needs a value to
-# send, and the gateway does not pass it on.
+# send, and the gateway does not pass it on. Oh My Pi keeps its settings and sessions in
+# /workspace/.home/omp, a path with no symbolic link in it, so the session file it reports to Rex is
+# the file Rex finds there (PI_CONFIG_DIR is a folder name under HOME; Pi does not read it).
 ENV HOME=/home/rex1 \
     REX_CONFIG=/opt/rex/init.lua \
     REX_RUNTIME_DIR=/home/rex1/.rex-run \
@@ -156,6 +167,8 @@ ENV HOME=/home/rex1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     DISABLE_AUTOUPDATER=1 \
     PI_SKIP_VERSION_CHECK=1 \
+    PI_CONFIG_FILES=/home/rex1/.config/omp/gateway.yml \
+    PI_CONFIG_DIR=../../workspace/.home/omp \
     GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig
 
 USER 1000:1000

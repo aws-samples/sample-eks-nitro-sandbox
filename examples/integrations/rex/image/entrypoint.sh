@@ -66,7 +66,8 @@ echo 'export PATH="/opt/rex/shims:$PATH"' >>"$HOME/.rex-pod-env"
 
 # --- HOME: local, with named configuration and session history kept on S3 Files ---------------
 mkdir -p "$HOME/.ssh" "$REX_RUNTIME_DIR" "$HOME/.config" "$HOME/.local/share" "$HOME/.codex" \
-  "$KEEP/claude" "$KEEP/pi/agent" "$KEEP/codex/sessions" "$KEEP/opencode" "$KEEP/kiro-cli" /tmp/kiro-sessions
+  "$KEEP/claude" "$KEEP/pi/agent" "$KEEP/omp/agent" "$KEEP/codex/sessions" "$KEEP/opencode" "$KEEP/kiro-cli" \
+  /cache/xdg/omp /tmp/kiro-sessions
 chmod 700 "$REX_RUNTIME_DIR" "$HOME/.ssh"
 link() { [[ -L "$2" ]] || ln -s "$1" "$2"; }
 link "$KEEP/pi" "$HOME/.pi"                                     # Pi settings and sessions
@@ -116,8 +117,8 @@ cat >"$HOME/.config/opencode/opencode.json" <<JSON
    "options": {"baseURL": "$G/v1", "apiKey": "not-a-key"},
    "models": {"terra": {"name": "terra"}, "luna": {"name": "luna"}, "astra": {"name": "astra"}, "gpt-5.4": {"name": "gpt-5.4"}}}}}
 JSON
-# Pi: its model file is written on every start (this file is the blueprint's).
-# Its other settings stay.
+# Pi and Oh My Pi: their model files are written on every start (these files are the blueprint's).
+# Their other settings stay.
 cat >"$KEEP/pi/agent/models.json" <<JSON
 {"providers": {"gateway": {"baseUrl": "$G", "api": "anthropic-messages", "apiKey": "not-a-key",
   "models": [{"id": "opus"}, {"id": "sonnet"}, {"id": "haiku"}]},
@@ -131,6 +132,43 @@ if jq --arg m "$ANTHROPIC_MODEL" '.defaultProvider = "gateway" | .defaultModel =
 else
   rm -f "$pi_settings.new"; log "Pi's settings.json is not JSON; left as it is"
 fi
+cat >"$KEEP/omp/agent/models.yml" <<YAML
+# Written by the pod's entrypoint on every start.
+providers:
+  gateway:
+    baseUrl: $G
+    api: anthropic-messages
+    auth: apiKey
+    apiKey: ANTHROPIC_AUTH_TOKEN
+    models:
+      - {id: opus}
+      - {id: sonnet}
+      - {id: haiku}
+  gateway-gpt:
+    baseUrl: $G/v1
+    api: openai-responses
+    auth: apiKey
+    apiKey: ANTHROPIC_AUTH_TOKEN
+    models:
+      - {id: terra}
+      - {id: luna}
+      - {id: astra}
+      - {id: gpt-5.4}
+YAML
+# An overlay (PI_CONFIG_FILES, set in the image) that every omp process reads above the developer's own
+# config.yml: each model role uses a gateway name, so no role reaches for a provider the pod cannot use.
+mkdir -p "$(dirname "$PI_CONFIG_FILES")"
+cat >"$PI_CONFIG_FILES" <<YAML
+modelRoles:
+  default: gateway/$ANTHROPIC_MODEL
+  smol: gateway/haiku
+  slow: gateway/opus
+  plan: gateway/opus
+update:
+  auto: false
+startup:
+  setupWizard: false   # its first step asks for a provider sign-in; the gateway needs none
+YAML
 [[ -s "$CLAUDE_CONFIG_DIR/.claude.json" ]] ||
   printf '{"hasCompletedOnboarding": true, "theme": "dark"}\n' >"$CLAUDE_CONFIG_DIR/.claude.json"
 # Claude Code's workspace trust, recorded in its own config as projects["<path>"].hasTrustDialogAccepted.
@@ -167,7 +205,7 @@ rex skill setup --agent claude >/dev/null || log "rex skill setup failed"
       continue
     fi
     printf ' %s="%s"' "$name" "$value"
-  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|GIT_CONFIG_GLOBAL)$' | sort)
+  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
   echo
 } >/tmp/sshd_config
 /usr/sbin/sshd -f /tmp/sshd_config -E /tmp/sshd.log || { log "sshd did not start"; cat /tmp/sshd.log; exit 1; }
