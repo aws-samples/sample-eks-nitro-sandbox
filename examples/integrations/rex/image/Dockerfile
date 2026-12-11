@@ -141,22 +141,22 @@ COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
 COPY --chmod=0644 gradle/ /opt/rex/gradle/
 
 # The run-time environment. A program Rex resumes gets the environment of a new terminal, so every
-# setting a CLI needs is here, not exported by hand. The Sandbox sets the Bedrock models from .env
-# (MODEL_ID, CODEX_MODEL), and setup.sh gives the pod's role that inference profile only.
+# setting a CLI needs is here, not exported by hand. The Sandbox sets the gateway's address and the
+# starting models from .env (DEFAULT_MODEL, CODEX_MODEL). The coding CLIs ask the gateway for a model
+# by name. Claude Code sends its own ID for an alias (`opus` goes out as claude-opus-5-5), which the
+# gateway serves as a long name. ANTHROPIC_AUTH_TOKEN is not a credential: Claude Code needs a value to
+# send, and the gateway does not pass it on.
 ENV HOME=/home/rex1 \
     REX_CONFIG=/opt/rex/init.lua \
     REX_RUNTIME_DIR=/home/rex1/.rex-run \
     REX_AUTOSTART=0 \
     DOCKER_HOST=unix:///var/run/docker/docker.sock \
     CLAUDE_CONFIG_DIR=/workspace/.home/claude \
-    CLAUDE_CODE_USE_BEDROCK=1 \
-    ANTHROPIC_MODEL=us.anthropic.claude-sonnet-5-5 \
+    ANTHROPIC_AUTH_TOKEN=not-a-key \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     DISABLE_AUTOUPDATER=1 \
-    CODEX_MODEL=openai.gpt-5.6-terra \
     PI_SKIP_VERSION_CHECK=1 \
-    GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig \
-    AWS_REGION=us-west-2
+    GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig
 
 USER 1000:1000
 WORKDIR /workspace

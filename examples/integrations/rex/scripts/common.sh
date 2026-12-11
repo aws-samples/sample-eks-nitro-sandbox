@@ -15,26 +15,57 @@ skip() { printf 'SKIPPED: %s\n' "$*" >&2; }
 load_env() {
   [[ -f "$SAMPLE_DIR/.env" ]] && { set -a; source "$SAMPLE_DIR/.env"; set +a; }
   : "${CLUSTER_NAME:=sandbox-demo}" "${AWS_REGION:=us-west-2}" "${NAMESPACE:=rex}" "${DEVELOPER:=dev1}"
-  : "${MODEL_ID:=us.anthropic.claude-sonnet-5-5}" "${CODEX_MODEL:=openai.gpt-5.6-terra}"
+  : "${DEFAULT_MODEL:=sonnet}" "${CODEX_MODEL:=gpt-5.6-terra}"
   : "${POD_CPU:=4}" "${POD_MEMORY:=8Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
   : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}"
+  [[ -z "${MODEL_ID:-}" ]] ||
+    die "MODEL_ID is no longer used: the gateway maps model names (deploy/models.yaml); set DEFAULT_MODEL to opus, sonnet or haiku"
   [[ "$DEVELOPER" =~ ^[a-z0-9]([a-z0-9-]{0,20}[a-z0-9])?$ ]] ||
     die "DEVELOPER '$DEVELOPER' must be lower case letters, digits and dashes, 22 characters at most"
   # These values are written into the pod's manifest (and from there into sshd's configuration), so
   # each is held to the characters its kind of value uses.
   [[ "$NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "NAMESPACE '$NAMESPACE' is not a Kubernetes namespace name"
   [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS_REGION '$AWS_REGION' is not a Region name"
-  local v
-  for v in MODEL_ID CODEX_MODEL; do
-    [[ "${!v}" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$ ]] || die "$v '${!v}' is not a Bedrock model or inference profile ID"
-  done
-  # The pod's role may invoke this one inference profile (deploy/bedrock-role-policy.json).
-  [[ "$MODEL_ID" =~ ^[a-z]+(-[a-z]+)?\.anthropic\. ]] ||
-    die "MODEL_ID '$MODEL_ID' is not an Anthropic inference profile ID such as us.anthropic.claude-sonnet-5-5"
+  # The CLIs ask the gateway for these names, so each must be one the gateway serves (deploy/models.yaml).
+  [[ "$DEFAULT_MODEL" =~ ^(opus|sonnet|haiku)$ ]] || die "DEFAULT_MODEL '$DEFAULT_MODEL' is not opus, sonnet or haiku"
+  [[ "$(awk -v m="    model: \"$CODEX_MODEL\"" '$0 == m {f = 1} f && /expression:/ {print; exit}' \
+      "$SAMPLE_DIR/deploy/models.yaml")" == *'"openai.'* ]] ||
+    die "CODEX_MODEL '$CODEX_MODEL' is not a GPT name in deploy/models.yaml, such as gpt-5.6-terra"
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
   [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
   export CLUSTER_NAME AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION" NAMESPACE DEVELOPER
   SANDBOX="rex-$DEVELOPER"; PV="rex-$NAMESPACE-$DEVELOPER"
+  # The blueprint's gateway: its Gateway, and the Deployment, Service and ServiceAccount the controller
+  # makes for it, are all named GATEWAY. Only its service account gets the Bedrock role.
+  GATEWAY=rex-gateway
+  GATEWAY_URL="http://$GATEWAY.$NAMESPACE.svc.cluster.local"
+}
+
+# The shared installs the gateway needs, at the versions the page was run with. They are read, never
+# changed; a missing one stops the script with the reader's step.
+GATEWAY_API_VERSION=v1.7.0
+AGENTGATEWAY_VERSION=v1.8.1
+check_gateway_installs() {
+  local missing="" crd
+  for crd in gateways.gateway.networking.k8s.io gatewayclasses.gateway.networking.k8s.io; do
+    kc_present crd "$crd" || missing+=" the Gateway API CRDs ($crd)"
+  done
+  for crd in agentgatewaymodels.agentgateway.dev agentgatewayparameters.agentgateway.dev; do
+    kc_present crd "$crd" || missing+=" the agentgateway CRDs ($crd)"
+  done
+  if [[ -z "$missing" ]]; then
+    kc_present gatewayclass agentgateway || missing+=" the agentgateway GatewayClass"
+  fi
+  if [[ -z "$missing" ]]; then
+    local ready
+    ready="$(kc -n agentgateway-system get deployment agentgateway -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" || ready=""
+    [[ "${ready:-0}" -ge 1 ]] || missing+=" a ready agentgateway controller in agentgateway-system"
+  fi
+  [[ -z "$missing" ]] || die "missing:$missing. This blueprint does not install shared controllers. Install them once, then run this again:
+  kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API_VERSION/standard-install.yaml
+  helm upgrade -i agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds --version $AGENTGATEWAY_VERSION --namespace agentgateway-system --create-namespace
+  helm upgrade -i agentgateway oci://cr.agentgateway.dev/charts/agentgateway --version $AGENTGATEWAY_VERSION --namespace agentgateway-system --wait"
+  echo "  Gateway API CRDs, agentgateway controller and GatewayClass agentgateway (read, not changed)"
 }
 
 # Every kubectl call names its context, so a context another session switches to is never used.
@@ -93,10 +124,30 @@ require_mark() { [[ "$2" == "$SAMPLE" ]] || die "$1 exists and is not marked Man
 # Render a file from deploy/ with the run's values.
 render() {
   sed -e "s|<NAMESPACE>|$NAMESPACE|g" -e "s|<AWS_REGION>|$AWS_REGION|g" -e "s|<DEVELOPER>|$DEVELOPER|g" \
-      -e "s|<ACCOUNT_ID>|${ACCOUNT_ID:-}|g" -e "s|<MODEL_ID>|$MODEL_ID|g" -e "s|<CODEX_MODEL>|$CODEX_MODEL|g" \
+      -e "s|<ACCOUNT_ID>|${ACCOUNT_ID:-}|g" -e "s|<DEFAULT_MODEL>|$DEFAULT_MODEL|g" -e "s|<CODEX_MODEL>|$CODEX_MODEL|g" \
+      -e "s|<GATEWAY_URL>|$GATEWAY_URL|g" \
       -e "s|<CPU>|$POD_CPU|g" -e "s|<MEMORY>|$POD_MEMORY|g" -e "s|<IMAGE>|${IMAGE:-}|g" \
       -e "s|<S3F_FS_ID>|${S3F_FS_ID:-}|g" -e "s|<S3F_AP_ID>|${S3F_AP_ID:-}|g" \
       -e "s|<SOURCE_RANGES>|${SOURCE_RANGES_YAML:-}|g" "$1"
+}
+
+# gateway_policy: the gateway role's policy, filled in from the name table, so the role may invoke
+# exactly the Bedrock models that deploy/models.yaml maps a name to: each US Claude inference profile,
+# its foundation models only through that profile, and each GPT model on Bedrock Mantle.
+gateway_policy() {
+  local ids profiles fms gpts
+  ids="$(sed -n "s/^ *expression: '\"\(.*\)\"'$/\1/p" "$SAMPLE_DIR/deploy/models.yaml" | sort -u)"
+  [[ -n "$ids" ]] || die "deploy/models.yaml maps no model"
+  ! grep -vE '^(us\.anthropic\.claude-|openai\.)[a-z0-9.-]+$' <<<"$ids" >&2 ||
+    die "deploy/models.yaml maps a model above that is neither a us.anthropic.claude-* profile nor an openai.* model; the policy covers only those"
+  profiles="$(grep '^us\.' <<<"$ids" | jq -R --arg p "arn:aws:bedrock:$AWS_REGION:$ACCOUNT_ID:inference-profile/" '$p + .' | jq -s -c .)"
+  fms="$(grep '^us\.' <<<"$ids" | jq -R '"arn:aws:bedrock:*::foundation-model/" + ltrimstr("us.")' | jq -s -c .)"
+  gpts="$(grep '^openai\.' <<<"$ids" | jq -R . | jq -s -c .)"
+  render "$SAMPLE_DIR/deploy/bedrock-role-policy.json" |
+    jq --argjson p "$profiles" --argjson f "$fms" --argjson g "$gpts" '
+      .Statement[0].Resource = $p | .Statement[1].Resource = $f |
+      .Statement[1].Condition.StringEquals["bedrock:InferenceProfileArn"] = $p |
+      .Statement[2].Condition.StringEquals["bedrock-mantle:Model"] = $g'
 }
 
 state_get() { [[ -f "$STATE_FILE" ]] && sed -n "s/^$1=//p" "$STATE_FILE" | tail -1 || true; }
@@ -132,6 +183,7 @@ wait_status() {
   done
   die "$what is $status after ten minutes, not $want"
 }
+
 
 # The namespace must exist and carry the blueprint's label before anything inside it is touched.
 require_namespace() {

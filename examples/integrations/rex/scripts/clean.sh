@@ -19,6 +19,12 @@ case "$label" in
   ABSENT) echo "  namespace $NAMESPACE is already gone" ;;
   "$SAMPLE")
     kc -n "$NAMESPACE" delete sandboxes --all --wait=true --timeout=300s || { skip "the Sandboxes"; rc=1; }
+    # The gateway first, so its controller does not make its Service and Deployment again.
+    if kc_present crd gateways.gateway.networking.k8s.io && kc_present crd agentgatewaymodels.agentgateway.dev; then
+      kc -n "$NAMESPACE" delete agentgatewaymodels.agentgateway.dev,gateways.gateway.networking.k8s.io,agentgatewayparameters.agentgateway.dev \
+        --all --wait=true --timeout=300s >/dev/null && echo "  deleted the gateway and its model names" ||
+        { skip "the gateway in $NAMESPACE"; rc=1; }
+    fi
     kc -n "$NAMESPACE" delete services,configmaps,serviceaccounts,persistentvolumeclaims --all --wait=true --timeout=300s >/dev/null ||
       { skip "objects in $NAMESPACE"; rc=1; }
     kc delete namespace "$NAMESPACE" --wait=true --timeout=300s || { skip "namespace $NAMESPACE"; rc=1; } ;;
@@ -37,10 +43,14 @@ fi
 say "4/6 the Pod Identity association and the role"
 # An association is deleted only when it carries the mark and points at this blueprint's role. When the
 # associations cannot be listed or one is left, the role stays too: it may still be in use.
-keep_role=0
-assoc="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
-  --service-account rex --query 'associations[].associationId' --output text)" ||
-  { skip "could not list the Pod Identity associations; the role stays"; rc=1; assoc=""; keep_role=1; }
+keep_role=0 assoc=""
+# The gateway proxy's service account holds the role; the developer's (rex) had it in earlier versions.
+for sa in "$GATEWAY" rex; do
+  found="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
+    --service-account "$sa" --query 'associations[].associationId' --output text)" ||
+    { skip "could not list the Pod Identity associations of $NAMESPACE/$sa; the role stays"; rc=1; keep_role=1; continue; }
+  assoc+=" $found"
+done
 for a in $assoc; do
   if ! found="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$a" \
       --query '[association.roleArn, association.tags.ManagedBy]' --output text)"; then

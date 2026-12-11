@@ -2,35 +2,40 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "InvokeTheConfiguredInferenceProfile",
+      "Sid": "InvokeTheMappedClaudeInferenceProfiles",
       "Effect": "Allow",
       "Action": [
         "bedrock:InvokeModel",
         "bedrock:InvokeModelWithResponseStream"
       ],
-      "Resource": "arn:aws:bedrock:<AWS_REGION>:<ACCOUNT_ID>:inference-profile/<MODEL_ID>"
+      "Resource": ["<PROFILE_ARNS>"]
     },
     {
-      "Sid": "ItsAnthropicModelsThroughThatProfileOnly",
+      "Sid": "TheirFoundationModelsThroughThoseProfilesOnly",
       "Effect": "Allow",
       "Action": [
         "bedrock:InvokeModel",
         "bedrock:InvokeModelWithResponseStream"
       ],
-      "Resource": "arn:aws:bedrock:*::foundation-model/anthropic.*",
+      "Resource": ["<FOUNDATION_MODEL_ARNS>"],
       "Condition": {
         "StringEquals": {
-          "bedrock:InferenceProfileArn": "arn:aws:bedrock:<AWS_REGION>:<ACCOUNT_ID>:inference-profile/<MODEL_ID>"
+          "bedrock:InferenceProfileArn": ["<PROFILE_ARNS>"]
         }
       }
     },
     {
-      "Sid": "OpenAIModelsOnBedrockMantleForCodex",
+      "Sid": "TheMappedGptModelsOnBedrockMantle",
       "Effect": "Allow",
       "Action": [
         "bedrock-mantle:CreateInference"
       ],
-      "Resource": "arn:aws:bedrock-mantle:<AWS_REGION>:<ACCOUNT_ID>:project/*"
+      "Resource": "arn:aws:bedrock-mantle:<AWS_REGION>:<ACCOUNT_ID>:project/*",
+      "Condition": {
+        "StringEquals": {
+          "bedrock-mantle:Model": ["<GPT_MODEL_IDS>"]
+        }
+      }
     }
   ]
 }

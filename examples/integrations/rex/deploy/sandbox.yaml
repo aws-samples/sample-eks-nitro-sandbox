@@ -32,7 +32,7 @@ spec:
         karpenter.sh/do-not-disrupt: "true"
     spec:
       runtimeClassName: isolated-sandbox
-      serviceAccountName: rex               # the Bedrock role, through EKS Pod Identity
+      serviceAccountName: rex               # no Pod Identity association: no AWS role
       automountServiceAccountToken: false   # nothing in the pod calls the Kubernetes API
       # Time for Rex to save its sessions and for the state to be copied to S3 Files.
       terminationGracePeriodSeconds: 60
@@ -87,10 +87,12 @@ spec:
         - name: rex
           image: <IMAGE>
           env:
-            - {name: AWS_REGION, value: "<AWS_REGION>"}
-            - {name: AWS_DEFAULT_REGION, value: "<AWS_REGION>"}
-            - {name: ANTHROPIC_MODEL, value: "<MODEL_ID>"}     # Claude Code, Pi and OpenCode
-            - {name: CODEX_MODEL, value: "<CODEX_MODEL>"}      # Codex, through Bedrock Mantle
+            # Every coding CLI that can calls the blueprint's AI gateway, inside the cluster, by model name
+            # (deploy/models.yaml). The pod has no AWS credentials of its own.
+            - {name: REX_GATEWAY_URL, value: "<GATEWAY_URL>"}
+            - {name: ANTHROPIC_BASE_URL, value: "<GATEWAY_URL>"}  # Claude Code, Anthropic Messages API
+            - {name: ANTHROPIC_MODEL, value: "<DEFAULT_MODEL>"}   # the session's starting model
+            - {name: CODEX_MODEL, value: "<CODEX_MODEL>"}         # Codex, OpenAI Responses API
           ports:
             - {name: ssh, containerPort: 2222}
           securityContext:
