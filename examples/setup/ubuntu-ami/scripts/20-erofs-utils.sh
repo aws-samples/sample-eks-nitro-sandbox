@@ -12,6 +12,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
+lock_require
 export DEBIAN_FRONTEND=noninteractive
 
 sudo apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends \

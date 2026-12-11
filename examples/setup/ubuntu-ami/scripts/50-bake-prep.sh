@@ -15,6 +15,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
+lock_require
 export DEBIAN_FRONTEND=noninteractive
 : "${STAGE_DIR:=/var/lib/ubuntu-ami-sample/stage}"
 # This deletes the build host's state; it must never run against a workstation checkout.

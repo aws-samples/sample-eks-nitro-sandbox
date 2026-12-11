@@ -72,7 +72,7 @@ _bundle_lock_read() {
       else if (val == "") exit 1
       else print val
     }
-  ' "$lock_file"
+  ' < "$lock_file"
 }
 
 # bundle_lock_field <lock-file> <id> <field> : same block-parsing convention as

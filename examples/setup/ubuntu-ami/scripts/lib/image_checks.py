@@ -198,9 +198,10 @@ def eif_kernel_release(data):
     The public EIF layout, big-endian: magic b".eif", version u16, flags u16, default_mem u64,
     default_cpus u64, reserved u16, num_sections u16, then 32 u64 section offsets and 32 u64
     section sizes. Each section starts with section_type u16, flags u16, section_size u64; type 1
-    is the kernel, a bzImage. Its setup header (magic b"HdrS" at 0x202) holds at 0x20E the offset,
-    less 0x200, of the kernel version string, "<release> (<builder>) #1 ..."; the release is its
-    first word."""
+    is the kernel. On x86_64 it is a bzImage: its setup header (magic b"HdrS" at 0x202) holds at 0x20E
+    the offset, less 0x200, of the kernel version string, "<release> (<builder>) #1 ..."; the release is
+    its first word. On arm64 it is an uncompressed Image: the release is the first word of its
+    "Linux version <release> (<builder>) ..." banner."""
     import struct
     require(len(data) >= 540 and data[:4] == b".eif", "latest.eif is not an Enclave Image File (no .eif magic)")
     nsec = struct.unpack(">H", data[26:28])[0]

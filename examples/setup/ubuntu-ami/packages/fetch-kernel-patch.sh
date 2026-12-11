@@ -19,6 +19,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../scripts/lib/common.sh"
+lock_require
 
 DEST="${1:-$RUNTIME_ARTIFACTS_DIR}"
 mkdir -p "$DEST"

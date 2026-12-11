@@ -740,6 +740,11 @@ echo "== 2c/5 a lost run id: clean.sh --list-runs (H2) =========================
 st lr; two_runs "$FAKE_AWS_STATE"
 rc=0; cl lr --list-runs || rc=$?
 check "ACCEPT --list-runs with no run id: every marked resource, grouped by RunId" 0 "$rc" "$WORK/lr.log" 'nothing was deleted'
+awk '{ print } !done && /^arch=/ { print; done = 1 }' "$SAMPLE/packages/sources.lock" > "$WORK/malformed.lock"
+! cmp -s "$SAMPLE/packages/sources.lock" "$WORK/malformed.lock"; ok "the malformed lock repeats a key (arch=)" $?
+rc=0; LOCK_FILE="$WORK/malformed.lock" cl lr-badlock --list-runs || rc=$?
+check "ACCEPT --list-runs with a malformed sources.lock: the clean up never reads the lock" 0 "$rc" "$WORK/lr-badlock.log" 'nothing was deleted'
+grep -q 'RunId\|^run testrun1:' "$WORK/lr-badlock.log"; ok "  ... and it still listed the runs" $?
 python3 - "$WORK/lr.log" <<'PY'; ok "  ... both runs, each with its instance, AMI, snapshots, SG, LT, bucket, both roles and node group" $?
 import re, sys
 text = open(sys.argv[1]).read()

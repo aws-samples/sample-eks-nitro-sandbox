@@ -212,6 +212,14 @@ ok "  ... exactly five install records, one per file" $?
 rc=0; LOCK="$WORK/locks/botharm/sources.lock" inst armwrong NODE_ARCH=amd64 || rc=$?
 check "REJECT the same lock under NODE_ARCH=amd64: its amd64 blocks pin a SHA-256 no file has" 1 "$rc" "$WORK/armwrong.log" 'lists runtime\.tar\.gz as [0-9a-f]{64}, not the bbbbbbbb'
 
+# A lock saved with CRLF line ends installs the same five files: the installer's own id iterator strips the CR too.
+mkdir -p "$WORK/locks/crlf"; cp -- "$WORK/lock/fixture-runtime-v1.pub" "$WORK/locks/crlf/"
+sed 's/$/\r/' "$GOOD_LOCK" > "$WORK/locks/crlf/sources.lock"
+rc=0; LOCK="$WORK/locks/crlf/sources.lock" inst crlf || rc=$?
+check "ACCEPT a CRLF sources.lock (the same five files)" 0 "$rc" "$WORK/crlf.log" 'installed from their public sources'
+[ "$(grep -c '^installed /' "$WORK/crlf/root/etc/ubuntu-ami-sample-manifest")" = 5 ]
+ok "  ... exactly five install records" $?
+
 echo
 echo "== 2/3 refusals before anything is installed ================================================"
 # case|VAR=value (one, or none)|lock (good when empty)|regex the log must match|description

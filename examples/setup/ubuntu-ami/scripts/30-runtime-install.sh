@@ -29,6 +29,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
+lock_require   # the lock is checked where it is read (a lookup below may be swallowed by `|| continue`)
 
 # containerd_verdict: read `containerd --version` on stdin and print one line saying the
 # version and whether it is in the range this sample is validated on. Returns 0 only for 2.1.x,
@@ -135,7 +136,7 @@ while IFS= read -r id; do
   [[ "$mode" =~ ^0[0-7]{3}$ ]] || die "sources.lock block $id install mode is not octal: $mode"
   [ -f "$NODE_FILES/$id" ] || die "no verified file for sources.lock block $id in $NODE_FILES"
   specs+=("$id $dest $mode")
-done < <(awk -F= '/^id=/ { id = substr($0, 4); if (!seen[id]++) print id }' "$LOCK_FILE")
+done < <(awk -F= '{ sub(/\r$/, "") } /^id=/ { id = substr($0, 4); if (!seen[id]++) print id }' < "$LOCK_FILE")
 [ "${#specs[@]}" -gt 0 ] || die "sources.lock names no file to install on the node"
 sudo install -d -m 0755 "$SYSROOT$NITRO_SANDBOX_IMAGE_DIR"
 for s in "${specs[@]}"; do

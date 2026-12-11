@@ -12,8 +12,8 @@ the 2.1.x to 2.3.x range this sample is validated on (scripts/30-runtime-install
 --check-containerd), both runtime handlers parsed from Canonical's containerd template and from
 containerd's own migrated dump, the one active kubelet endpoint at the CRI proxy, the kubelet-eks
 ordering drop-in and the cri-proxy unit (directives parsed, comments ignored), the shim config,
-the guest image layout, the guest kernel release inside the staged EIF (read from its bzImage
-header, equal to the pinned guest_kernel the AMI is tagged with), mkfs.erofs 1.8.10 with zstd as
+the guest image layout, the guest kernel release inside the staged EIF (read from the kernel section: a bzImage setup
+header on x86_64, the "Linux version" banner of the uncompressed Image on arm64; equal to the pinned guest_kernel the AMI is tagged with), mkfs.erofs 1.8.10 with zstd as
 a systemd service sees it, every file
 packages/sources.lock installs on the node at its path, mode and pinned SHA-256, the runtime
 release's signed manifest kept on the image (the manifest and its signature each a regular file at

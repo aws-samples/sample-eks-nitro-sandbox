@@ -75,15 +75,15 @@ done
 # A lock block with no arch=, or two blocks with one id for the architecture, is refused by both parsers.
 awk 'BEGIN{RS="";ORS="\n\n"} !(/\nid=runtime-release\n/ && /\narch=arm64\n/) { if (/\nid=runtime-release\n/) sub(/\narch=amd64/, ""); print }' "$LOCK" > "$WORK/no-arch.lock"
 t "REJECT the shell parser: a block with no arch= is not read for both" 1 'block id=runtime-release has arch=<missing>' \
-  common NODE_ARCH=arm64 LOCK_FILE="$WORK/no-arch.lock" -- 'echo reached'
+  common NODE_ARCH=arm64 LOCK_FILE="$WORK/no-arch.lock" -- 'lock_require; echo reached'
 sed 's/^arch=amd64$/arch=x86_64/' "$LOCK" > "$WORK/bad-arch.lock"
 t "REJECT an unknown arch= value in the shell parser" 1 'has arch=x86_64' \
-  common NODE_ARCH=amd64 LOCK_FILE="$WORK/bad-arch.lock" -- 'echo reached'
+  common NODE_ARCH=amd64 LOCK_FILE="$WORK/bad-arch.lock" -- 'lock_require; echo reached'
 awk 'BEGIN{RS="";ORS="\n\n"} {print} /^id=runtime-shim\n/ && /\narch=arm64\n/ {print}' "$LOCK" > "$WORK/dup-shim-shell.lock"
 t "REJECT two arm64 blocks with one id in the shell parser" 1 'two blocks with id=runtime-shim for arm64' \
-  common NODE_ARCH=arm64 LOCK_FILE="$WORK/dup-shim-shell.lock" -- 'echo reached'
+  common NODE_ARCH=arm64 LOCK_FILE="$WORK/dup-shim-shell.lock" -- 'lock_require; echo reached'
 t "ACCEPT the same duplicate lock for amd64 (the duplicate is arm64's)" 0 '^reached$' \
-  common NODE_ARCH=amd64 LOCK_FILE="$WORK/dup-shim-shell.lock" -- 'echo reached'
+  common NODE_ARCH=amd64 LOCK_FILE="$WORK/dup-shim-shell.lock" -- 'lock_require; echo reached'
 lf() { common NODE_ARCH="$1" LOCK_FILE="$LOCK" -- "lock_field $2 $3"; }
 t "ACCEPT amd64 reads the x86_64 runtime release" 0 '/0\.1\.4274\.0/x86_64/nitro-sandboxes-runtime\.tar\.gz$' lf amd64 runtime-release source
 t "ACCEPT arm64 reads the aarch64 runtime release" 0 '/0\.1\.4274\.0/aarch64/nitro-sandboxes-runtime\.tar\.gz$' lf arm64 runtime-release source
@@ -205,12 +205,12 @@ bl() { NODE_ARCH="$1" bash -c '. "$1/packages/lib/bundle-common.sh"; bundle_lock
 bi() { NODE_ARCH="$1" bash -c '. "$1/packages/lib/bundle-common.sh"; bundle_lock_ids "$2"' _ "$SAMPLE" "$2"; }
 for arch in amd64 arm64; do
   t "REJECT the shell parser: a repeated arch= in one block ($arch)" 1 'block id=runtime-shim repeats arch=' \
-    common NODE_ARCH=$arch LOCK_FILE="$WORK/rep-arch.lock" -- 'echo reached'
+    common NODE_ARCH=$arch LOCK_FILE="$WORK/rep-arch.lock" -- 'lock_require; echo reached'
   t "REJECT runtime_verify.py: a repeated arch= in one block ($arch)" 1 'block id=runtime-shim repeats arch=' plan $arch "$WORK/rep-arch.lock" 'len(p)'
   t "REJECT verify-image.py: a repeated arch= in one block ($arch)" 1 'block id=runtime-shim repeats arch=' vi $arch "$WORK/rep-arch.lock"
 done
 t "REJECT the shell parser: a repeated ref=" 1 'block id=linux-kernel-source repeats ref=' \
-  common LOCK_FILE="$WORK/rep-ref.lock" -- 'echo reached'
+  common LOCK_FILE="$WORK/rep-ref.lock" -- 'lock_require; echo reached'
 t "REJECT runtime_verify.py: a repeated ref=" 1 'block id=linux-kernel-source repeats ref=' plan amd64 "$WORK/rep-ref.lock" 'len(p)'
 t "REJECT verify-image.py: a repeated ref=" 1 'block id=linux-kernel-source repeats ref=' vi amd64 "$WORK/rep-ref.lock"
 t "REJECT bundle-common.sh: a repeated ref=" 2 'repeats ref=' bl amd64 "$WORK/rep-ref.lock" linux-kernel-source ref
@@ -256,7 +256,7 @@ print(r.lock_blocks(sys.argv[2])["runtime-release"].get("source", "<none>"))' "$
 vi_src() { NODE_ARCH=amd64 python3 -c 'import importlib.util, pathlib, sys
 s = importlib.util.spec_from_file_location("vi", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
 print(m.lock_blocks(pathlib.Path(sys.argv[2]))["runtime-release"].get("source", "<none>"))' "$HERE/verify-image.py" "$1"; }
-sh_src() { common NODE_ARCH=amd64 LOCK_FILE="$1" -- 'lock_field runtime-release source || echo "<none>"'; }
+sh_src() { common NODE_ARCH=amd64 LOCK_FILE="$1" -- 'lock_require; lock_field runtime-release source || echo "<none>"'; }
 bn_src() { local o rc=0; o="$(bl amd64 "$1" runtime-release source)" || rc=$?; case $rc in 0) echo "$o" ;; 1) echo "<none>" ;; *) return 1 ;; esac; }
 for p in sh_src bn_src rv_src vi_src; do
   t "ACCEPT $p: the real lock names the x86_64 runtime release source" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' "$p" "$LOCK"
@@ -327,6 +327,27 @@ for p in sh_src bn_src rv_src vi_src; do
   t "REJECT $p: invalid UTF-8 in a value" 1 'not valid UTF-8' "$p" "$WORK/bad-utf8-value.lock"
   t "REJECT $p: the surrogate-looking sequence ed a0 80" 1 'not valid UTF-8' "$p" "$WORK/surrogate.lock"
 done
+# A lock file literally named "-" is a file to all four readers (awk reads "-" as stdin unless it is fed by
+# redirection). Run in a folder holding only that file, with empty standard input.
+mkdir -p "$WORK/dash"; cp "$LOCK" "$WORK/dash/-"
+indash() { (cd "$WORK/dash" && "$@" < /dev/null); }
+for p in sh_src bn_src rv_src vi_src; do
+  t "ACCEPT $p: a lock file named '-' is read as a file" 0 '/x86_64/nitro-sandboxes-runtime\.tar\.gz$' indash "$p" -
+done
+# The lookups check the lock themselves (clean.sh sources common.sh and never reads it, so sourcing does not),
+# and a script that swallows a lookup failure calls lock_require first.
+t "REJECT lock_field on a malformed lock: rc 2, nothing printed" 2 'repeats ref=' \
+  common LOCK_FILE="$WORK/rep-ref.lock" -- 'lock_field linux-kernel-source ref'
+t "REJECT lock_ids_where on a malformed lock: rc 2" 2 'repeats ref=' \
+  common LOCK_FILE="$WORK/rep-ref.lock" -- 'lock_ids_where kind signed-archive'
+t "ACCEPT sourcing common.sh with a malformed lock (clean.sh does)" 0 '^sourced$' \
+  common LOCK_FILE="$WORK/rep-ref.lock" -- 'echo sourced'
+t "REJECT lock_require on a malformed lock" 1 'is malformed' \
+  common LOCK_FILE="$WORK/rep-ref.lock" -- 'lock_require; echo reached'
+for s in 20-erofs-utils.sh 30-runtime-install.sh 50-bake-prep.sh; do
+  t "ACCEPT scripts/$s calls lock_require right after sourcing common.sh" 0 '^1$' bash -c 'sed -n "/^\. \"\$HERE\/lib\/common.sh\"/{n;p;q}" "$1/$2" | grep -c "^lock_require"' _ "$HERE" "$s"
+done
+t "ACCEPT packages/fetch-kernel-patch.sh calls lock_require" 0 '^1$' bash -c 'grep -c "^lock_require" "$1/packages/fetch-kernel-patch.sh"' _ "$SAMPLE"
 t "REJECT verify-image.py: NODE_ARCH=aarch64" 1 'NODE_ARCH must be amd64 or arm64' vi aarch64 "$LOCK"
 t "ACCEPT verify-image.py reads the real lock (amd64)" 0 '^[0-9]+$' vi amd64 "$LOCK"
 t "REJECT verify-image.py: two arm64 blocks with one id" 1 'two blocks with id=runtime-shim for arm64' vi arm64 "$WORK/dup-shim.lock"

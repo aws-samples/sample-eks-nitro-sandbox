@@ -460,6 +460,7 @@ aws_err_is() {
 # nothing when the id or field is not found, so callers can fail closed rather than build
 # with an empty pin.
 lock_field() { # lock_field <id> <field>
+  lock_check || return 2
   local val
   val="$(awk -F= -v id="$1" -v field="$2" -v arch="$NODE_ARCH" '
     function flush() { if (bid == id && (barch == "all" || barch == arch) && bval != "") val = bval; bid = ""; barch = ""; bval = "" }
@@ -470,7 +471,7 @@ lock_field() { # lock_field <id> <field>
     $1 == "arch" { barch = substr($0, 6) }
     $1 == field { bval = substr($0, length(field) + 2) }
     END { flush(); print val }
-  ' "$LOCK_FILE")"
+  ' < "$LOCK_FILE")"
   [[ -n "$val" ]] || return 1
   printf '%s\n' "$val"
 }
@@ -479,6 +480,7 @@ lock_field() { # lock_field <id> <field>
 # (arch=all or arch=NODE_ARCH) whose <field> line is exactly <field>=<value> (for example
 # `lock_ids_where kind signed-archive`).
 lock_ids_where() { # lock_ids_where <field> <value>
+  lock_check || return 2
   awk -F= -v f="$1" -v want="$2" -v arch="$NODE_ARCH" '
     function flush() { if (bid != "" && hit && (barch == "all" || barch == arch)) print bid; bid = ""; barch = ""; hit = 0 }
     { sub(/\r$/, "") }   # one trailing CR, as the Python parsers strip
@@ -488,7 +490,7 @@ lock_ids_where() { # lock_ids_where <field> <value>
     $1 == "arch" { barch = substr($0, 6) }
     index($0, f "=") == 1 && substr($0, length(f) + 2) == want { hit = 1 }
     END { flush() }
-  ' "$LOCK_FILE"
+  ' < "$LOCK_FILE"
 }
 
 # lock_check: stop unless every block of LOCK_FILE names its architecture (arch=amd64, arm64 or all,
@@ -528,9 +530,13 @@ lock_check() {
     bid == "" { next }
     $1 == "arch" { barch = substr($0, 6) }
     END { flush(); exit bad }
-  ' "$LOCK_FILE"
+  ' < "$LOCK_FILE"
 }
-lock_check || die "$LOCK_FILE is malformed (see above)"
+# The lock is checked where it is read, not when this file is sourced: clean.sh sources this file and
+# never reads the lock, so a malformed lock must not stop a clean up. lock_field and lock_ids_where
+# check it on every call (and return 2 without output); a script that reads the lock any other way, or
+# that swallows a lookup failure with `|| continue`, calls lock_require first.
+lock_require() { lock_check || die "$LOCK_FILE is malformed (see above)"; }
 
 # verify_sha256 <file> <expected-sha256> : fail closed on any mismatch. No override flag:
 # a changed artifact aborts rather than silently entering the build.
