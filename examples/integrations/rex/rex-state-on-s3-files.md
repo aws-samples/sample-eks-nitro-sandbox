@@ -32,15 +32,15 @@ It runs and serves sessions, but saves none of them, and after a restart `rex ls
 The state directory then holds only two empty lock files, under `terminal/.locks` and
 `uploads/.locks`.
 
-The other link and rename calls Rex makes in its state directory are ones S3 Files supports. An
-`strace` of those calls (`link`, `linkat`, `symlink`, `symlinkat`, `rename`, `renameat`, `renameat2`), across
-a first start on an empty state directory and a restart that restores the sessions, shows:
+That link is the only one in the way. Across a first start on an empty state directory and a
+restart that restores the sessions, Rex's link and rename calls (`link`, `linkat`, `symlink`,
+`symlinkat`, `rename`, `renameat`, `renameat2`, as `strace` lists them) are:
 
 - one `linkat`, on the first start only, from `host-id-<n>.tmp` to `host-id`;
 - no hard link on the restart, which reads the existing `host-id`;
 - renames otherwise, of `runtime.json` and of files named `t<id>`, which S3 Files supports;
-- the symbolic links Rex creates (`symlinkat`) in the runtime directory (`REX_RUNTIME_DIR`), not in the
-  state directory.
+- symbolic links (`symlinkat`) in the runtime directory (`REX_RUNTIME_DIR`) only, not in the state
+  directory.
 
 ## Reproduce it
 
@@ -90,7 +90,7 @@ The blueprint keeps the live state directory on a local `emptyDir` and the persi
    directory to S3 Files: into a new directory first, then swapped into place, without hard links and
    without the per-process `.locks` directories.
 
-A start of a new pod on the saved state, from the pod's log and Rex's (abridged):
+When a new pod starts on the saved state, its log and Rex's read like this (abridged):
 
 ```text
 [rex-pod 17:54:41] restored 19 files (140 KiB) from /workspace/.rex-data

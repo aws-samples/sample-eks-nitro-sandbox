@@ -108,9 +108,9 @@ Where the pod keeps what:
 | `/workspace` | a static Amazon S3 Files volume (`Retain`) | The developer's projects, and under `/workspace/.home` each CLI's settings and session history. It outlives the pod and the `Sandbox`. |
 | `/data` | local `emptyDir` | The live Rex state, the pod's machine ID and SSH host key ([next section](#rex-state-on-local-disk-saved-at-shutdown)). |
 | `/home/rex1` (`HOME`) | local `emptyDir` | Generated configuration, with links into `/workspace/.home` for what must persist. |
-| `/cache`, `/tmp` | local `emptyDir` | Every runtime's cache and temporary directory: Go, `uv` and pip, Maven, Gradle, Cargo, npm, Playwright, mise. |
+| `/cache`, `/tmp` | local `emptyDir` | The runtimes' caches and temporary directories: Go, `uv` and pip, Maven, Gradle, Cargo, npm, mise. |
 
-The cache variables are set in the image and kept for login shells by
+Playwright's browser is installed in the image, under `/opt/ms-playwright`. The cache variables are set in the image and kept for login shells by
 `/etc/profile.d/rex-pod.sh`, and Gradle's project cache and build directories go to `/cache` too
 ([`image/gradle/`](image/gradle/gradle.properties)). Builds then write their downloads and
 intermediate files to local disk instead of S3 Files. What stays in a project is its own build
@@ -213,9 +213,9 @@ association, and the pod does not mount a service account token
 The image has no `aws` command. `setup.sh` stops if `rex` has an association that is not the
 blueprint's.
 
-The CLIs send a placeholder key (`ANTHROPIC_AUTH_TOKEN=not-a-key` for Claude Code,
-`"apiKey": "not-a-key"` for the others); it is not a secret and gives access to nothing. The
-gateway removes the `x-api-key` header, because Bedrock refuses a request that has it beside the
+Claude Code, OpenCode, Pi and Oh My Pi send a placeholder key (`ANTHROPIC_AUTH_TOKEN=not-a-key`
+for Claude Code and Oh My Pi, `"apiKey": "not-a-key"` for OpenCode and Pi); it is not a secret
+and gives access to nothing. The gateway removes the `x-api-key` header, because Bedrock refuses a request that has it beside the
 gateway's own SigV4 `Authorization` header.
 
 This blueprint adds no network policy, so a pod in the cluster can reach the gateway's Service;
@@ -242,24 +242,21 @@ providers use the short names, so a family that moves to a newer model needs no 
 A Claude Code, Pi or Oh My Pi pane that was never given a prompt has no session to report, and
 comes back as a shell in the same folder.
 
-**Claude Code** runs without the `ANTHROPIC_DEFAULT_*_MODEL` overrides: `/model opus` makes it send
-its own versioned ID, such as `claude-opus-5-5`, which the table's long names serve, and it shows
-no context-window warning. Setting the overrides to the short names would make the gateway alone
-decide the version, but Claude Code then warns that it does not recognize the model and assumes a
-context window of 1M tokens. A new project folder opens straight to Claude Code's prompt, with no
+**Claude Code** runs without the `ANTHROPIC_DEFAULT_*_MODEL` overrides: for `opus`, `sonnet` or
+`haiku` it sends its own versioned ID, such as `claude-opus-5-5`, for the main model and for sub
+agents, and the table's long names serve those IDs. A new project folder opens straight to Claude Code's prompt, with no
 "Do you trust the files in this folder?" question. The pod records Claude Code's trust for
 `/workspace` and the git repositories below it when it starts, and the image's `claude` shim
 ([`image/claude-shim.sh`](image/claude-shim.sh)) records it for the repository that holds the
 current folder, right before Claude Code starts.
 
-**Codex** starts on `gpt-5.6-terra` (`CODEX_MODEL`) rather than `terra`, because Codex prints
-"Model metadata for `terra` not found" for a name it does not know; the short GPT names still
-work as its main model and with `codex exec -m`. Codex chooses a sub agent's model from its own
-model catalog, which has the long GPT names and not the short ones: asked for a sub agent on
-`terra`, it uses `gpt-5.6-terra`. Its catalog also lists newer models that the gateway does not
-map, and the gateway answers a request for one of them with 404 `model_not_found`. Name Codex
-sub agents by the long names in the table, such as `gpt-5.6-terra`, `gpt-5.6-luna` or
-`gpt-6-astra`. On its first start Codex offers to move `gpt-5.6-terra` or `gpt-5.6-luna` to a newer
+**Codex** starts on `gpt-5.6-terra` (`CODEX_MODEL`), a name in Codex's own model catalog. The
+short GPT names work for its main model and with `codex exec -m`, but Codex checks a sub agent's
+model name against its catalog, which has the long GPT names and not the short ones, so name
+Codex sub agents by the long names in the table, such as `gpt-5.6-terra`, `gpt-5.6-luna` or
+`gpt-6-astra`. Codex picks sub-agent models from its own catalog, which also lists newer models
+that the gateway does not map; the gateway answers a request for one of them with 404
+`model_not_found`. On its first start Codex offers to move `gpt-5.6-terra` or `gpt-5.6-luna` to a newer
 model that the gateway does not serve, and the first Enter typed would accept it, so the pod's
 Codex configuration records the offer as seen (`[notice.model_migrations]`).
 
@@ -291,9 +288,9 @@ SIGTERM, and the new pod restores them before Rex starts. They differ in what ha
 | A change to `.env` or the image | applies at `start.sh` | does not apply: the `Sandbox` keeps its spec |
 | Use it for | a change to the pod, or a stop with no plan to come back soon | a schedule, such as nights and weekends |
 
-`spec.operatingMode` is a field of agent-sandbox v1.0.10. The four scripts take no input, wait a
-bounded time (five minutes for the pod to go, fifteen for it to come back and be Ready), and exit
-non-zero when the change does not happen in time. Run a second time, each one changes nothing:
+`spec.operatingMode` is a field of agent-sandbox v1.0.10. The four scripts take no input, bound each
+wait (five minutes for each wait for the pod to go, fifteen for each wait for it to come back and
+be Ready), and exit non-zero when the change does not happen in time. Run a second time, each one changes nothing:
 `stop.sh` reports the `Sandbox` gone, `start.sh` says the `Sandbox` exists, and `suspend.sh` and
 `resume.sh` say it is already suspended or already running.
 While the `Sandbox` is suspended, `start.sh` says so and points at `resume.sh`, and `connect.sh`
@@ -437,9 +434,8 @@ Each long name means exactly one model:
 | `gpt-5.4`, `gpt-5.4-2026-03-05`, `openai.gpt-5.4-2026-03-05` | `openai.gpt-5.4-2026-03-05` |
 
 The Claude models are the US cross-Region inference profiles. The GPT models are on Bedrock's
-OpenAI-compatible endpoint, Bedrock Mantle, which answers the Responses API for the dated
-`openai.gpt-5.4-2026-03-05` and not for the undated `openai.gpt-5.4`, so the undated ID is not in
-the table. Here is one entry:
+OpenAI-compatible endpoint, Bedrock Mantle; `gpt-5.4` maps to the dated
+`openai.gpt-5.4-2026-03-05`. Here is one entry:
 
 ```yaml
 apiVersion: agentgateway.dev/v1alpha1
@@ -472,9 +468,8 @@ spec:
 ```
 
 `match.model` is the name the CLI sends, and the transformation replaces it with the Bedrock
-model. A GPT entry has `endpointPreference: MantleOnly` and two more fields: in agentgateway
-v1.8.1, a GPT model with `MantleOnly` alone is sent to the Bedrock Runtime host, signed for
-`bedrock`, and refused with 401, so each GPT entry also names Mantle's host and signing service:
+model. A GPT entry has `endpointPreference: MantleOnly`, and, because agentgateway v1.8.1 needs
+them named, Mantle's host and signing service:
 
 ```yaml
   baseURL: https://bedrock-mantle.<AWS_REGION>.api.aws
@@ -505,6 +500,10 @@ Rex's resume rules in `init.lua` have a mistake.
 
 ## Quick start
 
+The scripts read `.env`. The `kubectl` commands below use the default namespace `rex` and the
+default developer `dev1`, whose pod is `rex-dev1`; if you changed `NAMESPACE` or `DEVELOPER`,
+replace them.
+
 **Step 1: Configure `.env` and run setup.** `setup.sh` checks the cluster and the shared installs,
 creates the S3 Files workspace, builds and pushes the image, creates the AI gateway, its name
 table and its Bedrock role, adds sshd's `ClusterIP` Service and starts the developer's pod.
@@ -530,8 +529,8 @@ the node's name):
 
 A first start has no saved Rex state, so the pod makes a machine ID and an SSH host key, then
 starts sshd and the Rex server as `rex1`. A first start on a node includes the pull of the image
-([Good to know](#good-to-know)). `setup.sh` run again builds and pushes the image, applies the table,
-and leaves a running pod as it is.
+([Good to know](#good-to-know)). `setup.sh` run again builds and pushes the image only when
+its tag is not in ECR yet, applies the table, and leaves a running pod as it is.
 
 **Step 2: Connect from Rex for Mac.** [`scripts/connect.sh`](scripts/connect.sh) forwards a port
 on `127.0.0.1` of your Mac to sshd's `ClusterIP` Service. Leave it running, and in Rex for Mac
