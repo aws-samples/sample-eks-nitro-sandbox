@@ -37,6 +37,16 @@ IMAGE="$(sed -n 's/^IMAGE=//p' "$TMP_DIR/build-image.out" | tail -1)"
 say "5/7 the Bedrock role, through EKS Pod Identity"
 if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
   require_mark "role $ROLE_NAME" "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/role.json")"
+  # A reused role gets this blueprint's trust policy back, and may hold nothing but its own policy.
+  attached="$(aws iam list-attached-role-policies --role-name "$ROLE_NAME" --query 'AttachedPolicies[].PolicyArn' --output text)" ||
+    die "could not list the policies attached to role $ROLE_NAME"
+  [[ -z "$attached" ]] || die "role $ROLE_NAME has attached policies ($attached); this blueprint gives it only its own inline policy"
+  inline="$(aws iam list-role-policies --role-name "$ROLE_NAME" --query 'PolicyNames' --output text)" ||
+    die "could not list the inline policies of role $ROLE_NAME"
+  [[ -z "$inline" || "$inline" == bedrock-invoke ]] ||
+    die "role $ROLE_NAME has inline policies other than bedrock-invoke ($inline); not reusing it"
+  aws iam update-assume-role-policy --role-name "$ROLE_NAME" \
+    --policy-document "file://$SAMPLE_DIR/deploy/pod-identity-trust.json"
   echo "  reusing role $ROLE_NAME"
 else
   aws iam create-role --role-name "$ROLE_NAME" \
@@ -57,8 +67,11 @@ if [[ "$assoc" == None ]]; then
     --tags ManagedBy="$SAMPLE",auto-delete=no >/dev/null
   echo "  associated service account $NAMESPACE/rex with role $ROLE_NAME"
 else
-  arn="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$assoc" \
-    --query association.roleArn --output text)"
+  found="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$assoc" \
+    --query '[association.roleArn, association.tags.ManagedBy]' --output text)" ||
+    die "could not read the Pod Identity association $assoc"
+  read -r arn mark <<<"$found"
+  require_mark "Pod Identity association $assoc" "$mark"
   [[ "$arn" == "arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME" ]] ||
     die "service account $NAMESPACE/rex is associated with $arn, not role $ROLE_NAME"
   echo "  reusing the Pod Identity association $assoc"

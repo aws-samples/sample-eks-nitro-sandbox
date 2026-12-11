@@ -35,20 +35,28 @@ if kc_present pv "$PV"; then
 fi
 
 say "4/6 the Pod Identity association and the role"
+# An association is deleted only when it carries the mark and points at this blueprint's role. When the
+# associations cannot be listed or one is left, the role stays too: it may still be in use.
+keep_role=0
 assoc="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
   --service-account rex --query 'associations[].associationId' --output text)" ||
-  { skip "could not list the Pod Identity associations"; rc=1; assoc=""; }
+  { skip "could not list the Pod Identity associations; the role stays"; rc=1; assoc=""; keep_role=1; }
 for a in $assoc; do
-  arn="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$a" \
-    --query association.roleArn --output text)"
-  if [[ "$arn" == "arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME" ]]; then
+  if ! found="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$a" \
+      --query '[association.roleArn, association.tags.ManagedBy]' --output text)"; then
+    skip "could not read association $a"; rc=1; keep_role=1; continue
+  fi
+  read -r arn mark <<<"$found"
+  if [[ "$arn" == "arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME" && "$mark" == "$SAMPLE" ]]; then
     aws eks delete-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$a" >/dev/null &&
-      echo "  deleted Pod Identity association $a" || { skip "association $a"; rc=1; }
+      echo "  deleted Pod Identity association $a" || { skip "association $a"; rc=1; keep_role=1; }
   else
-    skip "association $a points at $arn, not this blueprint's role"; rc=1
+    skip "association $a points at $arn with ManagedBy=$mark, not this blueprint's; left as it is"; rc=1; keep_role=1
   fi
 done
-if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
+if [[ $keep_role == 1 ]]; then
+  skip "role $ROLE_NAME stays while an association may still use it"
+elif aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
   if [[ "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/role.json")" == "$SAMPLE" ]]; then
     aws iam delete-role-policy --role-name "$ROLE_NAME" --policy-name bedrock-invoke 2>/dev/null
     aws iam delete-role --role-name "$ROLE_NAME" && echo "  deleted role $ROLE_NAME" || { skip "role $ROLE_NAME"; rc=1; }
