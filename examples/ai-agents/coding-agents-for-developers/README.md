@@ -84,7 +84,7 @@ the images record what they installed.
 
 | File | What it is |
 |---|---|
-| [`app/`](app/) | The web app: the server ([`server/`](app/server/)) and the xterm.js UI ([`public/`](app/public/)), and its [`Dockerfile`](app/Dockerfile) |
+| [`app/`](app/) | The web app: the server ([`server/`](app/server/)) and the xterm.js UI ([`public/`](app/public/)), its [`Dockerfile`](app/Dockerfile), and an offline check that an oversize browser frame does not stop the app ([`test/oversize-frame.test.mjs`](app/test/oversize-frame.test.mjs); run `npm install --omit=dev && node --test test/oversize-frame.test.mjs` in `app/`) |
 | [`images/base/`](images/base/) | The shared base image: the S3 Files mount helper, tmux, git, the GitHub CLI, [`session-entrypoint.sh`](images/base/session-entrypoint.sh), [`session-stop.sh`](images/base/session-stop.sh), and [`session-bridge/`](images/base/session-bridge/main.go), the small server that gives the app the session's terminal, with [`bridge-supervise.sh`](images/base/bridge-supervise.sh), which restarts it if it exits |
 | [`images/<cli>/`](images/) | One Dockerfile per CLI, each `FROM` the base |
 | [`deploy/sandbox-template.yaml`](deploy/sandbox-template.yaml) | The per-CLI `SandboxTemplate` and `SandboxWarmPool` |
