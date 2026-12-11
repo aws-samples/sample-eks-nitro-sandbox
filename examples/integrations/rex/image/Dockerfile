@@ -99,6 +99,13 @@ RUN apt-get update; \
     rm -rf /var/lib/apt/lists/* /cache/* /root/.cache; \
     chmod -R a+rX /opt/ms-playwright
 
+# The playwright package, for a script in any project with no install of its own. Node.js looks for a
+# package in node_modules of the script's folder and of each folder above it, up to /node_modules, for
+# require() and import alike (NODE_PATH serves require() only). A project's own node_modules still
+# comes first. The link follows the version in mise.toml.
+RUN ln -s "$(mise where npm:playwright)/node_modules" /node_modules; \
+    cd /tmp; node -e "require('playwright')"; node --input-type=module -e "import 'playwright'"
+
 # Kiro CLI, pinned, checked against the SHA-256 in its release manifest. It signs in with the
 # developer's own Kiro account, not through Amazon Bedrock.
 RUN case "$TARGETARCH" in amd64) a=x86_64 s=$KIRO_CLI_SHA256_AMD64 ;; arm64) a=aarch64 s=$KIRO_CLI_SHA256_ARM64 ;; esac; \
