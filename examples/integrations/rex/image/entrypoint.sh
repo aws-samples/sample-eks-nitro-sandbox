@@ -175,8 +175,12 @@ YAML
 # A record for /workspace covers the folders under it; a git repository is keyed on its own root, so
 # rex-trust records each repository under /workspace too: here at start, and from the claude shim on PATH.
 /opt/rex/rex-trust.sh
-# Rex's hook for Claude Code, which reports the session so Rex can resume it. Idempotent.
-rex skill setup --agent claude >/dev/null || log "rex skill setup failed"
+# Rex's skill, which teaches a coding CLI the rex commands (open a pane beside it, read another pane's
+# screen, start a dev server in a tab), and Rex's hook for Claude Code, which reports the session so Rex
+# can resume it. Claude Code's are in CLAUDE_CONFIG_DIR on S3 Files; OpenCode and Pi read the shared
+# ~/.agents/skills, which Codex reads too. Codex's own hook is left out: Codex asks the developer to
+# approve a new hook, and its settings are local, so it would ask again in every new pod. Idempotent.
+rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "rex skill setup failed"
 
 # --- sshd on 2222, key-only, as this user ------------------------------------------------------
 # An SSH shell does not inherit the container's environment, so the variables the tools need are
