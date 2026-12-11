@@ -49,6 +49,10 @@ mkdir -p "$HOME/.kiro"; link /tmp/kiro-sessions "$HOME/.kiro/sessions"   # its s
 # Claude Code and git take their directory or file from a variable (set in the image), so they write
 # there directly rather than replace a link to a file.
 [[ -e "$GIT_CONFIG_GLOBAL" ]] || : >"$GIT_CONFIG_GLOBAL"
+# Gradle's per-project cache and build directories on local disk, not in the project on S3 Files.
+mkdir -p "$GRADLE_USER_HOME/init.d"
+cp /opt/rex/gradle/gradle.properties "$GRADLE_USER_HOME/gradle.properties"
+cp /opt/rex/gradle/rex-build-dir.init.gradle.kts "$GRADLE_USER_HOME/init.d/"
 
 # Each CLI on Amazon Bedrock, with the pod's EKS Pod Identity credentials and no key.
 cat >"$HOME/.codex/config.toml" <<TOML

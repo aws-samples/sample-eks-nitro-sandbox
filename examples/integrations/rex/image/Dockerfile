@@ -138,6 +138,7 @@ RUN rm -f /etc/machine-id; ln -s /data/machine-id /etc/machine-id
 COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 
 COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh /opt/rex/
+COPY --chmod=0644 gradle/ /opt/rex/gradle/
 
 # The run-time environment. A program Rex resumes gets the environment of a new terminal, so every
 # setting a CLI needs is here, not exported by hand. The Bedrock models can be changed in the Sandbox.
