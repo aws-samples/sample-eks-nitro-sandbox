@@ -14,7 +14,7 @@ log() { echo "[rex-pod $(date -u +%H:%M:%S)] $*"; }
 T0=$(date +%s%N)
 ms() { echo $(( ($(date +%s%N) - T0) / 1000000 )); }
 # The pod has terminationGracePeriodSeconds 60: up to REX_STOP_SECONDS for Rex to save its sessions,
-# then up to SAVE_SECONDS for the copy to S3 Files.
+# then up to SAVE_SECONDS (and 2 s to kill it) for the whole save to S3 Files: 52 s at most.
 REX_STOP_SECONDS=30 SAVE_SECONDS=20
 REX=""
 # A SIGTERM before the Rex server runs has nothing new to save: the saved copy stays as it is.
@@ -22,8 +22,19 @@ trap 'log "SIGTERM before the Rex server started: nothing to save"; exit 0' TERM
 
 # --- restore -----------------------------------------------------------------------------------
 # A save that stopped between its two renames leaves only $SAVED.old: that is the last good copy.
-[[ ! -e "$SAVED" && -d "$SAVED.old" ]] && SAVED_FROM="$SAVED.old" || SAVED_FROM="$SAVED"
-if [[ -d "$SAVED_FROM" && -n "$(ls -A "$SAVED_FROM" 2>/dev/null)" ]]; then
+# Put it back under its own name first, so the next save, which removes $SAVED.old, cannot remove it.
+if [[ ! -e "$SAVED" && -d "$SAVED.old" ]]; then
+  mv "$SAVED.old" "$SAVED" || { log "could not move $SAVED.old back to $SAVED; stopping"; exit 1; }
+  log "the last save stopped between its renames; $SAVED.old is $SAVED again"
+fi
+SAVED_FROM="$SAVED"
+# A saved copy that cannot be read is not a first start: stop rather than start empty and save over it.
+saved_entries=""
+if [[ -e "$SAVED_FROM" ]]; then
+  saved_entries="$(ls -A "$SAVED_FROM")" ||
+    { log "could not read $SAVED_FROM; stopping, the saved copy is unchanged"; exit 1; }
+fi
+if [[ -n "$saved_entries" ]]; then
   # A partial restore must not start a server whose next save would replace the good copy.
   # Copy what is inside the saved copy, not the directory itself: $LIVE is the root of an emptyDir
   # owned by root, and rex1 may write into it but not set its times, so `cp -a "$SAVED_FROM/."` fails.
@@ -144,8 +155,7 @@ save() {
   local t=$(date +%s%N) new="$SAVED.new"
   fail() { rm -rf "$new"; log "save failed: $1; the previous copy in $SAVED is unchanged"; return 1; }
   rm -rf "$new" && mkdir -p "$new" || { fail "could not prepare $new"; return 1; }
-  timeout "$SAVE_SECONDS" cp -a --no-preserve=links "$LIVE/." "$new/" ||
-    { fail "the copy did not finish within $SAVE_SECONDS s"; return 1; }
+  cp -a --no-preserve=links "$LIVE/." "$new/" || { fail "the copy failed"; return 1; }
   find "$new" -depth -type d -name .locks -exec rm -rf {} + || { fail "could not drop the lock directories"; return 1; }
   rm -rf "$SAVED.old" || { fail "could not remove $SAVED.old"; return 1; }
   if [[ -d "$SAVED" ]]; then mv "$SAVED" "$SAVED.old" || { fail "could not move the previous copy aside"; return 1; }; fi
@@ -155,6 +165,19 @@ save() {
   fi
   rm -rf "$SAVED.old"
   log "saved $(find "$SAVED" -type f | wc -l) files to $SAVED in $(( ($(date +%s%N) - t) / 1000000 )) ms"
+}
+# The whole save, every step of it, within SAVE_SECONDS (and 2 s more to kill what is left). Stopping
+# it at any point keeps a complete copy: the previous one in $SAVED, or in $SAVED.old between the two
+# renames, which the next start moves back.
+export -f log save
+export SAVED LIVE
+save_within() {
+  local rc=0
+  timeout -k 2 "$SAVE_SECONDS" bash -c save || rc=$?
+  if (( rc == 124 || rc == 137 )); then
+    log "save did not finish within $SAVE_SECONDS s and was stopped; the last complete copy is kept"
+  fi
+  return "$rc"
 }
 
 on_term() {
@@ -171,7 +194,7 @@ on_term() {
   fi
   wait "$REX"; rc=$?
   log "Rex exited with $rc after $(( ($(date +%s%N) - t) / 1000000 )) ms"
-  save; rc=$?
+  save_within; rc=$?
   kill -TERM "$(cat /tmp/sshd.pid 2>/dev/null)" 2>/dev/null
   exit "$rc"
 }
@@ -181,5 +204,5 @@ REX=$!
 log "Rex server started (pid $REX), $(ms) ms after the pod started"
 wait "$REX"; rc=$?
 log "Rex stopped on its own with $rc"
-save
+save_within
 exit "$rc"
