@@ -260,6 +260,21 @@ RUN_SCOPE_KEYS="RUN_ID RESOURCE_PREFIX NODEGROUP_NAME NAMESPACE CLUSTER_NAME AWS
 # no_nul <file>: 0 when <file> holds no NUL byte. Bash drops a NUL from a $(...) value, so a state
 # file read that way must be checked first: RUN_ID=te<NUL>strun1 would otherwise read as testrun1.
 no_nul() { [ "$(LC_ALL=C tr -d '\0' < "$1" | wc -c)" = "$(wc -c < "$1")" ]; }
+# state_value <file> <line prefix, e.g. RUN_ID= or 'export STAGE_BUCKET='>: print the value of a
+# single-value state line. Returns 0 with the value, 1 (nothing printed) when the file or the line
+# is absent, and 2 (with the reason on stderr) when the file holds a NUL byte or the line appears more
+# than once: a repeated line makes the value ambiguous whichever copy is right. Callers stop on 2.
+state_value() {
+  local f="$1" p="$2" n
+  [ -f "$f" ] || return 1
+  no_nul "$f" || { echo "FATAL: $f contains a NUL byte; refusing to read ${p%=} from it. Nothing was changed." >&2; return 2; }
+  n=$(awk -v p="$p" 'index($0, p) == 1 { c++ } END { print c + 0 }' "$f")
+  case "$n" in
+    0) return 1 ;;
+    1) awk -v p="$p" 'index($0, p) == 1 { print substr($0, length(p) + 1) }' "$f" ;;
+    *) echo "FATAL: $f has $n ${p%=} lines; it names that value once. Refusing to act on it. Nothing was changed." >&2; return 2 ;;
+  esac
+}
 check_run_record() {
   local f="$RUN_STATE_DIR/run-state.env" k got keys="${*:-$RUN_RECORD_KEYS}"
   [ -f "$f" ] || die "run $RUN_ID has no record at $f: RUN_ID=<id> only resumes a run this checkout started (leave RUN_ID unset for a new run). Nothing was changed."
@@ -303,7 +318,9 @@ load_run_id() {
   fi
   [ -f "$RUN_STATE_FILE" ] || return 1
   no_nul "$RUN_STATE_FILE" || die "run state $RUN_STATE_FILE contains a NUL byte; refusing to read a run id from it. Nothing was changed."
-  v=$(sed -n 's/^RUN_ID=//p' "$RUN_STATE_FILE" | tail -n 1)
+  local rc=0
+  v=$(state_value "$RUN_STATE_FILE" RUN_ID=) || rc=$?
+  [ "$rc" != 2 ] || exit 1   # state_value printed why
   valid_run_id "$v" || die "run state $RUN_STATE_FILE has no valid RUN_ID line"
   RUN_ID=$v
 }

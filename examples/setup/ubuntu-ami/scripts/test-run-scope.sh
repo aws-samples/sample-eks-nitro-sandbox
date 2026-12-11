@@ -859,12 +859,24 @@ mkdir -p "$ISSUE10_RUN_DIR/out"; printf 'RUN_ID=te\000strun1\n' > "$ISSUE10_RUN_
 cl_refused cl-nul-pointer "REJECT clean.sh when the run-state pointer's RUN_ID holds a NUL byte" \
   'run state .* contains a NUL byte' --delete-aws-resources
 rm -f "$ISSUE10_RUN_DIR/out/run-state.env"
+# A pointer that names two run ids is ambiguous: clean.sh would have acted on the last one.
+printf 'RUN_ID=testrun1\nRUN_ID=testrun2\n' > "$ISSUE10_RUN_DIR/out/run-state.env"
+cl_refused cl-dup-pointer "REJECT clean.sh when the run-state pointer names two run ids" \
+  'run-state.env has 2 RUN_ID lines' --delete-aws-resources
+rm -f "$ISSUE10_RUN_DIR/out/run-state.env"
+# stage.env with a repeated STAGE_BUCKET line: its name is not used, and the bucket is still found by its tags.
+printf 'export STAGE_BUCKET=ubuntu-ami-sample-stage-other-abcdef\nexport STAGE_BUCKET=ubuntu-ami-sample-stage-testrun1-abcdef\n' > "$RD/stage.env"
+st cl-dup-stage; two_runs "$FAKE_AWS_STATE"
+rc=0; cl cl-dup-stage --dry-run --run-id testrun1 || rc=$?
+check "ACCEPT clean.sh --dry-run with a repeated STAGE_BUCKET line: the recorded name is not used" 0 "$rc" "$WORK/cl-dup-stage.log" 'repeated STAGE_BUCKET line; its bucket name is not used'
+! grep -q 'ubuntu-ami-sample-stage-other-abcdef' "$WORK/cl-dup-stage.log"; ok "  ... and the other name in it is not listed" $?
+rm -f "$RD/stage.env"
 # stage.env with a NUL: its bucket name is not used, the clean up says so, and the bucket is still found by its tags.
 printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
 printf 'export STAGE_BUCKET=ubuntu-ami-sample-stage-test\000run1-abcdef\n' > "$RD/stage.env"
 st cl-nul-stage; two_runs "$FAKE_AWS_STATE"
 rc=0; cl cl-nul-stage --dry-run --run-id testrun1 || rc=$?
-check "ACCEPT clean.sh --dry-run with a NUL in stage.env: the recorded bucket name is not used" 0 "$rc" "$WORK/cl-nul-stage.log" 'stage.env contains a NUL byte; its bucket name is not used'
+check "ACCEPT clean.sh --dry-run with a NUL in stage.env: the recorded bucket name is not used" 0 "$rc" "$WORK/cl-nul-stage.log" 'stage.env holds a NUL byte or a repeated STAGE_BUCKET line; its bucket name is not used'
 grep -q 'ubuntu-ami-sample-stage-testrun1-abcdef' "$WORK/cl-nul-stage.log"; ok "  ... and the run's bucket is still listed, found by its tags" $?
 rm -f "$RD/stage.env"
 printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"

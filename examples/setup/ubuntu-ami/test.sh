@@ -277,7 +277,8 @@ assert "the sandbox pod runs the guest kernel $GUEST_KERNEL, not the host's" $([
 # The AMI says which guest kernel it boots (GuestKernelRelease, tagged with BtfValidated=true once
 # verify-image.py read that release out of the staged EIF); the pod must report exactly that.
 # A run with no AMI_ID in its record, or a read that fails, is "could not determine": it fails.
-ami_id=$(sed -n 's/^AMI_ID=//p' "$RUN_STATE_DIR/run-state.env" 2>/dev/null | tail -n 1)
+__amirc=0; ami_id=$(state_value "$RUN_STATE_DIR/run-state.env" AMI_ID=) || __amirc=$?
+[ "$__amirc" != 2 ] || exit 1   # a repeated AMI_ID line: state_value printed why
 ami_guest=""
 if [[ "$ami_id" =~ ^ami-[0-9a-f]+$ ]]; then
   ami_guest=$(aws ec2 describe-images --region "$AWS_REGION" --image-ids "$ami_id" --output json 2>/dev/null \

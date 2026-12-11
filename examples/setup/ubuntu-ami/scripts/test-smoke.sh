@@ -46,14 +46,18 @@ trap cleanup EXIT
 # that adds up to 65 bytes after the base (the longest case name is 11), so 40 bytes of base keep it under 107.
 # The base is SMOKE_TMPDIR when set (refused, before anything is created, when it is longer), else
 # TMPDIR when it is short enough, else /tmp.
+# The limit is in bytes, so the length is counted as bytes (${#var} counts characters in a UTF-8 locale).
+smoke_bytes() { LC_ALL=C printf '%s' "$1" | wc -c; }
 if [ -n "${SMOKE_TMPDIR:-}" ]; then
   SMOKE_BASE="${SMOKE_TMPDIR%/}"
-  [ "${#SMOKE_BASE}" -le 40 ] || { echo "SMOKE_TMPDIR '$SMOKE_BASE' is ${#SMOKE_BASE} bytes; Unix socket paths need it at 40 or fewer: set SMOKE_TMPDIR to a shorter folder"; exit 1; }
-elif [ -n "${TMPDIR:-}" ] && [ "${#TMPDIR}" -le 41 ]; then
+  __n=$(smoke_bytes "$SMOKE_BASE")
+  [ "$__n" -le 40 ] || { echo "SMOKE_TMPDIR '$SMOKE_BASE' is $__n bytes; Unix socket paths need it at 40 or fewer: set SMOKE_TMPDIR to a shorter folder"; exit 1; }
+elif [ -n "${TMPDIR:-}" ] && [ "$(smoke_bytes "${TMPDIR%/}")" -le 40 ]; then
   SMOKE_BASE="${TMPDIR%/}"
 else
   SMOKE_BASE=/tmp
 fi
+if [ "${1:-}" = --print-base ]; then echo "$SMOKE_BASE"; exit 0; fi   # the base only, for the path tests (nothing is created)
 SHORT="$(mktemp -d "$SMOKE_BASE/uas-smoke.XXXXXX")" || { echo "could not create a private folder in $SMOKE_BASE"; exit 1; }
 unset SYSROOT SAMPLE_DIR REPO_ROOT LOG_DIR OUT_DIR RUNTIME_ARTIFACTS_DIR RUN_STATE_FILE LOCK_FILE \
   NITRO_SANDBOX_IMAGE_DIR IMAGE_MANIFEST SHIM_DEBUG \

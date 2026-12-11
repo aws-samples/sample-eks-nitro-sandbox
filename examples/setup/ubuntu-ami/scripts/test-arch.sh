@@ -425,6 +425,17 @@ t "REJECT m8i.metal-24xl under arm64" 1 'is not a arm64 instance type' common NO
 LONGBASE="$WORK/$(printf 'b%.0s' $(seq 70))"; mkdir -p "$LONGBASE"
 t "REJECT scripts/test-smoke.sh with a SMOKE_TMPDIR over 40 bytes, before anything is created" 0 '^rc=1 created=0 .*Unix socket paths need it at 40 or fewer' \
   bash -c 'rc=0; out=$(SMOKE_TMPDIR="$2" bash "$1/test-smoke.sh" 2>&1) || rc=$?; echo "rc=$rc created=$(find "$2" -mindepth 1 | wc -l) $out"' _ "$HERE" "$LONGBASE"
+# The limit is in bytes: 20 x é is 20 characters but 40 bytes (accepted), 40 x é is 80 bytes (refused, though
+# bash counts 40 characters). --print-base prints the base it would use and creates nothing.
+E20="/$(printf 'é%.0s' $(seq 19))"; E40="/$(printf 'é%.0s' $(seq 40))"
+t "REJECT SMOKE_TMPDIR of 40 x é: 81 bytes, though bash counts 41 characters" 0 '^rc=1 .*is 81 bytes' \
+  bash -c 'rc=0; out=$(LC_ALL=C.utf8 SMOKE_TMPDIR="$2" bash "$1/test-smoke.sh" --print-base 2>&1) || rc=$?; echo "rc=$rc $out"' _ "$HERE" "$E40"
+t "ACCEPT SMOKE_TMPDIR of 19 x é (39 bytes)" 0 "^rc=0 $E20\$" \
+  bash -c 'rc=0; out=$(LC_ALL=C.utf8 SMOKE_TMPDIR="$2" bash "$1/test-smoke.sh" --print-base 2>&1) || rc=$?; echo "rc=$rc $out"' _ "$HERE" "$E20"
+t "ACCEPT a TMPDIR of 40 x é (81 bytes) is not used: the base falls back to /tmp" 0 '^rc=0 /tmp$' \
+  bash -c 'rc=0; out=$(LC_ALL=C.utf8 TMPDIR="$2" bash "$1/test-smoke.sh" --print-base 2>&1) || rc=$?; echo "rc=$rc $out"' _ "$HERE" "$E40"
+t "ACCEPT a short TMPDIR is the base" 0 '^rc=0 /short/dir$' \
+  bash -c 'rc=0; out=$(TMPDIR=/short/dir bash "$1/test-smoke.sh" --print-base 2>&1) || rc=$?; echo "rc=$rc $out"' _ "$HERE"
 t "REJECT verify-image.py: NODE_ARCH=aarch64" 1 'NODE_ARCH must be amd64 or arm64' vi aarch64 "$LOCK"
 t "ACCEPT verify-image.py reads the real lock (amd64)" 0 '^[0-9]+$' vi amd64 "$LOCK"
 t "REJECT verify-image.py: two arm64 blocks with one id" 1 'two blocks with id=runtime-shim for arm64' vi arm64 "$WORK/dup-shim.lock"

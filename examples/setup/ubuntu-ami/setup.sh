@@ -132,7 +132,8 @@ check_instance_types() {
 if [ "$MODE" = join ]; then
   : "${NODE_SUBNET_IDS:?set NODE_SUBNET_IDS in config.env (space-separated private subnets)}"
   [ -f "$RUN_STATE_DIR/run-state.env" ] || die "run $RUN_ID has no run state at $RUN_STATE_DIR/run-state.env; build its AMI first with ./setup.sh --ami-only"
-  AMI_ID=$(sed -n 's/^AMI_ID=//p' "$RUN_STATE_DIR/run-state.env" | tail -n 1 || true)
+  __rc=0; AMI_ID=$(state_value "$RUN_STATE_DIR/run-state.env" AMI_ID=) || __rc=$?
+  [ "$__rc" != 2 ] || exit 1   # a repeated AMI_ID line: state_value printed why
   [[ "$AMI_ID" =~ ^ami-[0-9a-f]+$ ]] || die "run $RUN_ID has no AMI_ID in $RUN_STATE_DIR/run-state.env; --join never builds one (./setup.sh --ami-only does)"
   [ -f "$RUN_STATE_DIR/iam.env" ] || die "run $RUN_ID has no $RUN_STATE_DIR/iam.env (its node role); build its AMI first with ./setup.sh --ami-only"
   # shellcheck source=/dev/null
