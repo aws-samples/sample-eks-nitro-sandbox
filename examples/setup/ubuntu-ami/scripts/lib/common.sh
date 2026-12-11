@@ -497,7 +497,7 @@ lock_ids_where() { # lock_ids_where <field> <value>
 # never missing) and no id is read twice for NODE_ARCH. A block without arch= would otherwise be
 # read for both architectures, so a malformed lock could hand arm64 the x86_64 runtime.
 lock_check() {
-  [ -f "$LOCK_FILE" ] || return 0
+  [[ -f "$LOCK_FILE" && -s "$LOCK_FILE" ]] || { echo "sources.lock is missing or empty: $LOCK_FILE" >&2; return 1; }
   # Bytes first, as in the other three readers: a NUL (bash would drop it from a value) or text that is
   # not valid UTF-8 is refused before any line is read.
   [ "$(LC_ALL=C tr -d '\0' < "$LOCK_FILE" | wc -c)" = "$(wc -c < "$LOCK_FILE")" ] \

@@ -348,6 +348,27 @@ for s in 20-erofs-utils.sh 30-runtime-install.sh 50-bake-prep.sh; do
   t "ACCEPT scripts/$s calls lock_require right after sourcing common.sh" 0 '^1$' bash -c 'sed -n "/^\. \"\$HERE\/lib\/common.sh\"/{n;p;q}" "$1/$2" | grep -c "^lock_require"' _ "$HERE" "$s"
 done
 t "ACCEPT packages/fetch-kernel-patch.sh calls lock_require" 0 '^1$' bash -c 'grep -c "^lock_require" "$1/packages/fetch-kernel-patch.sh"' _ "$SAMPLE"
+# A missing or empty lock is an error in every reader, not "nothing to check".
+: > "$WORK/empty.lock"
+for p in sh_src bn_src rv_src vi_src; do
+  t "REJECT $p: an empty lock" 1 'missing or empty' "$p" "$WORK/empty.lock"
+  t "REJECT $p: a missing lock" 1 'missing or (empty|unreadable)' "$p" "$WORK/no-such.lock"
+done
+# The scripts that call lock_require do it before their first change to the host: a `sudo` stub counts calls
+# (and stops the script with 77), and with a missing or empty lock the real script exits 1 with no call.
+mkdir -p "$WORK/stub" "$WORK/stubhome"
+printf '#!/bin/sh\necho x >> "$SUDO_CALLS"\nexit 77\n' > "$WORK/stub/sudo"; chmod +x "$WORK/stub/sudo"
+guarded() { # guarded <script path under the sample> <lock file>: run it with the stub; print rc and the call count
+  local rc=0; : > "$WORK/sudo.calls"
+  PATH="$WORK/stub:$PATH" HOME="$WORK/stubhome" SUDO_CALLS="$WORK/sudo.calls" LOCK_FILE="$2" \
+    bash "$SAMPLE/$1" > "$WORK/guarded.log" 2>&1 < /dev/null || rc=$?
+  echo "rc=$rc sudo_calls=$(wc -l < "$WORK/sudo.calls" | tr -d ' ')"; cat "$WORK/guarded.log"
+}
+t "ACCEPT the control: scripts/20-erofs-utils.sh with the real lock reaches its first sudo call" 0 'rc=77 sudo_calls=1' guarded scripts/20-erofs-utils.sh "$LOCK"
+for s in scripts/20-erofs-utils.sh scripts/30-runtime-install.sh scripts/50-bake-prep.sh packages/fetch-kernel-patch.sh; do
+  t "REJECT $s with an empty lock: no sudo call" 0 'rc=1 sudo_calls=0' guarded "$s" "$WORK/empty.lock"
+  t "REJECT $s with a missing lock: no sudo call" 0 'rc=1 sudo_calls=0' guarded "$s" "$WORK/no-such.lock"
+done
 t "REJECT verify-image.py: NODE_ARCH=aarch64" 1 'NODE_ARCH must be amd64 or arm64' vi aarch64 "$LOCK"
 t "ACCEPT verify-image.py reads the real lock (amd64)" 0 '^[0-9]+$' vi amd64 "$LOCK"
 t "REJECT verify-image.py: two arm64 blocks with one id" 1 'two blocks with id=runtime-shim for arm64' vi arm64 "$WORK/dup-shim.lock"

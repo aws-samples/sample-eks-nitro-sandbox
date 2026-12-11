@@ -101,8 +101,13 @@ def lock_blocks(path):
     raw, cur = [], None
     # Raw bytes first, as in the shell readers: a NUL or text that is not valid UTF-8 is refused;
     # reading bytes keeps a bare CR inside its line: one record grammar in all four readers.
-    with open(path, "rb") as f:
-        data = f.read()
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise Refused(f"sources.lock is missing or unreadable: {path} ({e.strerror})")
+    if not data:
+        raise Refused(f"sources.lock is missing or empty: {path}")
     if b"\0" in data:
         raise Refused("sources.lock holds a NUL byte")
     try:

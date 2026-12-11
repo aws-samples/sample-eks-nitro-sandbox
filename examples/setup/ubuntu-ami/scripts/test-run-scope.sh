@@ -745,6 +745,13 @@ awk '{ print } !done && /^arch=/ { print; done = 1 }' "$SAMPLE/packages/sources.
 rc=0; LOCK_FILE="$WORK/malformed.lock" cl lr-badlock --list-runs || rc=$?
 check "ACCEPT --list-runs with a malformed sources.lock: the clean up never reads the lock" 0 "$rc" "$WORK/lr-badlock.log" 'nothing was deleted'
 grep -q 'RunId\|^run testrun1:' "$WORK/lr-badlock.log"; ok "  ... and it still listed the runs" $?
+# The same in deletion mode: a full fake clean up of run testrun1 with the malformed lock removes everything.
+st fullbadlock; two_runs "$FAKE_AWS_STATE"
+printf 'RUN_ID=testrun1\n' > "$ISSUE10_RUN_DIR/out/run-state.env"
+rc=0; LOCK_FILE="$WORK/malformed.lock" STUB_NS_JSON='{"metadata": {"labels": {"app.kubernetes.io/part-of": "ubuntu-ami-sample", "app.kubernetes.io/instance": "testrun1"}}}' cl fullbadlock --delete-aws-resources || rc=$?
+check "ACCEPT a full clean up of run testrun1 with a malformed sources.lock" 0 "$rc" "$WORK/fullbadlock.log" 'Clean up of run testrun1 complete'
+! grep -q 'sources.lock' "$WORK/fullbadlock.log"; ok "  ... and the clean up never mentions the lock" $?
+st lr; two_runs "$FAKE_AWS_STATE"
 python3 - "$WORK/lr.log" <<'PY'; ok "  ... both runs, each with its instance, AMI, snapshots, SG, LT, bucket, both roles and node group" $?
 import re, sys
 text = open(sys.argv[1]).read()

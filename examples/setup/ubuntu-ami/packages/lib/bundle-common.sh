@@ -30,6 +30,7 @@ _bundle_lock_read() {
     amd64|arm64) ;;
     *) printf "FATAL: NODE_ARCH must be amd64 or arm64, got '%s'\n" "$arch" >&2; return 2 ;;
   esac
+  [[ -f "$lock_file" && -s "$lock_file" ]] || { echo "FATAL: sources.lock is missing or empty: $lock_file" >&2; return 2; }
   # Bytes first, as in the other readers: a NUL or text that is not valid UTF-8 is refused before any line is read.
   if [ "$(LC_ALL=C tr -d '\0' < "$lock_file" | wc -c)" != "$(wc -c < "$lock_file")" ]; then
     echo "FATAL: sources.lock holds a NUL byte" >&2; return 2
