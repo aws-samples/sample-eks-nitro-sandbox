@@ -1,0 +1,113 @@
+# One developer's Rex server, as an agent-sandbox Sandbox: one object that owns the pod and the claim
+# of the developer's workspace. Deleting the Sandbox (scripts/stop.sh) deletes the pod and the claim;
+# the volume, and the files on S3 Files, stay. scripts/start.sh creates it again.
+#
+# scripts/setup.sh and scripts/start.sh render the <...> values.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: rex-<DEVELOPER>
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: rex
+    rex/developer: <DEVELOPER>
+spec:
+  volumeClaimTemplates:
+    - metadata:
+        name: workspace
+      spec:
+        accessModes: [ReadWriteMany]
+        storageClassName: ""
+        volumeName: rex-<NAMESPACE>-<DEVELOPER>
+        resources:
+          requests:
+            storage: 5Gi
+  podTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: rex
+        rex/developer: <DEVELOPER>
+      annotations:
+        # A developer's pod runs for hours; Auto Mode's consolidation must not move it.
+        karpenter.sh/do-not-disrupt: "true"
+    spec:
+      runtimeClassName: isolated-sandbox
+      serviceAccountName: rex               # the Bedrock role, through EKS Pod Identity
+      automountServiceAccountToken: false   # nothing in the pod calls the Kubernetes API
+      # Time for Rex to save its sessions and for the state to be copied to S3 Files.
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        kubernetes.io/arch: amd64           # the image is built for linux/amd64
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        supplementalGroups: [2375]          # the group that owns the Docker socket
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        # Docker, as a sidecar that starts before Rex and stops after it. dockerd needs privileged: true;
+        # inside a sandbox that is privilege over this pod's own guest, not over the node (Amazon EKS User
+        # Guide, "Developing with sandboxes"). It listens only on a Unix socket in a volume the Rex
+        # container shares, never on TCP.
+        - name: dind
+          image: public.ecr.aws/docker/library/docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977
+          restartPolicy: Always
+          args: ["dockerd", "--host=unix:///docker-sock/docker.sock", "--group=2375"]
+          securityContext:
+            privileged: true
+            runAsUser: 0
+            runAsGroup: 0
+            readOnlyRootFilesystem: true
+          startupProbe:
+            exec: {command: ["docker", "-H", "unix:///docker-sock/docker.sock", "info"]}
+            periodSeconds: 2
+            failureThreshold: 60
+          volumeMounts:
+            - {name: docker-data, mountPath: /var/lib/docker}
+            - {name: docker-run, mountPath: /run}
+            - {name: docker-sock, mountPath: /docker-sock}
+            - {name: docker-config, mountPath: /root/.docker}
+      containers:
+        - name: rex
+          image: <IMAGE>
+          env:
+            - {name: AWS_REGION, value: "<AWS_REGION>"}
+            - {name: AWS_DEFAULT_REGION, value: "<AWS_REGION>"}
+            - {name: ANTHROPIC_MODEL, value: "<MODEL_ID>"}     # Claude Code, Pi and OpenCode
+            - {name: CODEX_MODEL, value: "<CODEX_MODEL>"}      # Codex, through Bedrock Mantle
+          ports:
+            - {name: ssh, containerPort: 2222}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            exec: {command: ["/opt/rex/ready.sh"]}
+            periodSeconds: 10
+            timeoutSeconds: 8
+          resources:
+            # A sandbox is sized when it boots and cannot be resized in place, so the pod asks up front
+            # for what builds, a browser and coding CLIs need together.
+            requests: {cpu: "<CPU>", memory: <MEMORY>}
+            limits: {memory: <MEMORY>}
+          volumeMounts:
+            - {name: workspace, mountPath: /workspace}           # S3 Files
+            - {name: data, mountPath: /data}                     # Rex state, machine ID, SSH host key
+            - {name: home, mountPath: /home/rex1}
+            - {name: cache, mountPath: /cache}                   # every runtime's cache
+            - {name: tmp, mountPath: /tmp}
+            - {name: docker-sock, mountPath: /var/run/docker}
+            - {name: ssh-keys, mountPath: /etc/rex/ssh, readOnly: true}
+      volumes:
+        - {name: data, emptyDir: {}}
+        - {name: home, emptyDir: {}}
+        - {name: cache, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+        - {name: docker-data, emptyDir: {}}
+        - {name: docker-run, emptyDir: {}}
+        - {name: docker-sock, emptyDir: {}}
+        - {name: docker-config, emptyDir: {}}
+        - name: ssh-keys
+          configMap:
+            name: rex-<DEVELOPER>-ssh-keys
