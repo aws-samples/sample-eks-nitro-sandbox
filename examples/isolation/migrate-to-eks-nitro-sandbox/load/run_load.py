@@ -21,14 +21,15 @@ import argparse
 import csv
 import io
 import json
-import re
-import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
+import bench
+
 SCRIPTS = ["git-clone", "pip-install", "small-build", "file-write", "http-call"]
+MAX_CONCURRENCY = 4  # the app runs at most this many scripts at once
 LEVELS = ["none", "low", "high"]
 RUNTIME_CLASS = {"kata-qemu": "kata-qemu", "gvisor": "gvisor", "nitro-sandbox": "isolated-sandbox"}
 URL = "http://tool-runner:8080/run"
@@ -39,22 +40,11 @@ HEY_SHELL = (
 )
 
 
-NAMESPACE_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
-
-
 def kubectl(
     args: list[str], namespace: str, *, check: bool = True, timeout: int = 600
-) -> subprocess.CompletedProcess[str]:
+) -> bench.Completed:
     """Run kubectl with a list of arguments and no shell. The namespace is checked first."""
-    if not NAMESPACE_RE.fullmatch(namespace):
-        sys.exit(f"'{namespace}' is not a valid namespace name")
-    return subprocess.run(
-        ["kubectl", "--namespace", namespace, *args],
-        check=check,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    return bench.kubectl(args, namespace, check=check, timeout=timeout)
 
 
 def scale_neighbour(namespace: str, level: str, wait: int) -> None:
@@ -77,9 +67,21 @@ def hey(namespace: str, script: str, requests: int, concurrency: int) -> str:
         sys.exit(f"unknown script '{script}'")
     body = json.dumps({"script": script})
     args = [
-        "exec", "deploy/loadgen", "--", "sh", "-c", HEY_SHELL, "sh",
-        "-n", str(int(requests)), "-c", str(int(concurrency)), "-d", body, URL,
-    ]  # fmt: skip
+        "exec",
+        "deploy/loadgen",
+        "--",
+        "sh",
+        "-c",
+        HEY_SHELL,
+        "sh",
+        "-n",
+        str(int(requests)),
+        "-c",
+        str(int(concurrency)),
+        "-d",
+        body,
+        URL,
+    ]
     return kubectl(args, namespace, timeout=1800).stdout
 
 
@@ -125,8 +127,11 @@ def main() -> None:
     ap.add_argument("--levels", nargs="+", default=LEVELS, choices=LEVELS)
     ap.add_argument("--scripts", nargs="+", default=SCRIPTS, choices=SCRIPTS)
     args = ap.parse_args()
-    if not 1 <= args.concurrency <= 4:
-        sys.exit("--concurrency must be 1 to 4: the app runs at most 4 scripts at once")
+    if not 1 <= args.concurrency <= MAX_CONCURRENCY:
+        sys.exit(
+            f"--concurrency must be 1 to {MAX_CONCURRENCY}: "
+            f"the app runs at most {MAX_CONCURRENCY} scripts at once"
+        )
 
     root = Path(args.out) / args.phase
     pods = check_phase(args.namespace, args.phase)
@@ -159,10 +164,9 @@ def main() -> None:
                     target = root / level / script / f"rep-{rep:02d}.csv"
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(text, encoding="utf-8")
-                    print(
+                    bench.say(
                         f"{args.phase} {level} {script} rep {rep}: "
-                        f"{count_rows(text)}/{args.requests} responses",
-                        flush=True,
+                        f"{count_rows(text)}/{args.requests} responses"
                     )
     finally:
         scale_neighbour(args.namespace, "none", 0)

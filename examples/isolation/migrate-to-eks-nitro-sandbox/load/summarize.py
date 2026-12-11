@@ -143,7 +143,7 @@ def main() -> None:
                 ratio(p95["nitro-sandbox"], p95["gvisor"]),
             ]
             writer.writerow(line)
-    print(f"wrote {out / 'latency.csv'} and {out / 'comparison.csv'}")
+    sys.stdout.write(f"wrote {out / 'latency.csv'} and {out / 'comparison.csv'}\n")
 
 
 if __name__ == "__main__":

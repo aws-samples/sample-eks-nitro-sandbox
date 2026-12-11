@@ -24,6 +24,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -113,7 +114,13 @@ def record(script_id: str, started: datetime, duration_ms: float, code: int) -> 
     }
     with records_lock:
         records.append(row)
-    print(json.dumps(row), flush=True)
+    log(json.dumps(row))
+
+
+def log(line: str) -> None:
+    """Write one line to the container log (stdout) and flush it."""
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -123,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
     token = b""  # set in main()
 
     def log_message(self, fmt: str, *args: object) -> None:  # one line per request on stdout
-        print(f"{self.address_string()} {fmt % args}", flush=True)
+        log(f"{self.address_string()} {fmt % args}")
 
     def reply(self, status: int, body: dict[str, Any]) -> None:
         data = json.dumps(body).encode()

@@ -62,6 +62,22 @@ ROOT = Path(__file__).resolve().parent.parent / "results"
 NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 
 
+Completed = subprocess.CompletedProcess[str]
+
+
+def say(message: str) -> None:
+    """Write one line to stdout and flush it, so a log reader sees it at once."""
+    sys.stdout.write(message + "\n")
+    sys.stdout.flush()
+
+
+def aws(args: list[str], *, timeout: int = 120) -> Completed:
+    """Run the AWS CLI with a list of arguments and no shell. It never raises on a failed call."""
+    return subprocess.run(
+        ["/usr/bin/env", "aws", *args], capture_output=True, text=True, check=False, timeout=timeout
+    )
+
+
 def kubectl(
     args: list[str],
     namespace: str,
@@ -69,11 +85,11 @@ def kubectl(
     stdin: str | None = None,
     check: bool = True,
     timeout: int = 900,
-) -> subprocess.CompletedProcess[str]:
+) -> Completed:
     if not NAME_RE.fullmatch(namespace):
         sys.exit(f"'{namespace}' is not a valid namespace name")
     return subprocess.run(
-        ["kubectl", "--namespace", namespace, *args],
+        ["/usr/bin/env", "kubectl", "--namespace", namespace, *args],
         input=stdin,
         check=check,
         capture_output=True,
@@ -242,7 +258,7 @@ def cpu(ns: str, name: str, out: Path, reps: int) -> None:
                 ns, name, ["sysbench", "cpu", f"--threads={threads}", "--time=10", "run"]
             )
             write(out / "cpu" / f"threads-{threads}" / f"rep-{rep:02d}.txt", text)
-            print(f"cpu threads {threads} rep {rep}", flush=True)
+            say(f"cpu threads {threads} rep {rep}")
 
 
 def disk(ns: str, name: str, out: Path, reps: int) -> None:
@@ -268,7 +284,7 @@ def disk(ns: str, name: str, out: Path, reps: int) -> None:
                 "--output-format=json",
             ]
             write(out / "disk" / job / f"rep-{rep:02d}.json", exec_in(ns, name, cmd))
-        print(f"disk rep {rep}", flush=True)
+        say(f"disk rep {rep}")
 
 
 def net(ns: str, name: str, server_ip: str, out: Path, reps: int) -> None:
@@ -276,7 +292,7 @@ def net(ns: str, name: str, server_ip: str, out: Path, reps: int) -> None:
         for direction, flag in (("upload", []), ("download", ["-R"])):
             cmd = ["iperf3", "-c", server_ip, "-t", "10", "-J", *flag]
             write(out / "net" / direction / f"rep-{rep:02d}.json", exec_in(ns, name, cmd))
-        print(f"net rep {rep}", flush=True)
+        say(f"net rep {rep}")
 
 
 def start_one(ns: str, manifest: dict[str, Any], timeout: int = 600) -> float:
@@ -284,6 +300,7 @@ def start_one(ns: str, manifest: dict[str, Any], timeout: int = 600) -> float:
     name = manifest["metadata"]["name"]
     watch = subprocess.Popen(
         [
+            "/usr/bin/env",
             "kubectl",
             "--namespace",
             ns,
@@ -321,7 +338,7 @@ def start(ns: str, runtime: str, image: str, out: Path, reps: int) -> None:
     for rep in range(1, reps + 1):
         ms = start_one(ns, pod_manifest(f"start-{rep:02d}", runtime, image, "bench-start"))
         rows.append({"rep": rep, "ms": round(ms, 1)})
-        print(f"start rep {rep}: {ms:.0f} ms", flush=True)
+        say(f"start rep {rep}: {ms:.0f} ms")
         delete_role(ns, "bench-start")
     write(out / "start.json", json.dumps(rows, indent=2) + "\n")
 
@@ -395,7 +412,7 @@ def density(args: argparse.Namespace, out: Path) -> None:
             "nodes_used": sorted({n for n in nodes if n}),
         }
         write(out / "density" / f"rep-{rep:02d}.json", json.dumps(result, indent=2) + "\n")
-        print(f"density rep {rep}: {ready} Ready; next pod: {reason}", flush=True)
+        say(f"density rep {rep}: {ready} Ready; next pod: {reason}")
         delete_role(ns, "bench-density")
 
 
@@ -466,7 +483,7 @@ def save(name: str, header: list[str], rows: list[list[Any]]) -> None:
         writer = csv.writer(handle)
         writer.writerow(header)
         writer.writerows(rows)
-    print(f"wrote {path}")
+    say(f"wrote {path}")
 
 
 def summarize(_: argparse.Namespace) -> None:

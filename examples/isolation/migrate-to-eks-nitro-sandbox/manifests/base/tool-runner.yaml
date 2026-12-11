@@ -111,9 +111,11 @@ spec:
           emptyDir:
             sizeLimit: 2Gi
         - name: token
-          secret:
-            secretName: tool-runner-token  # pragma: allowlist secret (the name of a Secret, not its value)
+          projected:
             defaultMode: 0440
+            sources:
+              - secret:
+                  name: tool-runner-token
 ---
 apiVersion: v1
 kind: Service

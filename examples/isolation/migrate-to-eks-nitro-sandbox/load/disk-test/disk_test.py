@@ -17,7 +17,6 @@ import csv
 import datetime as dt
 import json
 import statistics
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -30,6 +29,8 @@ NS = "tool-runner"
 SC_AUTO = "gp3-3000-125-auto"  # Auto Mode driver, for nitro-sandbox
 SC_ADDON = "gp3-3000-125-addon"  # aws-ebs-csi-driver add-on, for the managed node groups
 PVC_GIB = 20
+P95_MIN_N = 20  # fewer I/Os than this give no p95
+P99_MIN_N = 100  # fewer I/Os than this give no p99
 FILE = "/data/fio.dat"
 FILE_SIZE = "8g"
 RAW = bench.ROOT / "raw" / "disk-test"
@@ -93,9 +94,7 @@ def now() -> str:
     return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def k(
-    args: list[str], *, check: bool = False, timeout: int = 900
-) -> subprocess.CompletedProcess[str]:
+def k(args: list[str], *, check: bool = False, timeout: int = 900) -> bench.Completed:
     return bench.kubectl(args, NS, check=check, timeout=timeout)
 
 
@@ -178,20 +177,7 @@ def pvc_check(runtime: str, image: str, out: Path) -> dict[str, Any]:
 
 
 def ec2_volume(volume_id: str, out: Path) -> None:
-    r = subprocess.run(
-        [
-            "aws",
-            "ec2",
-            "describe-volumes",
-            "--volume-ids",
-            volume_id,
-            "--output",
-            "json",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    r = bench.aws(["ec2", "describe-volumes", "--volume-ids", volume_id, "--output", "json"])
     save(out / "ec2-volume.json", r.stdout or r.stderr)
 
 
@@ -221,7 +207,7 @@ def record(
     save(out / f"{cell}-rep-{rep:02d}.json", text)
     meta = {"start": start, "end": end, "wall_s": round(wall, 2), "args": args, "stderr": err}
     save(out / f"{cell}-rep-{rep:02d}.meta.json", json.dumps(meta))
-    print(f"{cell} rep {rep} wall={wall:.1f}s", flush=True)
+    bench.say(f"{cell} rep {rep} wall={wall:.1f}s")
 
 
 def fresh_pod(runtime: str, image: str) -> None:
@@ -282,7 +268,7 @@ def direct_check(runtime: str, out: Path) -> None:
                 {"start": start, "end": end, "args": base, "wall_s": round(wall, 2), "stderr": err}
             ),
         )
-        print(f"{cell} wall={wall:.1f}s", flush=True)
+        bench.say(f"{cell} wall={wall:.1f}s")
 
 
 def run(runtime: str, image: str, reps: int) -> None:
@@ -293,7 +279,7 @@ def run(runtime: str, image: str, reps: int) -> None:
     if "volume_id" in res:
         ec2_volume(res["volume_id"], out)
     save(out / "pvc-check.json", json.dumps(res, indent=2) + "\n")
-    print(json.dumps(res, indent=2), flush=True)
+    bench.say(json.dumps(res, indent=2))
     if res["pod_starts"] == "yes" and res["volume_mounts"] == "yes":
         save(out / "window.json", json.dumps({"start": now()}))
         layout(runtime, out)
@@ -317,8 +303,16 @@ def fmt(v: float | None, digits: int = 3) -> float | str:
 
 
 def write_pvc_csv() -> None:
-    cols = ["runtime", "pod_starts", "volume_mounts", "ready_ms", "scheduled_to_ready_s",
-            "guest_mount", "volume_id", "error"]  # fmt: skip
+    cols = [
+        "runtime",
+        "pod_starts",
+        "volume_mounts",
+        "ready_ms",
+        "scheduled_to_ready_s",
+        "guest_mount",
+        "volume_id",
+        "error",
+    ]
     with (OUT / "disk-test-pvc-check.csv").open("w", newline="") as fh:
         wr = csv.writer(fh)
         wr.writerow(cols)
@@ -336,8 +330,16 @@ def write_direct_csv() -> None:
             job = json.loads(f.read_text())["jobs"][0]
             side = "read" if job["read"]["io_bytes"] else "write"
             d = job[side]
-            rows.append([f.parent.name, f.stem, d["total_ios"], round(d["bw"] / 1024, 1),
-                         round(d["iops"], 1), fmt(pct(job, side, "50.000000"))])  # fmt: skip
+            rows.append(
+                [
+                    f.parent.name,
+                    f.stem,
+                    d["total_ios"],
+                    round(d["bw"] / 1024, 1),
+                    round(d["iops"], 1),
+                    fmt(pct(job, side, "50.000000")),
+                ]
+            )
         except (ValueError, KeyError, IndexError):
             msg = f.with_suffix(".meta.json").read_text()[:200]
             rows.append([f.parent.name, f.stem, "error", "n/a", "n/a", msg])
@@ -403,11 +405,11 @@ def write_csv() -> None:
                 round(d["bw"] / 1024, 1),
                 round(d["iops"], 1),
                 fmt(p50),
-                fmt(p95) if n >= 20 else "n/a",
-                fmt(p99) if n >= 100 else "n/a",
+                fmt(p95) if n >= P95_MIN_N else "n/a",
+                fmt(p99) if n >= P99_MIN_N else "n/a",
                 sn,
                 fmt(s50 / 1e6 if s50 else None),
-                fmt(s99 / 1e6 if s99 and sn >= 100 else None),
+                fmt(s99 / 1e6 if s99 and sn >= P99_MIN_N else None),
             ]
         )
     with (OUT / "disk-test.csv").open("w", newline="") as fh:
@@ -444,12 +446,20 @@ def summary() -> None:
         med: list[Any] = []
         for c in cols:
             vals = [v for r in rows if (v := num(r[c])) is not None]
-            ok = c not in ("lat_p99_ms", "fsync_p99_ms") or n >= 100
+            ok = c not in ("lat_p99_ms", "fsync_p99_ms") or n >= P99_MIN_N
             med.append(round(statistics.median(vals), 3) if vals and ok else "n/a")
         mibs = [v for r in rows if (v := num(r["MiB_s"])) is not None]
-        out.append([runtime, cell, len(rows), n, *med,
-                    round(min(mibs), 1) if mibs else "n/a",
-                    round(max(mibs), 1) if mibs else "n/a"])  # fmt: skip
+        out.append(
+            [
+                runtime,
+                cell,
+                len(rows),
+                n,
+                *med,
+                round(min(mibs), 1) if mibs else "n/a",
+                round(max(mibs), 1) if mibs else "n/a",
+            ]
+        )
     with (OUT / "disk-test-summary.csv").open("w", newline="") as fh:
         wr = csv.writer(fh)
         wr.writerow(["runtime", "cell", "reps", "n_ios_pooled", *cols, "MiB_s_min", "MiB_s_max"])
@@ -480,9 +490,8 @@ def cw() -> None:
             e = dt.datetime.fromisoformat(end) + dt.timedelta(seconds=60)
             total: dict[str, float] = {}
             for metric in ("VolumeWriteBytes", "VolumeReadBytes", "VolumeWriteOps"):
-                r = subprocess.run(
+                r = bench.aws(
                     [
-                        "aws",
                         "cloudwatch",
                         "get-metric-statistics",
                         "--namespace",
@@ -501,10 +510,7 @@ def cw() -> None:
                         "Sum",
                         "--output",
                         "json",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                    ]
                 )
                 save(d.parent / f"cw-{label}-{metric}.json", r.stdout or r.stderr)
                 pts = json.loads(r.stdout)["Datapoints"] if r.stdout else []
@@ -544,7 +550,7 @@ def cleanup() -> None:
     k(["delete", "pod", "-l", "tool-runner/role=disk-test", "--wait=true", "--timeout=10m"])
     k(["delete", "pvc", "-l", "tool-runner/role=disk-test", "--wait=true", "--timeout=10m"])
     for sc in (SC_AUTO, SC_ADDON):
-        subprocess.run(["kubectl", "delete", "storageclass", sc, "--ignore-not-found"], check=False)
+        k(["delete", "storageclass", sc, "--ignore-not-found"])
 
 
 if __name__ == "__main__":

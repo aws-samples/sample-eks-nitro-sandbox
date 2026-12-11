@@ -8,12 +8,3 @@ extend-exclude = ["terraform"]
 
 [lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "ANN", "PTH", "C4", "PL", "T20"]
-ignore = [
-  "PLR2004",  # magic numbers are the sample's own constants (status codes, percentiles)
-]
-
-[lint.per-file-ignores]
-# These scripts print their progress and results to stdout. No security rule is ignored.
-"app/server.py" = ["T201"]  # the container log is stdout
-"load/*.py" = ["T201"]
-"load/disk-test/disk_test.py" = ["T201"]
