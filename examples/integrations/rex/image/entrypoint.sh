@@ -14,7 +14,7 @@ log() { echo "[rex-pod $(date -u +%H:%M:%S)] $*"; }
 T0=$(date +%s%N)
 ms() { echo $(( ($(date +%s%N) - T0) / 1000000 )); }
 # The pod has terminationGracePeriodSeconds 60: up to REX_STOP_SECONDS for Rex to save its sessions,
-# then up to SAVE_SECONDS (and 2 s to kill it) for the whole save to S3 Files: 52 s at most.
+# then up to SAVE_SECONDS for the whole save to S3 Files: 50 s at most.
 REX_STOP_SECONDS=30 SAVE_SECONDS=20
 REX=""
 # A SIGTERM before the Rex server runs has nothing new to save: the saved copy stays as it is.
@@ -28,13 +28,15 @@ if [[ ! -e "$SAVED" && -d "$SAVED.old" ]]; then
   log "the last save stopped between its renames; $SAVED.old is $SAVED again"
 fi
 SAVED_FROM="$SAVED"
-# A saved copy that cannot be read is not a first start: stop rather than start empty and save over it.
-saved_entries=""
-if [[ -e "$SAVED_FROM" ]]; then
+# Only an absent $SAVED is a first start. One that is there must be a readable directory with something
+# in it; anything else stops the pod, rather than start empty and let the next save replace it.
+if [[ -e "$SAVED_FROM" || -L "$SAVED_FROM" ]]; then
+  [[ -d "$SAVED_FROM" ]] || { log "$SAVED_FROM is not a directory; stopping, it is left as it is"; exit 1; }
   saved_entries="$(ls -A "$SAVED_FROM")" ||
     { log "could not read $SAVED_FROM; stopping, the saved copy is unchanged"; exit 1; }
+  [[ -n "$saved_entries" ]] || { log "$SAVED_FROM is empty; stopping, it is left as it is"; exit 1; }
 fi
-if [[ -n "$saved_entries" ]]; then
+if [[ -d "$SAVED_FROM" ]]; then
   # A partial restore must not start a server whose next save would replace the good copy.
   # Copy what is inside the saved copy, not the directory itself: $LIVE is the root of an emptyDir
   # owned by root, and rex1 may write into it but not set its times, so `cp -a "$SAVED_FROM/."` fails.
@@ -166,14 +168,15 @@ save() {
   rm -rf "$SAVED.old"
   log "saved $(find "$SAVED" -type f | wc -l) files to $SAVED in $(( ($(date +%s%N) - t) / 1000000 )) ms"
 }
-# The whole save, every step of it, within SAVE_SECONDS (and 2 s more to kill what is left). Stopping
-# it at any point keeps a complete copy: the previous one in $SAVED, or in $SAVED.old between the two
-# renames, which the next start moves back.
+# The whole save, every step of it, within SAVE_SECONDS: at the deadline timeout sends KILL to the
+# save's process group, so no step and no child of one outlives it. Stopping it at any point keeps a
+# complete copy: the previous one in $SAVED, or in $SAVED.old between the two renames, which the next
+# start moves back.
 export -f log save
 export SAVED LIVE
 save_within() {
   local rc=0
-  timeout -k 2 "$SAVE_SECONDS" bash -c save || rc=$?
+  timeout -s KILL "$SAVE_SECONDS" bash -c save || rc=$?
   if (( rc == 124 || rc == 137 )); then
     log "save did not finish within $SAVE_SECONDS s and was stopped; the last complete copy is kept"
   fi
