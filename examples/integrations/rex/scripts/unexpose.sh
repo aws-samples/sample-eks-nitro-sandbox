@@ -28,7 +28,10 @@ if [[ -n "$zone" && -n "$record" ]]; then
   state_put EXPOSE_RECORD ""
 fi
 
-if [[ "$(ns_label "$NAMESPACE")" == "$SAMPLE" ]] && kc_present service "$SVC" -n "$NAMESPACE"; then
+label="$(ns_label "$NAMESPACE")" || { skip "could not determine whether namespace $NAMESPACE exists"; exit 1; }
+if [[ "$label" != ABSENT && "$label" != "$SAMPLE" ]]; then
+  skip "namespace $NAMESPACE is not labelled app.kubernetes.io/managed-by=$SAMPLE; its Services are left as they are"; rc=1
+elif [[ "$label" == "$SAMPLE" ]] && kc_present service "$SVC" -n "$NAMESPACE"; then
   dns="$(kc -n "$NAMESPACE" get service "$SVC" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
   kc -n "$NAMESPACE" delete service "$SVC" --wait=true --timeout=300s
   if [[ -n "$dns" ]]; then
@@ -44,8 +47,13 @@ fi
 
 created="$(state_get EXPOSE_CREATED_ZONE)"
 if [[ -n "$created" ]]; then
-  mark="$(aws route53 list-tags-for-resource --resource-type hostedzone --resource-id "$created" \
-    --query "ResourceTagSet.Tags[?Key=='ManagedBy'].Value | [0]" --output text 2>/dev/null)" || mark=ABSENT
+  # Only Route53's own not-found error means the zone is gone; any other failure stops here.
+  if aws_exists NoSuchHostedZone route53 list-tags-for-resource --resource-type hostedzone --resource-id "$created" \
+      --query "ResourceTagSet.Tags[?Key=='ManagedBy'].Value | [0]" --output text >"$TMP_DIR/zone-mark.txt"; then
+    mark="$(cat "$TMP_DIR/zone-mark.txt")"
+  else
+    mark=ABSENT
+  fi
   if [[ "$mark" == "$SAMPLE" ]]; then
     others="$(aws route53 list-resource-record-sets --hosted-zone-id "$created" \
       --query "length(ResourceRecordSets[?Type!='NS' && Type!='SOA'])" --output text)"
