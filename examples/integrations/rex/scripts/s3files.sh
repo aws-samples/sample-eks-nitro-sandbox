@@ -199,7 +199,17 @@ s3f_down() {
       sleep 5
     done
     [[ -z "$mark" ]] || { skip "file system $fs still has access points, or they could not be listed"; return 1; }
-    aws s3files delete-file-system --file-system-id "$fs" >/dev/null || { skip "file system $fs"; return 1; }
+    # A file system refuses deletion while it still has data to export to the bucket. Wait for the export
+    # (up to 15 minutes) rather than force-deleting, which would drop files the bucket has not received.
+    local out rc waited=""
+    for _ in $(seq 1 90); do
+      rc=0; out="$(aws s3files delete-file-system --file-system-id "$fs" 2>&1 >/dev/null)" || rc=$?
+      [[ $rc -eq 0 ]] && break
+      [[ "$out" == *"pending export"* ]] || { printf '%s\n' "$out" >&2; skip "file system $fs"; return 1; }
+      [[ -n "${waited:-}" ]] || { echo "  file system $fs still has data to export to the bucket; waiting"; waited=1; }
+      sleep 10
+    done
+    [[ $rc -eq 0 ]] || { skip "file system $fs still had data to export after 15 minutes; run clean.sh again"; return 1; }
     for _ in $(seq 1 60); do
       mark="$(aws s3files list-file-systems --query "fileSystems[?fileSystemId=='$fs' && status!='deleted'].fileSystemId | [0]" --output text)" || { mark=x; break; }
       [[ "$mark" == None ]] && break
