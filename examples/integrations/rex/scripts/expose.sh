@@ -14,6 +14,9 @@ load_env
 # before anything is called, and written back in canonical form.
 [[ -n "${SOURCE_RANGES:-}" ]] || die "set SOURCE_RANGES (for example your public address as 203.0.113.10/32)"
 SOURCE_RANGES_YAML="" canonical=""
+# read drops a trailing empty field, so an empty entry anywhere is refused before the split.
+[[ "$SOURCE_RANGES" != ,* && "$SOURCE_RANGES" != *, && "$SOURCE_RANGES" != *,,* ]] ||
+  die "SOURCE_RANGES '$SOURCE_RANGES' has an empty entry"
 IFS=, read -r -a ranges <<<"$SOURCE_RANGES"
 for r in "${ranges[@]}"; do
   [[ "$r" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/32$ ]] ||
@@ -67,10 +70,18 @@ if [[ -n "$ZONE_ID" ]]; then
   existing="$(aws route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" --start-record-name "$ADDRESS." \
     --max-items 1 --query "length(ResourceRecordSets[?Name=='$ADDRESS.'])" --output text)" ||
     die "could not read the records of hosted zone $ZONE_ID"
-  # A name that already exists is changed only when an earlier run of expose.sh recorded it as its own.
-  if [[ "$existing" != 0 ]] &&
-     ! [[ "$(state_get EXPOSE_RECORD)" == "$ADDRESS" && "$(state_get EXPOSE_ZONE_ID)" == "${ZONE_ID##*/}" ]]; then
-    die "$ADDRESS already exists in the zone and expose.sh did not create it; not changing it (set RECORD_NAME to another name)"
+  # A name that already exists is changed only when an earlier run of expose.sh recorded it as its own,
+  # and it still points at the load balancer that run recorded: a record changed since is left alone.
+  if [[ "$existing" != 0 ]]; then
+    [[ "$(state_get EXPOSE_RECORD)" == "$ADDRESS" && "$(state_get EXPOSE_ZONE_ID)" == "${ZONE_ID##*/}" ]] ||
+      die "$ADDRESS already exists in the zone and expose.sh did not create it; not changing it (set RECORD_NAME to another name)"
+    target="$(aws route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" --start-record-name "$ADDRESS." \
+      --max-items 1 --query "ResourceRecordSets[?Name=='$ADDRESS.' && Type=='A'] | [0].AliasTarget.DNSName" --output text)" ||
+      die "could not read record $ADDRESS"
+    target="${target%.}"; target="${target#dualstack.}"
+    recorded="$(state_get EXPOSE_NLB_DNS)"
+    [[ -n "$recorded" && "${target,,}" == "${recorded,,}" ]] ||
+      die "$ADDRESS now points at '$target', not the load balancer expose.sh recorded ('$recorded'); not changing it"
   fi
 fi
 
