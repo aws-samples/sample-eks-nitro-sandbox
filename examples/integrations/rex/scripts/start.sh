@@ -5,6 +5,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 load_env
 [[ -n "${ACCOUNT_ID:-}" ]] || preflight >/dev/null
+require_runtimeclass
 require_namespace
 IMAGE="${IMAGE:-$(state_get IMAGE)}"; [[ -n "$IMAGE" ]] || die "no image recorded; run setup.sh first"
 

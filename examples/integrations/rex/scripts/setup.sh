@@ -9,6 +9,8 @@ load_env
 
 say "1/7 checks"
 preflight
+require_docker
+require_runtimeclass
 check_agent_sandbox
 s3f_check_driver
 [[ -s "$SSH_PUBLIC_KEY_FILE" ]] || die "no SSH public key at $SSH_PUBLIC_KEY_FILE; set SSH_PUBLIC_KEY_FILE in .env"

@@ -37,9 +37,10 @@ load_env() {
 # Every kubectl call names its context, so a context another session switches to is never used.
 kc() { kubectl --context "$KUBE_CONTEXT" "$@"; }
 
-# Check the account, and that the context points at the cluster the variables name.
+# Check the account, and that the context points at the cluster the variables name. Every script runs
+# this; clean.sh and unexpose.sh need nothing more, so they work without Docker or the RuntimeClass.
 preflight() {
-  for tool in aws kubectl docker jq; do command -v "$tool" >/dev/null || die "$tool is not installed"; done
+  for tool in aws kubectl jq; do command -v "$tool" >/dev/null || die "$tool is not installed"; done
   ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)" ||
     die "could not read the AWS identity; check your credentials"
   [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || die "unexpected account id"
@@ -51,9 +52,14 @@ preflight() {
     jq -r --arg c "$KUBE_CONTEXT" '. as $r | $r.contexts[] | select(.name==$c) | .context.cluster as $n | $r.clusters[] | select(.name==$n) | .cluster.server')"
   [[ "$context_server" == "$endpoint" ]] ||
     die "kube context $KUBE_CONTEXT is not cluster $CLUSTER_NAME; set KUBE_CONTEXT in .env"
-  kc get runtimeclass isolated-sandbox >/dev/null || die "the isolated-sandbox RuntimeClass is missing"
   export ACCOUNT_ID KUBE_CONTEXT
   echo "account $ACCOUNT_ID, cluster $CLUSTER_NAME ($AWS_REGION), context $KUBE_CONTEXT, namespace $NAMESPACE, developer $DEVELOPER"
+}
+
+# Only the scripts that build the image or start the pod need these.
+require_docker() { command -v docker >/dev/null || die "docker is not installed; build-image.sh needs it"; }
+require_runtimeclass() {
+  kc get runtimeclass isolated-sandbox >/dev/null || die "the isolated-sandbox RuntimeClass is missing"
 }
 
 # agent-sandbox is a shared install: read, never changed. Stops with the reader's step when it is absent.

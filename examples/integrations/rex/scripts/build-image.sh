@@ -8,6 +8,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 load_env
 [[ -n "${ACCOUNT_ID:-}" ]] || preflight >/dev/null
+require_docker
 
 REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
 if aws_exists RepositoryNotFoundException ecr describe-repositories --repository-names "$REPOSITORY" \
