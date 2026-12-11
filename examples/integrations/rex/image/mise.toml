@@ -1,4 +1,5 @@
-# Every language, build tool and coding CLI in the developer's pod, one version each.
+# Every language and build tool in the developer's pod, and the coding CLIs that use Amazon Bedrock,
+# one version each. The Dockerfile pins the rest: Rex, Kiro CLI, the Docker CLI and Buildx.
 # The image build copies this file to /etc/mise/config.toml and runs `mise install`, so a version
 # change here is a new image (scripts/build-image.sh tags it by the hash of this file and the
 # Dockerfile). Nothing is installed when the pod starts.

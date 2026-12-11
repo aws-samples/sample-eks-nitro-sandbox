@@ -41,8 +41,8 @@ step adds one Network Load Balancer while it exists, and a Route53 hosted zone i
 keeps every session, tab, pane and its history, and the Rex apps for Mac and iPhone and the
 `rex` CLI attach to it and detach again. This blueprint runs one Rex server per developer in a
 Nitro sandbox: a pod with `runtimeClassName: isolated-sandbox`, owned by an agent-sandbox
-`Sandbox`. The pod is a full development environment built from one version file, with the
-coding CLIs on Amazon Bedrock and a Docker daemon of its own.
+`Sandbox`. The pod is a full development environment whose languages, build tools and Bedrock
+coding CLIs come from one mise version file, with a Docker daemon of its own.
 
 - **One developer, one sandbox.** Rex, sshd, the developer's shells, the coding CLIs, their
   builds and a privileged Docker daemon run in the pod's own lightweight VM, with its own
@@ -51,12 +51,16 @@ coding CLIs on Amazon Bedrock and a Docker daemon of its own.
 - **Stop the pod, keep the work.** `stop.sh` deletes the `Sandbox`, which removes the pod and
   stops the compute cost. The developer's workspace stays on Amazon S3 Files, and `start.sh`
   brings the same Rex sessions back in a new pod, with each coding CLI back in its pane.
-- **The toolchain is one file.** [`image/mise.toml`](image/mise.toml) pins every language,
-  build tool and coding CLI; the image is built from it and tagged by its hash.
-- **Nothing is published.** sshd is a `ClusterIP` Service, and Rex for Mac reaches it through
-  `kubectl port-forward` on `127.0.0.1`. Login is by key only.
-- **The coding CLIs hold no key.** They call Amazon Bedrock with the pod's EKS Pod Identity
-  credentials, through a role that may only invoke models.
+- **The toolchain is one file.** [`image/mise.toml`](image/mise.toml) pins every language and
+  build tool, and Claude Code, Codex, OpenCode and Pi. The Dockerfile pins the rest: Rex, Kiro
+  CLI, the Docker CLI and Buildx. The image is tagged by a hash of the files in `image/`.
+- **By default, nothing is published.** sshd is a `ClusterIP` Service, and Rex for Mac reaches it
+  through `kubectl port-forward` on `127.0.0.1`. Login is by key only. The optional `expose.sh`
+  adds a load balancer for Rex for iOS that only the addresses you name can reach.
+- **The Bedrock coding CLIs hold no key.** Claude Code, Codex, OpenCode and Pi call Amazon
+  Bedrock with the pod's EKS Pod Identity credentials, through a role that may only invoke the
+  configured models. Kiro CLI is the exception: it signs in with the developer's own Kiro account,
+  and that sign-in is kept on S3 Files with the developer's other settings.
 
 *Figure 1: A developer's Rex server while it runs. The pod holds the live Rex state on local
 disk and the workspace on S3 Files.*
@@ -109,7 +113,7 @@ fd = "10.5.2"
 | File | What it is |
 |---|---|
 | [`image/Dockerfile`](image/Dockerfile) | The developer's image: mise and every tool in `mise.toml`, Rex, sshd, Kiro CLI, the Docker CLI |
-| [`image/mise.toml`](image/mise.toml) | The version file: languages, build tools, coding CLIs, Playwright |
+| [`image/mise.toml`](image/mise.toml) | The mise version file: languages, build tools, Claude Code, Codex, OpenCode, Pi, Playwright |
 | [`image/init.lua`](image/init.lua) | Rex's resume rules, which bring each coding CLI back after a stop and start |
 | [`image/entrypoint.sh`](image/entrypoint.sh) | Restores the Rex state, starts sshd and Rex, and saves the state on SIGTERM |
 | [`image/ready.sh`](image/ready.sh) | The readiness probe: Rex answers and sshd accepts connections |
@@ -138,14 +142,15 @@ workspace, builds and pushes the image, creates the Bedrock role, and starts the
 
 ```bash
 cp .env.example .env    # optional
-./scripts/setup.sh 2>&1 | tee setup.log
+mkdir -p ../../../tmp/rex
+./scripts/setup.sh 2>&1 | tee ../../../tmp/rex/setup.log
 ```
 
 <details><summary>Output (abridged: the image build's own lines are left out)</summary>
 
 ```text
 == 1/7 checks
-account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context sandbox-demo-i319, namespace rex, developer dev1
+account <ACCOUNT_ID>, cluster sandbox-demo (us-west-2), context <KUBE_CONTEXT>, namespace rex, developer dev1
   agent-sandbox controller agent-sandbox-controller:v1.0.10 (read, not changed)
   driver 3.6.0, node role arn:aws:iam::<ACCOUNT_ID>:role/<EFS_CSI_NODE_ROLE> (read, not changed)
 
@@ -193,7 +198,8 @@ itself: a first start has no saved Rex state, so it makes a machine ID and an SS
 starts sshd and the Rex server as uid 1000.
 
 **Step 2: Build the toolchain from one file.** [`image/mise.toml`](image/mise.toml) names one
-version of every language, build tool and coding CLI. The image build installs all of them, so
+version of every language and build tool, and of Claude Code, Codex, OpenCode and Pi; the
+Dockerfile pins Rex, Kiro CLI, the Docker CLI and Buildx. The image build installs all of them, so
 nothing is installed when the pod starts, and it stops if any is missing or if Rex's resume rules
 have a mistake. [`scripts/build-image.sh`](scripts/build-image.sh) tags the image with a hash of
 the files in `image/`, so a changed version is a new tag and the previous image stays in the

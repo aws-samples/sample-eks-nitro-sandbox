@@ -13,7 +13,8 @@ workaround described below.
 - **What happens:** with `--state-dir` on S3 Files, the server cannot create `host-id`, and a restart
   brings back none of the sessions.
 - **Why:** on a new state directory Rex writes `host-id` to a temporary file and then hard-links it into
-  place. That `linkat` is the only hard link Rex makes in the state directory, and S3 Files refuses it.
+  place. S3 Files refuses that `linkat`. It was the only hard link in the traced runs (a first start
+  and a restart, below).
 - **Possible change in Rex:** when the hard link fails, fall back to `rename` of the temporary file, or
   to an exclusive create of `host-id`.
 
