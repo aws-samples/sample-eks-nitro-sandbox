@@ -6,5 +6,10 @@
 # of `rex new <label> --cwd x -- claude`, which Rex starts without a shell. exec leaves no wrapper
 # process: the running program is claude, with the parent that started this file.
 /opt/rex/rex-trust.sh "$PWD"
-PATH="${PATH//\/opt\/rex\/shims:/}"
-exec claude "$@"
+# Drop the shims directory from PATH wherever it is (first, last, only, or more than once), then run
+# the claude that is left, by its full path.
+p=":$PATH:"
+while [[ "$p" == *:/opt/rex/shims:* ]]; do p="${p//:\/opt\/rex\/shims:/:}"; done
+p="${p#:}"; PATH="${p%:}"
+real="$(command -v claude)" || { echo "claude: not found on PATH without /opt/rex/shims" >&2; exit 127; }
+exec "$real" "$@"
