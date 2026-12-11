@@ -47,6 +47,10 @@ kc apply --dry-run=server -f "$TMP_DIR/models.rendered.yaml" -o json >"$TMP_DIR/
   die "the cluster refused deploy/models.yaml in a dry run (above); the role and the gateway are unchanged"
 gateway_policy "$TMP_DIR/models.dry-run.json" >"$TMP_DIR/bedrock-role-policy.json"
 models_ok "$TMP_DIR/models.dry-run.json"
+# Objects already attached to the blueprint's gateway must all be the blueprint's.
+gateway_models "$TMP_DIR/models.existing.json"
+foreign="$(jq -r --arg mark "$SAMPLE" '.items[] | select((.metadata.labels["app.kubernetes.io/managed-by"] // "") != $mark) | .metadata.name' "$TMP_DIR/models.existing.json")"
+[[ -z "$foreign" ]] || die "AgentgatewayModel(s) attached to Gateway $GATEWAY that are not this blueprint's: $(tr '\n' ' ' <<<"$foreign")"
 if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
   require_mark "role $ROLE_NAME" "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/role.json")"
   # A reused role gets this blueprint's trust policy back, and may hold nothing but its own policy.

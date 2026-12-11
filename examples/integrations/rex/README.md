@@ -1011,8 +1011,6 @@ the pod running.
 - **The first start on a node pulls a large image.** The image is 5.07 GB unpacked and 2.20 GB
   compressed: the pod was Ready 235 seconds after the `Sandbox` was created on a node without
   the image, 26 seconds after `start.sh` and 22 seconds after `resume.sh` on a node that had it.
-  After a change to `image/`, the pod on the new image was Ready 113 seconds after `start.sh`, on
-  a node that had the previous image.
 - **A CLI comes back to its conversation once it has one.** Claude Code, Pi and Oh My Pi come back
   to their own session; Codex and OpenCode come back to the most recent conversation in their
   folder. A Claude Code, Pi or Oh My Pi pane that was never given a prompt has no session to

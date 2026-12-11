@@ -172,17 +172,30 @@ model_ids() {
         then "ID \($id)" else "BAD \($n): a GPT model needs MantleOnly, baseURL https://bedrock-mantle.\($region).api.aws and auth.aws {serviceName: bedrock-mantle, region: \($region)}" end
       else "BAD \($n): model \($id) is neither a us.anthropic.claude-* profile nor an openai.* model" end
   ' "$1")" || { echo "could not read $1 as the dry run of deploy/models.yaml" >&2; return 1; }
-  # A name the gateway matches on means one model: two objects with the same match.model are refused.
+  # A name the gateway matches on means one model, and an object name one object: two objects with
+  # the same match.model, or with the same metadata.name (the later would replace the earlier), are
+  # refused.
   local dups
-  dups="$(jq -r '[(if .kind == "List" then .items else [.] end)[] | .spec.match.model | strings]
-    | group_by(.) | map(select(length > 1) | .[0]) | .[]' "$1")" ||
+  dups="$(jq -r '(if .kind == "List" then .items else [.] end) as $o
+    | ([$o[] | .spec.match.model | strings] | group_by(.) | map(select(length > 1) | "more than one model is named " + .[0]) | .[]),
+      ([$o[] | .metadata.name | strings] | group_by(.) | map(select(length > 1) | "more than one object is called " + .[0]) | .[])' "$1")" ||
     { echo "could not read $1 as the dry run of deploy/models.yaml" >&2; return 1; }
-  [[ -z "$dups" ]] || { sed 's/^/  more than one model is named /' <<<"$dups" >&2; return 1; }
+  [[ -z "$dups" ]] || { sed 's/^/  /' <<<"$dups" >&2; return 1; }
   if grep -q '^BAD ' <<<"$out"; then
     sed -n 's/^BAD /  /p' <<<"$out" >&2
     return 1
   fi
   sed -n 's/^ID //p' <<<"$out" | sort -u
+}
+
+# gateway_models <file>: every AgentgatewayModel in the namespace that names Gateway GATEWAY as a
+# parent, whatever made it, as a List in <file>. An object another tool attached to the blueprint's
+# gateway is in it, so model_ids refuses it (it lacks the blueprint's label) rather than letting it
+# share a name the gateway serves.
+gateway_models() {
+  kc -n "$NAMESPACE" get agentgatewaymodels -o json |
+    jq --arg gw "$GATEWAY" '{kind: "List", items: [.items[] | select(any(.spec.parentRefs[]?; (.name // "") == $gw))]}' >"$1" ||
+    die "could not list the AgentgatewayModels in $NAMESPACE"
 }
 
 # served_ok <variable> <pattern> <file>: the value of <variable> (CODEX_MODEL or DEFAULT_MODEL) is the
