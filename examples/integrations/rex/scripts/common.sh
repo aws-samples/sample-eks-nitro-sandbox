@@ -20,6 +20,16 @@ load_env() {
   : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}"
   [[ "$DEVELOPER" =~ ^[a-z0-9]([a-z0-9-]{0,20}[a-z0-9])?$ ]] ||
     die "DEVELOPER '$DEVELOPER' must be lower case letters, digits and dashes, 22 characters at most"
+  # These values are written into the pod's manifest (and from there into sshd's configuration), so
+  # each is held to the characters its kind of value uses.
+  [[ "$NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "NAMESPACE '$NAMESPACE' is not a Kubernetes namespace name"
+  [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS_REGION '$AWS_REGION' is not a Region name"
+  local v
+  for v in MODEL_ID CODEX_MODEL; do
+    [[ "${!v}" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$ ]] || die "$v '${!v}' is not a Bedrock model or inference profile ID"
+  done
+  [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
+  [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
   export CLUSTER_NAME AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION" NAMESPACE DEVELOPER
   SANDBOX="rex-$DEVELOPER"; PV="rex-$NAMESPACE-$DEVELOPER"
 }

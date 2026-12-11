@@ -110,9 +110,17 @@ rex skill setup --agent claude >/dev/null || log "rex skill setup failed"
   echo "StrictModes no"
   echo "AllowTcpForwarding local"
   echo "X11Forwarding no"
+  # Each value goes inside double quotes on one line of sshd_config, so a value holding a quote, a
+  # backslash or a control character (a newline would start a new directive) is left out, and logged.
   printf 'SetEnv'
   while IFS= read -r name; do
-    [[ -n "${!name:-}" ]] && printf ' %s="%s"' "$name" "${!name}"
+    value="${!name:-}"
+    [[ -n "$value" ]] || continue
+    if [[ "$value" == *[[:cntrl:]\"\\]* ]]; then
+      log "not passing $name to SSH shells: its value holds a quote, a backslash or a control character" >&2
+      continue
+    fi
+    printf ' %s="%s"' "$name" "$value"
   done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|GIT_CONFIG_GLOBAL|AWS_REGION|AWS_DEFAULT_REGION|AWS_CONTAINER_CREDENTIALS_FULL_URI|AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE)$' | sort)
   echo
 } >/tmp/sshd_config
