@@ -936,7 +936,7 @@ shard 11: 84.4% (8.1 MiB of 9.5 MiB)  results kept: 9
 shard 12: 93.8% (8.9 MiB of 9.5 MiB)  results kept: 10
 ```
 
-*Figure 7: Mount use after each of the twelve archive calls, from the output above. At the eleventh call the mount was at 93.8%, and Stash removed the least recently used result, so it kept nine, then ten again. After 150 seconds with no reads the mount was at 0%.*
+*Figure 7: Mount use after each of the twelve archive calls, from the output above. At the eleventh call Stash removed the least recently used result, so the mount fell from 93.8% to 84.4% and it kept nine results, then ten again. After 150 seconds with no reads the mount was at 0%.*
 
 ![A column graph of mount use after each call on a mount with a 10 MB budget: 9.4, 18.7, 28.1, 37.5, 46.9, 56.3, 65.6, 75, 84.4 and 93.8 percent for calls 1 to 10, 84.4 percent at call 11, 93.8 percent at call 12 and 0 percent after 150 seconds. Results kept, in the same order: 1 to 10, then 9, 10 and 0.](images/strands-stash-graph-mount-budget.png)
 
