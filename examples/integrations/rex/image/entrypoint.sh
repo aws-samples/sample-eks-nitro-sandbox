@@ -28,13 +28,15 @@ if [[ ! -e "$SAVED" && -d "$SAVED.old" ]]; then
   log "the last save stopped between its renames; $SAVED.old is $SAVED again"
 fi
 SAVED_FROM="$SAVED"
-# Only an absent $SAVED is a first start. One that is there must be a readable directory with something
-# in it; anything else stops the pod, rather than start empty and let the next save replace it.
+# Only an absent $SAVED is a first start. One that is there must be a readable directory, not a
+# symbolic link (the copy below does not follow one), with something in it; anything else stops the
+# pod, rather than start empty and let the next save replace it.
 if [[ -e "$SAVED_FROM" || -L "$SAVED_FROM" ]]; then
-  [[ -d "$SAVED_FROM" ]] || { log "$SAVED_FROM is not a directory; stopping, it is left as it is"; exit 1; }
-  saved_entries="$(ls -A "$SAVED_FROM")" ||
+  [[ -d "$SAVED_FROM" && ! -L "$SAVED_FROM" ]] ||
+    { log "$SAVED_FROM is not a directory; stopping, it is left as it is"; exit 1; }
+  saved_any="$(find "$SAVED_FROM" -mindepth 1 -maxdepth 1 -printf x -quit)" ||
     { log "could not read $SAVED_FROM; stopping, the saved copy is unchanged"; exit 1; }
-  [[ -n "$saved_entries" ]] || { log "$SAVED_FROM is empty; stopping, it is left as it is"; exit 1; }
+  [[ -n "$saved_any" ]] || { log "$SAVED_FROM is empty; stopping, it is left as it is"; exit 1; }
 fi
 if [[ -d "$SAVED_FROM" ]]; then
   # A partial restore must not start a server whose next save would replace the good copy.
@@ -169,7 +171,7 @@ save() {
   log "saved $(find "$SAVED" -type f | wc -l) files to $SAVED in $(( ($(date +%s%N) - t) / 1000000 )) ms"
 }
 # The whole save, every step of it, within SAVE_SECONDS: at the deadline timeout sends KILL to the
-# save's process group, so no step and no child of one outlives it. Stopping it at any point keeps a
+# save's process group, so no step that stays in that group (cp, find, rm and mv all do) outlives it. Stopping it at any point keeps a
 # complete copy: the previous one in $SAVED, or in $SAVED.old between the two renames, which the next
 # start moves back.
 export -f log save
