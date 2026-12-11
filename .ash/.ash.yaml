@@ -665,9 +665,9 @@ global_settings:
       expiration: '2027-12-31'
     - rule_id: SECRET-SECRET-KEYWORD
       path: 'examples/integrations/rex/image/entrypoint.sh'
-      line_start: 128
-      line_end: 128
-      reason: 'apiKey "not-a-key" is a placeholder the CLI requires; the AI gateway removes the header and signs with its own role (entrypoint.sh:94-99)'
+      line_start: 137
+      line_end: 137
+      reason: 'apiKey "not-a-key" is a placeholder the CLI requires; the AI gateway removes the header and signs with its own role (entrypoint.sh:103-108)'
       expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
       path: 'examples/ci-cd/github-actions/deploy/ordinary-pod.yaml'

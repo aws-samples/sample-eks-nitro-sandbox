@@ -2,7 +2,8 @@
 # The developer's pod, as uid 1000 under tini:
 #   start:   restore the Rex state from S3 Files (/workspace/.rex-data) into the local /data, prepare the
 #            local HOME, then start sshd and the Rex server
-#   SIGTERM: stop Rex and wait while it saves its sessions, copy /data back to S3 Files, exit
+#   SIGTERM: stop Rex and wait while it saves its sessions, copy /data back to S3 Files (without
+#            Rex's uploads folder), exit
 # Rex keeps its state on local disk because it makes one hard link in it, which S3 Files does not
 # support. A stop that is not graceful (node failure, out of memory, force delete) loses what changed
 # in the state since the pod started; the workspace itself is on S3 Files and is not affected.
@@ -17,6 +18,14 @@ ms() { echo $(( ($(date +%s%N) - T0) / 1000000 )); }
 # then up to SAVE_SECONDS for the whole save to S3 Files: 50 s at most.
 REX_STOP_SECONDS=30 SAVE_SECONDS=20
 REX=""
+# copy_state <from> <to>: the state without Rex's uploads folder (rex/uploads), where a file dropped
+# onto a pane lands. Uploads are not kept: a large one would make the save run past its deadline.
+copy_state() {
+  find "$1" -mindepth 1 -maxdepth 1 ! -name rex -exec cp -a --no-preserve=links -t "$2/" -- {} + || return 1
+  [[ -d "$1/rex" ]] || return 0
+  mkdir -p -m 700 "$2/rex" &&
+    find "$1/rex" -mindepth 1 -maxdepth 1 ! -name uploads -exec cp -a --no-preserve=links -t "$2/rex/" -- {} +
+}
 # A SIGTERM before the Rex server runs has nothing new to save: the saved copy stays as it is.
 trap 'log "SIGTERM before the Rex server started: nothing to save"; exit 0' TERM INT
 
@@ -42,7 +51,7 @@ if [[ -d "$SAVED_FROM" ]]; then
   # A partial restore must not start a server whose next save would replace the good copy.
   # Copy what is inside the saved copy, not the directory itself: $LIVE is the root of an emptyDir
   # owned by root, and rex1 may write into it but not set its times, so `cp -a "$SAVED_FROM/."` fails.
-  find "$SAVED_FROM" -mindepth 1 -maxdepth 1 -exec cp -a -t "$LIVE/" -- {} + ||
+  copy_state "$SAVED_FROM" "$LIVE" ||
     { log "could not restore $SAVED_FROM; stopping, the saved copy is unchanged"; exit 1; }
   log "restored $(find "$LIVE" -type f | wc -l) files ($(du -sk "$LIVE" | cut -f1) KiB) from $SAVED_FROM"
 else
@@ -230,13 +239,13 @@ rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "re
 log "sshd listening on 2222"
 
 # --- save on SIGTERM ---------------------------------------------------------------------------
-# Copy into a new directory, without hard links and without Rex's per-process lock directories, and
-# only when that copy is complete swap it in. Any step that fails leaves the previous copy in place.
+# Copy into a new directory, without hard links, Rex's uploads and its per-process lock directories,
+# and only when that copy is complete swap it in. Any step that fails leaves the previous copy in place.
 save() {
   local t=$(date +%s%N) new="$SAVED.new"
   fail() { rm -rf "$new"; log "save failed: $1; the previous copy in $SAVED is unchanged"; return 1; }
   rm -rf "$new" && mkdir -p "$new" || { fail "could not prepare $new"; return 1; }
-  cp -a --no-preserve=links "$LIVE/." "$new/" || { fail "the copy failed"; return 1; }
+  copy_state "$LIVE" "$new" || { fail "the copy failed"; return 1; }
   find "$new" -depth -type d -name .locks -exec rm -rf {} + || { fail "could not drop the lock directories"; return 1; }
   rm -rf "$SAVED.old" || { fail "could not remove $SAVED.old"; return 1; }
   if [[ -d "$SAVED" ]]; then mv "$SAVED" "$SAVED.old" || { fail "could not move the previous copy aside"; return 1; }; fi
@@ -251,7 +260,7 @@ save() {
 # save's process group, so no step that stays in that group (cp, find, rm and mv all do) outlives it. Stopping it at any point keeps a
 # complete copy: the previous one in $SAVED, or in $SAVED.old between the two renames, which the next
 # start moves back.
-export -f log save
+export -f log save copy_state
 export SAVED LIVE
 save_within() {
   local rc=0
