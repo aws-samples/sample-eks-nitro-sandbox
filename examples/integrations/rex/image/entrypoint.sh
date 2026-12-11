@@ -31,6 +31,8 @@ log "machine-id $(cat /etc/machine-id), host key $(ssh-keygen -lf "$LIVE/ssh/ssh
 # The real directory of each tool, ahead of the mise shims, so a program Rex resumes is the file it
 # finds on PATH. mise prints the same environment on every start of the same image.
 mise env -s bash >"$HOME/.rex-pod-env"
+# /opt/rex/shims comes first: its claude records Claude Code's folder trust, then runs the real one.
+echo 'export PATH="/opt/rex/shims:$PATH"' >>"$HOME/.rex-pod-env"
 . "$HOME/.rex-pod-env"
 # A login shell (a Rex pane, an SSH login) resets PATH in /etc/profile; /etc/profile.d/rex-pod.sh
 # reads this file again after that.
@@ -78,7 +80,7 @@ JSON
   printf '{"hasCompletedOnboarding": true, "theme": "dark"}\n' >"$CLAUDE_CONFIG_DIR/.claude.json"
 # Claude Code's workspace trust, recorded in its own config as projects["<path>"].hasTrustDialogAccepted.
 # A record for /workspace covers the folders under it; a git repository is keyed on its own root, so
-# rex-trust records each repository under /workspace too, here at start and before each shell prompt.
+# rex-trust records each repository under /workspace too: here at start, and from the claude shim on PATH.
 /opt/rex/rex-trust.sh
 # Rex's hook for Claude Code, which reports the session so Rex can resume it. Idempotent.
 rex skill setup --agent claude >/dev/null || log "rex skill setup failed"

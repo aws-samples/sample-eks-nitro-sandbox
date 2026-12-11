@@ -133,11 +133,11 @@ RUN out="$(HOME=/tmp REX_CONFIG=/opt/rex/init.lua rex --autostart=false config c
 # to /etc at start (the root file system is read-only).
 RUN rm -f /etc/machine-id; ln -s /data/machine-id /etc/machine-id
 
-# Each login shell (each Rex pane, an SSH login) reads this: the tools' PATH, and Claude Code's trust
-# for a new repository before each prompt.
+# Each login shell (each Rex pane, an SSH login) reads this: the tools' PATH.
 COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 
 COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh /opt/rex/
+COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
 COPY --chmod=0644 gradle/ /opt/rex/gradle/
 
 # The run-time environment. A program Rex resumes gets the environment of a new terminal, so every

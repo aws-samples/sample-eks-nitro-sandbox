@@ -5,7 +5,7 @@
 # permissions", What runs before you trust a folder). A record for a folder covers the folders below
 # it, except a git repository, which is keyed on its own root.
 #   rex-trust.sh          /workspace and every git repository up to three levels below it (pod start)
-#   rex-trust.sh <dir>    the git repository that holds <dir>, when it is under /workspace (each prompt)
+#   rex-trust.sh <dir>    the git repository that holds <dir>, when it is under /workspace (shims/claude)
 # Writes only when a record is missing, under a lock, through a temporary file and a rename.
 set -u
 cfg="${CLAUDE_CONFIG_DIR:?}/.claude.json"
