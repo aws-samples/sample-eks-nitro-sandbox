@@ -25,6 +25,7 @@ examples/
 │   └── cedar-policy/
 ├── ai-agents/
 │   ├── coding-agents-for-developers/
+│   ├── strands-stash/
 │   ├── agent-frameworks/
 │   ├── hermes/
 │   └── openclaw-enterprise/
@@ -127,6 +128,10 @@ Checks that run inside the guest and decide what the pod may run.
 Coding agents:
 
 - [coding-agents-for-developers](../examples/ai-agents/coding-agents-for-developers/README.md) (available now): a web app where a developer starts Claude Code, Codex, Kiro CLI, OpenCode, pi or oh-my-pi in a browser terminal. Each session runs in its own sandbox, claimed from a warm pool, and can open only its own workspace folder on S3 Files. Spec: [#12](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/12).
+
+Agent context as files:
+
+- [strands-stash](../examples/ai-agents/strands-stash/README.md) (available now): a Strands agent on Amazon Bedrock in a Nitro sandbox pod, with Strands Stash mounting an MCP server, a plugin, AgentCore Memory and the agent's own notes as files, and a measured comparison of the same task with and without it. Spec: [#298](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/298).
 
 Agent frameworks on Amazon Bedrock:
 

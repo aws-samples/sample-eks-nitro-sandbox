@@ -1,0 +1,22 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "MountThroughThisSamplesAccessPoints",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "<S3F_NODE_ROLE_ARN>"
+      },
+      "Action": [
+        "s3files:ClientMount",
+        "s3files:ClientWrite"
+      ],
+      "Resource": "<S3F_FS_ARN>",
+      "Condition": {
+        "ArnLike": {
+          "s3files:AccessPointArn": "<S3F_FS_ARN>/access-point/*"
+        }
+      }
+    }
+  ]
+}

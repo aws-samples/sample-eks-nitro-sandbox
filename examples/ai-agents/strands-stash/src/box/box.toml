@@ -1,0 +1,29 @@
+name = "stash-agent"
+box_dir = "/stash/box/state"
+policy = "/stash/box/policy.dw"
+
+[agent]
+command = ["/usr/bin/bash", "/opt/sample/src/box/probe.sh"]
+workspace = "/stash/box/work"
+# The agent gets these variables and no others. The Pod Identity variables are not among them.
+env = { HOME = "/stash/box/work", PATH = "/usr/local/bin:/usr/bin", TMPDIR = "/stash/box/work" }
+
+[agent.filesystem]
+# Programs and their libraries, the Stash mount (read only) and the agent's scratch directory.
+read = ["/usr/lib", "/usr/lib64", "/stash/ops", "/stash/box/work"]
+read_file = ["/opt/sample/src/box/probe.sh"]
+write = ["/stash/box/work"]
+# The only programs the agent can start itself. Nothing in the scratch directory or the
+# mount is on the list, and neither is stash: the agent reaches Stash through the tool below.
+exec = ["/usr/bin/bash", "/usr/bin/cat", "/usr/bin/chmod", "/usr/bin/curl", "/usr/bin/cp", "/usr/bin/ls", "/usr/bin/mkdir"]
+
+# The stash command runs in its own sandbox, the only one that can reach the daemon's data
+# root and control socket. The policy decides each stash command line.
+[tool.stash]
+command = ["/usr/local/bin/stash"]
+workspace = "/stash/box/work"
+env = { HOME = "/stash/box/work", PATH = "/usr/bin", STASH_CONTROL_ROOT = "/tmp/stash-control", STASH_DATA_ROOT = "/stash/data" }
+
+[tool.stash.filesystem]
+read = ["/usr/lib", "/usr/lib64", "/stash/data", "/tmp/stash-control", "/stash/box/work"]
+write = ["/stash/data", "/tmp/stash-control"]
