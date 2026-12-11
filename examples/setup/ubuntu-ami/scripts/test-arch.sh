@@ -360,15 +360,66 @@ mkdir -p "$WORK/stub" "$WORK/stubhome"
 printf '#!/bin/sh\necho x >> "$SUDO_CALLS"\nexit 77\n' > "$WORK/stub/sudo"; chmod +x "$WORK/stub/sudo"
 guarded() { # guarded <script path under the sample> <lock file>: run it with the stub; print rc and the call count
   local rc=0; : > "$WORK/sudo.calls"
-  PATH="$WORK/stub:$PATH" HOME="$WORK/stubhome" SUDO_CALLS="$WORK/sudo.calls" LOCK_FILE="$2" \
+  PATH="$WORK/stub:$PATH" SUDO_CALLS="$WORK/sudo.calls" LOCK_FILE="$2" \
     bash "$SAMPLE/$1" > "$WORK/guarded.log" 2>&1 < /dev/null || rc=$?
-  echo "rc=$rc sudo_calls=$(wc -l < "$WORK/sudo.calls" | tr -d ' ')"; cat "$WORK/guarded.log"
+  echo "rc=$rc sudo_calls=$(wc -l < "$WORK/sudo.calls" | tr -d ' ') :: $(tr '\n' ' ' < "$WORK/guarded.log")"
 }
 t "ACCEPT the control: scripts/20-erofs-utils.sh with the real lock reaches its first sudo call" 0 'rc=77 sudo_calls=1' guarded scripts/20-erofs-utils.sh "$LOCK"
 for s in scripts/20-erofs-utils.sh scripts/30-runtime-install.sh scripts/50-bake-prep.sh packages/fetch-kernel-patch.sh; do
   t "REJECT $s with an empty lock: no sudo call" 0 'rc=1 sudo_calls=0' guarded "$s" "$WORK/empty.lock"
   t "REJECT $s with a missing lock: no sudo call" 0 'rc=1 sudo_calls=0' guarded "$s" "$WORK/no-such.lock"
 done
+# A lock that selects no block for NODE_ARCH is refused by all four readers (comments only; blocks of the
+# other architecture only), and the stage scripts resolve what they need before their first change.
+printf '# only comments\n# id=none\n' > "$WORK/comments.lock"
+awk 'BEGIN { RS = ""; ORS = "\n\n" } /\narch=arm64(\n|$)/ { print; exit }' "$LOCK" > "$WORK/arm-only.lock"
+printf 'id=unrelated\nkind=file\nref=1\narch=all\nsha256=n/a\nstatus=available\n' > "$WORK/unrelated.lock"
+for p in sh_src bn_src rv_src vi_src; do
+  t "REJECT $p: a lock of comments only" 1 'has no block for amd64' "$p" "$WORK/comments.lock"
+  t "REJECT $p: a lock with arm64 blocks only, read as amd64" 1 'has no block for amd64' "$p" "$WORK/arm-only.lock"
+done
+# The special-file matrix, each probe bounded by a timeout (a FIFO used to block the Python readers).
+mkfifo "$WORK/fifo.lock"; mkdir "$WORK/dir.lock"; ln -s "$WORK/nowhere" "$WORK/broken.lock"
+cp "$LOCK" "$WORK/mode000.lock"; chmod 000 "$WORK/mode000.lock"
+bounded() { local fn="$1"; shift; timeout 10 bash -c "SAMPLE='$SAMPLE'; HERE='$HERE'; $(declare -f common sh_src bn_src rv_src vi_src bl); \"\$@\"" _ "$fn" "$@"; }
+for p in sh_src bn_src rv_src vi_src; do
+  for kind in fifo dir broken; do
+    t "REJECT $p: a $kind as sources.lock (no hang)" 1 'missing or (empty|unreadable)' bounded "$p" "$WORK/$kind.lock"
+  done
+  if [ "$(id -u)" != 0 ]; then t "REJECT $p: an unreadable (mode 000) sources.lock" 1 'missing or (empty|unreadable)|not valid|NUL' bounded "$p" "$WORK/mode000.lock"; fi
+done
+chmod 600 "$WORK/mode000.lock"
+# Stage scripts, with the sudo stub: a lock with no usable records stops before the first sudo call. 50-bake-prep.sh
+# runs from a copy laid out as on the build host (it refuses to run in a checkout).
+HL="$WORK/hostlayout"; mkdir -p "$HL/usr/local/share/ubuntu-ami-sample" "$WORK/hostrun"; cp -a "$SAMPLE/." "$HL/usr/local/share/ubuntu-ami-sample/"
+guarded_host() { # guarded_host <script> <lock>
+  local rc=0; : > "$WORK/sudo.calls"
+  PATH="$WORK/stub:$PATH" SUDO_CALLS="$WORK/sudo.calls" LOCK_FILE="$2" SYSROOT="$HL" ISSUE10_RUN_DIR="$WORK/hostrun" \
+    STAGE_DIR="$HL/var/lib/ubuntu-ami-sample/stage" bash "$HL/usr/local/share/ubuntu-ami-sample/$1" > "$WORK/guarded.log" 2>&1 < /dev/null || rc=$?
+  echo "rc=$rc sudo_calls=$(wc -l < "$WORK/sudo.calls" | tr -d ' ') :: $(tr '\n' ' ' < "$WORK/guarded.log")"
+}
+t "REJECT scripts/20-erofs-utils.sh with a comments-only lock: no sudo call" 0 'rc=1 sudo_calls=0' guarded scripts/20-erofs-utils.sh "$WORK/comments.lock"
+t "REJECT scripts/20-erofs-utils.sh with an unrelated block only: no sudo call" 0 'rc=1 sudo_calls=0 :: .*erofs-utils-source' guarded scripts/20-erofs-utils.sh "$WORK/unrelated.lock"
+t "REJECT scripts/50-bake-prep.sh with a comments-only lock: no sudo call" 0 'rc=1 sudo_calls=0 :: .*has no block' guarded_host scripts/50-bake-prep.sh "$WORK/comments.lock"
+t "REJECT scripts/50-bake-prep.sh with an unrelated block only: no sudo call" 0 'rc=1 sudo_calls=0 :: .*has no (file|ref)=' guarded_host scripts/50-bake-prep.sh "$WORK/unrelated.lock"
+# The fetch and bundle tools create their destination only after the lock has been read.
+dest_absent() { # dest_absent <script> <lock> <destination>
+  rm -rf "$3" 2> /dev/null || true
+  LOCK_FILE="$2" bash "$SAMPLE/$1" "$3" > /dev/null 2>&1 < /dev/null; local rc=$?
+  if [ -e "$3" ]; then echo "created rc=$rc"; else echo "absent rc=$rc"; fi
+}
+for s in packages/fetch-kernel.sh packages/fetch-erofs-utils.sh packages/fetch-kernel-patch.sh; do
+  for k in empty.lock no-such.lock comments.lock unrelated.lock; do
+    t "REJECT $s with $k: the destination is not created" 0 '^absent rc=1$' dest_absent "$s" "$WORK/$k" "$WORK/dest-$(basename "$s" .sh)-$k"
+  done
+done
+for k in empty.lock no-such.lock comments.lock; do
+  t "REJECT packages/make-bundle.sh build with $k: no output folder" 0 '^absent rc=1$' bash -c 'LOCK_FILE="$2" bash "$1/packages/make-bundle.sh" build "$3" > /dev/null 2>&1 < /dev/null; rc=$?; if [ -e "$3" ]; then echo "created rc=$rc"; else echo "absent rc=$rc"; fi' _ "$SAMPLE" "$WORK/$k" "$WORK/bundle-out-$k"
+done
+# Two small checks in common.sh: the reserved tag prefix is case-insensitive, and a hyphenated size is not refused locally.
+t "REJECT the reserved extra tag key AWS:owner (any case)" 1 'tag this sample sets or AWS reserves' common EXTRA_TAG_KEY=AWS:owner EXTRA_TAG_VALUE=x -- 'echo reached'
+t "ACCEPT m8g.metal-24xl under arm64 (EC2 stays the authority)" 0 '^reached$' common NODE_ARCH=arm64 BUILD_INSTANCE_TYPE=m8g.metal-24xl -- 'echo reached'
+t "REJECT m8i.metal-24xl under arm64" 1 'is not a arm64 instance type' common NODE_ARCH=arm64 BUILD_INSTANCE_TYPE=m8i.metal-24xl -- 'echo reached'
 t "REJECT verify-image.py: NODE_ARCH=aarch64" 1 'NODE_ARCH must be amd64 or arm64' vi aarch64 "$LOCK"
 t "ACCEPT verify-image.py reads the real lock (amd64)" 0 '^[0-9]+$' vi amd64 "$LOCK"
 t "REJECT verify-image.py: two arm64 blocks with one id" 1 'two blocks with id=runtime-shim for arm64' vi arm64 "$WORK/dup-shim.lock"

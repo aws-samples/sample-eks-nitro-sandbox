@@ -66,7 +66,7 @@ if [ -n "$EXTRA_TAG_KEY" ]; then
   [[ "$EXTRA_TAG_KEY" =~ ^[A-Za-z0-9_.:/@+-]{1,128}$ && "$EXTRA_TAG_VALUE" =~ ^[A-Za-z0-9_.:/@+-]{1,256}$ ]] \
     || die "EXTRA_TAG_KEY and EXTRA_TAG_VALUE may use only letters, digits and _ . : / @ + - (a key up to 128 characters, a value up to 256)"
   case "$EXTRA_TAG_KEY" in
-    Name|RunId|BtfValidated|BtfValidatedBuildId|KernelVersion|ErofsUtilsVersion|BaseAmiSerial|RuntimeRelease|GuestImageRelease|FirecrackerVersion|HostKernelPatch|GuestKernelRelease|aws:*|"${TAGS_OWNER_KEY:-ManagedBy}"|"${TAGS_RUN_KEY:-RunId}") die "EXTRA_TAG_KEY '$EXTRA_TAG_KEY' is a tag this sample sets or AWS reserves; pick another key" ;;
+    Name|RunId|BtfValidated|BtfValidatedBuildId|KernelVersion|ErofsUtilsVersion|BaseAmiSerial|RuntimeRelease|GuestImageRelease|FirecrackerVersion|HostKernelPatch|GuestKernelRelease|[Aa][Ww][Ss]:*|"${TAGS_OWNER_KEY:-ManagedBy}"|"${TAGS_RUN_KEY:-RunId}") die "EXTRA_TAG_KEY '$EXTRA_TAG_KEY' is a tag this sample sets or AWS reserves; pick another key" ;;
   esac
 fi
 : "${TAGS_OWNER_VALUE:=$RESOURCE_PREFIX}"
@@ -90,7 +90,7 @@ case "$NODE_ARCH" in
 esac
 arch_matches_type() { # arch_matches_type <instance type>: an early, local guess; setup.sh asks EC2 for the real architecture
   # Graviton families: a1, or a 'g' after the generation with at most a d, n or en after it (m8g, c7gn, is4gen).
-  local graviton=0; [[ "$1" =~ ^(a1|[a-z]+[0-9]+g(d|n|en)?)\.[a-z0-9]+$ ]] && graviton=1
+  local graviton=0; [[ "$1" =~ ^(a1|[a-z]+[0-9]+g(d|n|en)?)\.[a-z0-9-]+$ ]] && graviton=1
   { [ "$NODE_ARCH" = arm64 ] && [ "$graviton" = 1 ]; } || { [ "$NODE_ARCH" = amd64 ] && [ "$graviton" = 0 ]; }
 }
 for __t in BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE; do
@@ -511,7 +511,7 @@ lock_check() {
     function flush() {
       if (bid == "") { delete keys; return }
       if (barch != "all" && barch != "amd64" && barch != "arm64") { printf "sources.lock block id=%s has arch=%s: it must be amd64, arm64 or all\n", bid, (barch == "" ? "<missing>" : barch) > "/dev/stderr"; bad = 1 }
-      else if (barch == "all" || barch == arch) { if (seen[bid]++) { printf "sources.lock has two blocks with id=%s for %s\n", bid, arch > "/dev/stderr"; bad = 1 } }
+      else if (barch == "all" || barch == arch) { nsel++; if (seen[bid]++) { printf "sources.lock has two blocks with id=%s for %s\n", bid, arch > "/dev/stderr"; bad = 1 } }
       bid = ""; barch = ""; delete keys
     }
     { sub(/\r$/, "") }   # one trailing CR, as the Python parsers strip
@@ -529,7 +529,7 @@ lock_check() {
     $1 == "id" { bid = substr($0, 4) }
     bid == "" { next }
     $1 == "arch" { barch = substr($0, 6) }
-    END { flush(); exit bad }
+    END { flush(); if (!nsel && !bad) { printf "sources.lock has no block for %s\n", arch > "/dev/stderr"; bad = 1 } exit bad }
   ' < "$LOCK_FILE"
 }
 # The lock is checked where it is read, not when this file is sourced: clean.sh sources this file and

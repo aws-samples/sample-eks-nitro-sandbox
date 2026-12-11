@@ -13,6 +13,10 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
 lock_require
+# The pinned source is resolved before the first change to this host (apt below).
+for f in ref source sha256; do
+  lock_field erofs-utils-source "$f" > /dev/null || die "packages/sources.lock has no $f= for erofs-utils-source"
+done
 export DEBIAN_FRONTEND=noninteractive
 
 sudo apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends \

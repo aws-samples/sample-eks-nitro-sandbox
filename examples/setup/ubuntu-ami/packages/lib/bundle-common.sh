@@ -69,6 +69,7 @@ _bundle_lock_read() {
       if (failed) exit 2
       flush()
       if (failed) exit 2
+      if (ids == "") bad("has no block for " arch)
       if (mode == "ids") printf "%s", ids
       else if (val == "") exit 1
       else print val

@@ -101,9 +101,20 @@ def lock_blocks(path):
     raw, cur = [], None
     # Raw bytes first, as in the shell readers: a NUL or text that is not valid UTF-8 is refused;
     # reading bytes keeps a bare CR inside its line: one record grammar in all four readers.
+    # Opened without blocking and checked by type before any read: a FIFO or a directory is refused at once.
     try:
-        with open(path, "rb") as f:
-            data = f.read()
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Refused(f"sources.lock is missing or empty: {path} is not a regular file")
+            data = b""
+            while True:
+                chunk = os.read(fd, 1 << 20)
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(fd)
     except OSError as e:
         raise Refused(f"sources.lock is missing or unreadable: {path} ({e.strerror})")
     if not data:
@@ -143,6 +154,8 @@ def lock_blocks(path):
         if b["id"] in blocks:
             raise Refused(f"sources.lock has two blocks with id={b['id']} for {arch}")
         blocks[b["id"]] = b
+    if not blocks:
+        raise Refused(f"sources.lock has no block for {arch}")
     return blocks
 
 

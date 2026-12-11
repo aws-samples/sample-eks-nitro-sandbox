@@ -12,11 +12,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../scripts/lib/common.sh"
 
 DEST="${1:-$RUNTIME_ARTIFACTS_DIR}"
-mkdir -p "$DEST"
+lock_require
 
 ref="$(lock_field linux-kernel-source ref)"       || die "packages/sources.lock has no ref= for linux-kernel-source"
 source_url="$(lock_field linux-kernel-source source)" || die "packages/sources.lock has no source= for linux-kernel-source"
 expected_sha="$(lock_field linux-kernel-source sha256)" || die "packages/sources.lock has no sha256= for linux-kernel-source"
+
+# The destination is created only after the lock has been read.
+mkdir -p "$DEST"
 
 file="linux-${ref}.tar.xz"
 dest_file="$DEST/$file"
