@@ -132,7 +132,13 @@ require_run_id
 if [ -d "$RUN_STATE_DIR" ]; then
   lock_run
   if [ -f "$RUN_STATE_DIR/run-state.env" ]; then check_run_record $RUN_SCOPE_KEYS   # names, cluster and Region only
-  else log "run $RUN_ID has a folder but no record in this checkout; acting on its tags alone"; fi
+  # A folder with no record (setup.sh stopped before writing it) is bound to no account: a --dry-run
+  # lists the run's resources, and a clean up that changes anything needs --lost-run, as for a run
+  # with no folder.
+  elif [[ "$DRY_RUN" == 1 ]]; then log "run $RUN_ID has a folder but no record in this checkout; --dry-run lists its resources by their tags and changes nothing"
+  elif [[ "$LOST_RUN" == 0 ]]; then
+    die "run $RUN_ID has a folder but no record in this checkout, so the run is bound to no AWS account. Nothing was changed. Check ./clean.sh --dry-run --run-id $RUN_ID against the account you mean, then re-run with --lost-run."
+  else warn "--lost-run: run $RUN_ID has a folder but no record in this checkout; this clean up proceeds on the run's tags alone, in the account of these credentials"; fi
 elif [[ "$DRY_RUN" == 1 ]]; then
   log "run $RUN_ID has no folder in this checkout: no run lock could be taken; --dry-run lists its resources by their tags and changes nothing"
 elif [[ "$LOST_RUN" == 0 ]]; then

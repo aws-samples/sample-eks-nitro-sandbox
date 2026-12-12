@@ -321,6 +321,12 @@ json.dump(s, open(path, "w"), indent=1)
 PY
 }
 cl() { local c="$1"; shift; bash "$SAMPLE/clean.sh" "$@" > "$WORK/$c.log" 2>&1; }
+# Section 1 left run testrun1's folder (00a-iam.sh writes iam.env there); a real run's folder holds its record too,
+# bound to the fake's account, so the clean ups below act on a recorded run. 2d tests the record itself.
+mkdir -p "$ISSUE10_RUN_DIR/out/runs/testrun1"
+printf '%s\n' 'RUN_ID=testrun1' 'RESOURCE_PREFIX=ubuntu-ami-sample' 'NODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng' 'NAMESPACE=ubuntu-ami-sample' \
+  'CLUSTER_NAME=example-cluster' 'AWS_REGION=us-west-2' 'NODE_ARCH=amd64' 'EXTRA_TAG_KEY=' 'EXTRA_TAG_VALUE=' 'AWS_ACCOUNT_ID=111122223333' \
+  > "$ISSUE10_RUN_DIR/out/runs/testrun1/run-state.env"
 remaining() { python3 -c '
 import json, sys
 s = json.load(open(sys.argv[1])); e = s["ec2"]
@@ -863,6 +869,29 @@ printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
 printf '%s\n' "${REC_GOOD/AWS_ACCOUNT_ID=111122223333/AWS_ACCOUNT_ID=444455556666}" > "$RD/run-state.env"
 AWS_ACCOUNT_ID=444455556666 __ACCOUNT_RESOLVED=1 cl_refused cl-acct-env "REJECT clean.sh of another account's record when the caller exports that account" \
   'is for AWS account 444455556666, but these credentials are for 111122223333' --delete-aws-resources --run-id testrun1
+[ "$(calls cl-acct-env '^sts get-caller-identity$')" = 1 ]; ok "  ... after exactly one sts get-caller-identity call" $?
+# The same two variables set in config.env: the real config.env search runs (the test hook unset), from a copy of the
+# sample laid out as in a checkout whose only config.env is this one, so a reader's own config.env is never read.
+CFGREPO="$WORK/cfgrepo"; mkdir -p "$CFGREPO/examples/setup" "$CFGREPO/tmp/run/out/runs/testrun1"; cp "$REPO_ROOT_REAL/AGENTS.md" "$CFGREPO/"
+cp -r "$SAMPLE" "$CFGREPO/examples/setup/ubuntu-ami"; rm -f "$CFGREPO/examples/setup/ubuntu-ami/config.env"
+printf 'AWS_ACCOUNT_ID=444455556666\n__ACCOUNT_RESOLVED=1\n' > "$CFGREPO/examples/setup/ubuntu-ami/config.env"
+printf '%s\n' "${REC_GOOD/AWS_ACCOUNT_ID=111122223333/AWS_ACCOUNT_ID=444455556666}" > "$CFGREPO/tmp/run/out/runs/testrun1/run-state.env"
+st cl-acct-cfg; two_runs "$FAKE_AWS_STATE"
+rc=0; env -u UBUNTU_AMI_TESTS_IGNORE_CONFIG_ENV ISSUE10_RUN_DIR="$CFGREPO/tmp/run" bash "$CFGREPO/examples/setup/ubuntu-ami/clean.sh" --delete-aws-resources --run-id testrun1 > "$WORK/cl-acct-cfg.log" 2>&1 || rc=$?
+check "REJECT clean.sh of another account's record when config.env sets that account and the resolved flag" 1 "$rc" "$WORK/cl-acct-cfg.log" 'is for AWS account 444455556666, but these credentials are for 111122223333'
+[ "$(calls cl-acct-cfg '^sts get-caller-identity$')" = 1 ] && [ "$(calls cl-acct-cfg '^(?!sts get-caller-identity$)')" = 0 ]
+ok "  ... after exactly one sts get-caller-identity call, and no other" $?
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+# A run folder with no record is bound to no account: --dry-run lists it, a clean up that changes anything needs --lost-run.
+rm -f "$RD/run-state.env"
+st cl-norec-dry; two_runs "$FAKE_AWS_STATE"
+rc=0; cl cl-norec-dry --dry-run --run-id testrun1 || rc=$?
+check "ACCEPT clean.sh --dry-run of a run folder with no record" 0 "$rc" "$WORK/cl-norec-dry.log" 'has a folder but no record in this checkout; --dry-run lists'
+cl_refused cl-norec "REJECT clean.sh --delete-aws-resources of a run folder with no record, without --lost-run" \
+  'has a folder but no record in this checkout, so the run is bound to no AWS account' --delete-aws-resources --run-id testrun1
+st cl-norec-lost; two_runs "$FAKE_AWS_STATE"
+rc=0; STUB_NS_JSON="$OWN_NS" cl cl-norec-lost --delete-aws-resources --lost-run --run-id testrun1 || rc=$?
+check "ACCEPT the same clean up with --lost-run" 0 "$rc" "$WORK/cl-norec-lost.log" 'Clean up of run testrun1 complete'
 printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
 st cl-sts-fail; two_runs "$FAKE_AWS_STATE"; export FAKE_AWS_FAIL='sts get-caller-identity||ExpiredToken'
 rc=0; cl cl-sts-fail --delete-aws-resources --run-id testrun1 || rc=$?
@@ -901,7 +930,7 @@ check "ACCEPT clean.sh --dry-run with a NUL in stage.env: the recorded bucket na
 grep -q 'ubuntu-ami-sample-stage-testrun1-abcdef' "$WORK/cl-nul-stage.log"; ok "  ... and the run's bucket is still listed, found by its tags" $?
 rm -f "$RD/stage.env"
 printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
-rm -f "$RD/run-state.env"
+# The record stays: the lock cases below act on a recorded run.
 # A second holder takes the run's lock with the real lock_run, as setup.sh or test.sh would.
 rm -f "$WORK/holder.ready"
 RUN_ID=testrun1 bash -c '. "$1/lib/common.sh" && derive_run_names && lock_run && echo held > "$2" && exec sleep 300' \

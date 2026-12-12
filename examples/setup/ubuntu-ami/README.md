@@ -1327,7 +1327,10 @@ you find this way usually has no folder in your checkout, so `./clean.sh` cannot
 something stops before any call unless you add `--lost-run`. Before you add it, make sure no
 `./setup.sh` or `./test.sh` is acting on that run in any checkout or on any machine; with
 `--lost-run`, `./clean.sh --run-id <id> --delete-aws-resources --lost-run` warns that it cannot
-check this and proceeds on the run's tags.
+check this and proceeds on the run's tags. A run whose folder is in your checkout but holds no
+record (`./setup.sh` stopped before writing it) is treated the same way: its record is what ties
+the run to an AWS account, so `--dry-run` lists it and a clean up that removes anything needs
+`--lost-run`, run with the credentials of the account you mean.
 
 **What stays.** The clean up never removes a shared install. The `isolated-sandbox`
 RuntimeClass stays (Getting started created it). The `vpc-cni` and `kube-proxy` add-ons you
