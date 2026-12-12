@@ -156,6 +156,9 @@ case "${1:-}" in
     [ -s "${2:-}" ] || die "usage: join-nodegroup.sh --check-launch-template <file>"
     launch_spec check-lt "$2"; exit $? ;;
 esac
+# The two check modes above are offline. From here on (the render reads the cluster, and the join
+# creates the launch template and node group), the run's record and AWS account must match.
+check_run_record
 
 # --- Render the user data from the cluster's own endpoint, CA and service CIDR (read only) ------
 cluster_json=$(aws eks describe-cluster --region "$AWS_REGION" --name "$CLUSTER_NAME" --output json) \

@@ -415,6 +415,13 @@ require_run_id() {
   load_run_id || die "no RUN_ID: no RUN_ID environment variable and no run state at $RUN_STATE_FILE. Pass the run id (clean.sh --run-id <id>) or run ./setup.sh first."
   derive_run_names
 }
+# require_recorded_run: require_run_id, then check_run_record, for a helper that changes AWS. A helper
+# runs as its own process (from setup.sh or by hand), so it checks the run's record, the account
+# included, itself, before its first change.
+require_recorded_run() {
+  require_run_id
+  check_run_record
+}
 # render_policy <template> <bucket>: a deploy/ policy with @STAGE_BUCKET@ and @RUN_ID@ filled in
 # and its human-readable Comment key dropped, as compact JSON.
 render_policy() {

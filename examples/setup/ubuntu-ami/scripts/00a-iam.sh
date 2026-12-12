@@ -33,7 +33,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
-require_run_id
+require_recorded_run   # the run's record, its AWS account included, before any change
 
 DEPLOY_DIR="$HERE/../deploy"
 TRUST="$DEPLOY_DIR/iam-node-trust-policy.json"

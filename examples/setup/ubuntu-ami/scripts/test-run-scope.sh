@@ -147,6 +147,12 @@ PY
 OWN='{"ManagedBy": "ubuntu-ami-sample", "RunId": "testrun1"}'
 iam() { RUN_ID=testrun1 bash "$HERE/00a-iam.sh" > "$WORK/$1.log" 2>&1; }
 
+# Run testrun1 is a recorded run, as setup.sh leaves it before its first change: its folder holds its record,
+# bound to the fake's account, so 00a-iam.sh, 00b-stage-bucket.sh and clean.sh act on a recorded run. 2d tests the record itself.
+mkdir -p "$ISSUE10_RUN_DIR/out/runs/testrun1"
+printf '%s\n' 'RUN_ID=testrun1' 'RESOURCE_PREFIX=ubuntu-ami-sample' 'NODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng' 'NAMESPACE=ubuntu-ami-sample' \
+  'CLUSTER_NAME=example-cluster' 'AWS_REGION=us-west-2' 'NODE_ARCH=amd64' 'EXTRA_TAG_KEY=' 'EXTRA_TAG_VALUE=' 'AWS_ACCOUNT_ID=111122223333' \
+  > "$ISSUE10_RUN_DIR/out/runs/testrun1/run-state.env"
 echo "== 1/5 IAM roles and the instance profile: scripts/00a-iam.sh (H1) ===================="
 st fresh; echo '{"account": "111122223333"}' > "$FAKE_AWS_STATE"
 rc=0; iam fresh || rc=$?
@@ -321,12 +327,6 @@ json.dump(s, open(path, "w"), indent=1)
 PY
 }
 cl() { local c="$1"; shift; bash "$SAMPLE/clean.sh" "$@" > "$WORK/$c.log" 2>&1; }
-# Section 1 left run testrun1's folder (00a-iam.sh writes iam.env there); a real run's folder holds its record too,
-# bound to the fake's account, so the clean ups below act on a recorded run. 2d tests the record itself.
-mkdir -p "$ISSUE10_RUN_DIR/out/runs/testrun1"
-printf '%s\n' 'RUN_ID=testrun1' 'RESOURCE_PREFIX=ubuntu-ami-sample' 'NODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng' 'NAMESPACE=ubuntu-ami-sample' \
-  'CLUSTER_NAME=example-cluster' 'AWS_REGION=us-west-2' 'NODE_ARCH=amd64' 'EXTRA_TAG_KEY=' 'EXTRA_TAG_VALUE=' 'AWS_ACCOUNT_ID=111122223333' \
-  > "$ISSUE10_RUN_DIR/out/runs/testrun1/run-state.env"
 remaining() { python3 -c '
 import json, sys
 s = json.load(open(sys.argv[1])); e = s["ec2"]
@@ -898,6 +898,22 @@ rc=0; cl cl-sts-fail --delete-aws-resources --run-id testrun1 || rc=$?
 check "REJECT clean.sh when the account of the credentials cannot be read" 1 "$rc" "$WORK/cl-sts-fail.log" 'could not determine the AWS account of these credentials'
 [ "$(calls cl-sts-fail "$MUTATING")" = 0 ]; ok "  ... and nothing was deleted" $?
 unset FAKE_AWS_FAIL
+# Each helper that changes AWS checks the run's record itself (it runs as its own process, from setup.sh or by
+# hand): with a record from another account it stops before any change. The same-account runs of 00a-iam.sh and
+# 00b-stage-bucket.sh are sections 1 and 3 here; join-nodegroup.sh, verify-fresh-instance.sh and
+# ensure-namespace.sh run with a matching record in scripts/test-setup-flow.sh's full setup and --join runs.
+printf 'scripts\n' > "$WORK/helper-stage.tgz"
+printf '%s\n' "${REC_GOOD/AWS_ACCOUNT_ID=111122223333/AWS_ACCOUNT_ID=444455556666}" > "$RD/run-state.env"
+for h in '00a-iam.sh' "00b-stage-bucket.sh create $WORK/helper-stage.tgz" 'join-nodegroup.sh' 'verify-fresh-instance.sh' 'ensure-namespace.sh'; do
+  c="hl-${h%%.sh*}"; st "$c"; two_runs "$FAKE_AWS_STATE"
+  rc=0; RUN_ID=testrun1 AMI_ID=ami-0testrun1 NODE_ROLE_ARN=arn:aws:iam::111122223333:role/ubuntu-ami-sample-testrun1-node \
+    SECURITY_GROUP_ID=sg-0testrun1 SUBNET_ID=subnet-0example1 NODE_SUBNET_IDS=subnet-0example2 \
+    bash $HERE/$h > "$WORK/$c.log" 2>&1 < /dev/null || rc=$?
+  check "REJECT scripts/${h%% *} with a record from another AWS account" 1 "$rc" "$WORK/$c.log" 'is for AWS account 444455556666, but these credentials are for 111122223333'
+  [ "$(calls "$c" '^(?!sts get-caller-identity$)')" = 0 ] && [ "$(calls "$c" '^sts get-caller-identity$')" = 1 ]
+  ok "  ... with only one sts get-caller-identity call" $?
+done
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
 # bash drops a NUL from a $(...) value: RUN_ID=te<NUL>strun1 would read as testrun1. The record is refused whole.
 printf '%s\n' "$REC_GOOD" | sed 's/^RUN_ID=testrun1$/RUN_ID=te\x00strun1/' > "$RD/run-state.env"
 [ "$(tr -d '\0' < "$RD/run-state.env" | wc -c)" != "$(wc -c < "$RD/run-state.env")" ]; ok "the NUL record fixture really holds a NUL byte" $?
@@ -1094,6 +1110,8 @@ assert list(s["iam"]["roles"]["ubuntu-ami-sample-testrun1-build"]["Inline"]) == 
 PY
 ! grep -q 'staging create failed' "$WORK/cr-ok.log" && [ -s "$SENV" ]; ok "  ... and stage.env records the bucket" $?
 # The optional extra tag reaches the staged objects, URL-encoded (a / : @ + in a tag is not a bare query character).
+# A run with an extra tag records it, and the helper checks the record: the record names this tag.
+sed -i 's/^EXTRA_TAG_KEY=.*/EXTRA_TAG_KEY=auto-delete/; s#^EXTRA_TAG_VALUE=.*#EXTRA_TAG_VALUE=a/b:c@d+e#' "$ISSUE10_RUN_DIR/out/runs/testrun1/run-state.env"
 st cr-extra; cp "$WORK/cr-base.json" "$FAKE_AWS_STATE"; rm -f "$SENV"
 rc=0; EXTRA_TAG_KEY=auto-delete EXTRA_TAG_VALUE=a/b:c@d+e cr cr-extra || rc=$?
 check "ACCEPT a create with an extra tag" 0 "$rc" "$WORK/cr-extra.log" '^STAGE_BUCKET='
@@ -1101,6 +1119,7 @@ python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); (b,)=s["s3"]["bucke
 ok "  ... both staged objects carry ManagedBy, RunId and the extra tag, URL-encoded" $?
 python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); (b,)=s["s3"]["buckets"].values(); t={x["Key"]: x["Value"] for x in b["Tags"]}; sys.exit(0 if t.get("auto-delete") == "a/b:c@d+e" and t["ManagedBy"] == "ubuntu-ami-sample" and t["RunId"] == "testrun1" else 1)' "$FAKE_AWS_STATE"
 ok "  ... and the bucket's own TagSet carries the extra tag" $?
+sed -i 's/^EXTRA_TAG_KEY=.*/EXTRA_TAG_KEY=/; s/^EXTRA_TAG_VALUE=.*/EXTRA_TAG_VALUE=/' "$ISSUE10_RUN_DIR/out/runs/testrun1/run-state.env"
 rm -f "$SENV"
 # The upload's checksum is checked by the fake as S3 does (both options, digest of the --body file). Two mutants of
 # the real script, each run from a copy of the sample, must be refused: no --checksum-algorithm, and a wrong digest.

@@ -33,7 +33,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${AMI_ID:?set AMI_ID to the sanitized AMI to verify}"
 : "${SECURITY_GROUP_ID:?set SECURITY_GROUP_ID to the build security group (no inbound rules)}"
 : "${SUBNET_ID:?set SUBNET_ID to a private build subnet}"
-require_run_id   # names (INSTANCE_PROFILE, VERIFY_NAME) and both run tags come from the run id
+require_recorded_run   # the run's record and account; names (INSTANCE_PROFILE, VERIFY_NAME) and both run tags come from the run id
 
 # The GA build-metadata tags, read from packages/sources.lock now, before anything is launched, so
 # a lock that lacks one stops the run here rather than after the verification. Each is a
