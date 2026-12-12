@@ -106,7 +106,7 @@ spec:
             timeoutSeconds: 8
           resources:
             # A sandbox is sized when it boots and cannot be resized in place, so the pod asks up front
-            # for what builds, a browser and coding CLIs need together.
+            # for what the developer needs: POD_CPU and POD_MEMORY in .env (2 and 4Gi by default).
             requests: {cpu: "<CPU>", memory: <MEMORY>}
             limits: {memory: <MEMORY>}
           volumeMounts:

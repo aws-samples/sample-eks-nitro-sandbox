@@ -44,7 +44,7 @@ For this blueprint you also need:
   Opus, Sonnet and Haiku 5.5 through their US inference profiles, and the OpenAI GPT models on
   Bedrock's OpenAI-compatible endpoint (Bedrock Mantle).
 
-A run costs the developer's pod while it runs (4 vCPU and 8 GiB by default), the gateway's proxy
+A run costs the developer's pod while it runs (2 CPU and 4Gi by default), the gateway's proxy
 pod, which keeps running while the developer's pod is stopped or suspended, the S3 bucket's
 storage and requests, the image in Amazon ECR, and the Bedrock tokens the CLIs use. The optional
 step adds one Network Load Balancer while it exists, and a Route53 hosted zone if it creates one.
@@ -401,7 +401,7 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `NAMESPACE` | `rex` | The blueprint's namespace: the developer's `Sandbox` and the gateway |
 | `DEVELOPER` | `dev1` | The developer's name: the `Sandbox` is `rex-<DEVELOPER>`. Lower case letters, digits and dashes. |
 | `SSH_PUBLIC_KEY_FILE` | `~/.ssh/id_ed25519.pub` | The public key that may log in; the private key stays on your Mac |
-| `POD_CPU`, `POD_MEMORY` | `4`, `8Gi` | The pod's size (below) |
+| `POD_CPU`, `POD_MEMORY` | `2`, `4Gi` | The pod's size ([Pod size](#pod-size)) |
 | `DEFAULT_MODEL` | `sonnet` | The model Claude Code, Pi, Oh My Pi and OpenCode start on: `opus`, `sonnet` or `haiku` |
 | `CODEX_MODEL` | `gpt-5.6-terra` | The model Codex starts on: a GPT name the gateway serves |
 | `AWS_PROFILE`, `KUBE_CONTEXT` | unset | The AWS CLI profile and `kubectl` context the scripts use |
@@ -412,10 +412,33 @@ GPT name that the gateway's table serves. The values the pod uses go into its `S
 change applies at the next `stop.sh` and `start.sh`; `resume.sh` brings back the pod the
 `Sandbox` already describes.
 
-**CPU and memory.** A sandbox is sized when it boots and cannot be resized in place, so the pod
-asks up front for what builds, a browser and the coding CLIs need together: 4 vCPU and 8 GiB by
-default, with the memory limit equal to the request. To change it, set `POD_CPU` (such as `4` or
-`2500m`) and `POD_MEMORY` (such as `8Gi`), then run `stop.sh` and `start.sh`.
+### Pod size
+
+The developer's pod asks for 2 CPU and 4Gi by default (`POD_CPU` and `POD_MEMORY`), with the
+memory limit equal to the request. That suits a developer who runs one or two coding CLIs at a
+time. With five CLIs working at once, each building its own project (Go, Python with pytest, Rust
+with cargo, Java with Maven, and Node.js with npm), the pod used about 1.7 cores on average and
+peaked near 4 cores, so at 2 CPU builds that overlap take longer. Its processes stayed under about
+2 GiB of memory with all five, so 4Gi leaves headroom; a larger JVM or Rust build uses more.
+
+A sandbox is sized when it boots and cannot be resized in place, and the node reserves the pod's
+full memory for the sandbox's lightweight VM when it boots, whether the developer uses it or not.
+Size the pod for what the developer needs. To raise it, set the values in `.env`, for example:
+
+```bash
+POD_CPU=4
+POD_MEMORY=8Gi
+```
+
+Then restart the pod, which boots a new sandbox at the new size:
+
+```bash
+./scripts/stop.sh
+./scripts/start.sh
+```
+
+The workspace and the Rex sessions come back after the restart, as after any stop and start.
+`resume.sh` does not apply a new size: a suspended `Sandbox` keeps its spec.
 
 ### The model name table
 

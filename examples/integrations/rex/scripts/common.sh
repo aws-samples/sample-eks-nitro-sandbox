@@ -16,7 +16,7 @@ load_env() {
   [[ -f "$SAMPLE_DIR/.env" ]] && { set -a; source "$SAMPLE_DIR/.env"; set +a; }
   : "${CLUSTER_NAME:=sandbox-demo}" "${AWS_REGION:=us-west-2}" "${NAMESPACE:=rex}" "${DEVELOPER:=dev1}"
   : "${DEFAULT_MODEL:=sonnet}" "${CODEX_MODEL:=gpt-5.6-terra}"
-  : "${POD_CPU:=4}" "${POD_MEMORY:=8Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
+  : "${POD_CPU:=2}" "${POD_MEMORY:=4Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
   : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}"
   [[ -z "${MODEL_ID:-}" ]] ||
     die "MODEL_ID is no longer used: the gateway maps model names (deploy/models.yaml); set DEFAULT_MODEL to opus, sonnet or haiku"
