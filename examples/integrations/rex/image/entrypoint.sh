@@ -1,0 +1,299 @@
+#!/bin/bash
+# The developer's pod, as uid 1000 under tini:
+#   start:   restore the Rex state from S3 Files (/workspace/.rex-data) into the local /data, prepare the
+#            local HOME, then start sshd and the Rex server
+#   SIGTERM: stop Rex and wait while it saves its sessions, copy /data back to S3 Files (without
+#            Rex's uploads folder), exit
+# Rex keeps its state on local disk because it makes one hard link in it, which S3 Files does not
+# support. A stop that is not graceful (node failure, out of memory, force delete) loses what changed
+# in the state since the pod started; the workspace itself is on S3 Files and is not affected.
+set -u
+SAVED=/workspace/.rex-data      # the copy on S3 Files
+LIVE=/data                      # the live state, on a local emptyDir
+KEEP=/workspace/.home           # the configuration and session history that persist
+log() { echo "[rex-pod $(date -u +%H:%M:%S)] $*"; }
+T0=$(date +%s%N)
+ms() { echo $(( ($(date +%s%N) - T0) / 1000000 )); }
+# The pod has terminationGracePeriodSeconds 60: up to REX_STOP_SECONDS for Rex to save its sessions,
+# then up to SAVE_SECONDS for the whole save to S3 Files: 50 s at most.
+REX_STOP_SECONDS=30 SAVE_SECONDS=20
+REX=""
+# copy_state <from> <to>: the state without Rex's uploads folder (rex/uploads), where a file dropped
+# onto a pane lands. Uploads are not kept: a large one would make the save run past its deadline.
+copy_state() {
+  find "$1" -mindepth 1 -maxdepth 1 ! -name rex -exec cp -a --no-preserve=links -t "$2/" -- {} + || return 1
+  [[ -d "$1/rex" ]] || return 0
+  mkdir -p -m 700 "$2/rex" &&
+    find "$1/rex" -mindepth 1 -maxdepth 1 ! -name uploads -exec cp -a --no-preserve=links -t "$2/rex/" -- {} +
+}
+# A SIGTERM before the Rex server runs has nothing new to save: the saved copy stays as it is.
+trap 'log "SIGTERM before the Rex server started: nothing to save"; exit 0' TERM INT
+
+# --- restore -----------------------------------------------------------------------------------
+# A save that stopped between its two renames leaves only $SAVED.old: that is the last good copy.
+# Put it back under its own name first, so the next save, which removes $SAVED.old, cannot remove it.
+if [[ ! -e "$SAVED" && -d "$SAVED.old" ]]; then
+  mv "$SAVED.old" "$SAVED" || { log "could not move $SAVED.old back to $SAVED; stopping"; exit 1; }
+  log "the last save stopped between its renames; $SAVED.old is $SAVED again"
+fi
+SAVED_FROM="$SAVED"
+# Only an absent $SAVED is a first start. One that is there must be a readable directory, not a
+# symbolic link (the copy below does not follow one), with something in it; anything else stops the
+# pod, rather than start empty and let the next save replace it.
+if [[ -e "$SAVED_FROM" || -L "$SAVED_FROM" ]]; then
+  [[ -d "$SAVED_FROM" && ! -L "$SAVED_FROM" ]] ||
+    { log "$SAVED_FROM is not a directory; stopping, it is left as it is"; exit 1; }
+  saved_any="$(find "$SAVED_FROM" -mindepth 1 -maxdepth 1 -printf x -quit)" ||
+    { log "could not read $SAVED_FROM; stopping, the saved copy is unchanged"; exit 1; }
+  [[ -n "$saved_any" ]] || { log "$SAVED_FROM is empty; stopping, it is left as it is"; exit 1; }
+fi
+if [[ -d "$SAVED_FROM" ]]; then
+  # A partial restore must not start a server whose next save would replace the good copy.
+  # Copy what is inside the saved copy, not the directory itself: $LIVE is the root of an emptyDir
+  # owned by root, and rex1 may write into it but not set its times, so `cp -a "$SAVED_FROM/."` fails.
+  copy_state "$SAVED_FROM" "$LIVE" ||
+    { log "could not restore $SAVED_FROM; stopping, the saved copy is unchanged"; exit 1; }
+  log "restored $(find "$LIVE" -type f | wc -l) files ($(du -sk "$LIVE" | cut -f1) KiB) from $SAVED_FROM"
+else
+  log "no saved state in $SAVED: first start"
+fi
+mkdir -p "$LIVE/rex" "$LIVE/ssh"
+chmod 700 "$LIVE/rex" "$LIVE/ssh"
+[[ -s "$LIVE/machine-id" ]] || tr -d - </proc/sys/kernel/random/uuid >"$LIVE/machine-id"
+[[ -s "$LIVE/ssh/ssh_host_ed25519_key" ]] || ssh-keygen -q -t ed25519 -N '' -C rex -f "$LIVE/ssh/ssh_host_ed25519_key"
+log "machine-id $(cat /etc/machine-id), host key $(ssh-keygen -lf "$LIVE/ssh/ssh_host_ed25519_key.pub" | cut -d' ' -f2)"
+
+# --- the tools on PATH -------------------------------------------------------------------------
+# The real directory of each tool, ahead of the mise shims, so a program Rex resumes is the file it
+# finds on PATH. mise prints the same environment on every start of the same image.
+mise env -s bash >"$HOME/.rex-pod-env"
+# /opt/rex/shims comes first: its claude records Claude Code's folder trust, then runs the real one.
+echo 'export PATH="/opt/rex/shims:$PATH"' >>"$HOME/.rex-pod-env"
+. "$HOME/.rex-pod-env"
+# A login shell (a Rex pane, an SSH login) resets PATH in /etc/profile; /etc/profile.d/rex-pod.sh
+# reads this file again after that.
+
+# --- HOME: local, with named configuration and session history kept on S3 Files ---------------
+mkdir -p "$HOME/.ssh" "$REX_RUNTIME_DIR" "$HOME/.config" "$HOME/.local/share" "$HOME/.codex" \
+  "$KEEP/claude" "$KEEP/pi/agent" "$KEEP/omp/agent" "$KEEP/codex/sessions" "$KEEP/opencode" "$KEEP/kiro-cli" \
+  /cache/xdg/omp "$XDG_STATE_HOME/omp" /tmp/kiro-sessions
+# Oh My Pi uses $XDG_CACHE_HOME/omp and $XDG_STATE_HOME/omp only when the folder exists, so they are
+# made here: its caches and its runtime state (run/daemon, where it makes a hard link, logs, terminal
+# breadcrumbs) stay on local disk, and only its settings and sessions go to S3 Files.
+# omp's first start asks whether to copy what it finds in Claude Code's config (CLAUDE_CONFIG_DIR) into
+# its own, and the question takes the first keys typed into the pane. The pod answers it: omp reads its
+# own settings only. omp keeps the answer in its state, which is local, so it is written on every start.
+[[ -e "$XDG_STATE_HOME/omp/foreign-config-reviewed" ]] ||
+  date -u +%FT%TZ >"$XDG_STATE_HOME/omp/foreign-config-reviewed"
+chmod 700 "$REX_RUNTIME_DIR" "$HOME/.ssh"
+link() { [[ -L "$2" ]] || ln -s "$1" "$2"; }
+link "$KEEP/pi" "$HOME/.pi"                                     # Pi settings and sessions
+link "$KEEP/codex/sessions" "$HOME/.codex/sessions"           # Codex conversations
+link "$KEEP/opencode" "$HOME/.local/share/opencode"            # OpenCode sessions
+link "$KEEP/kiro-cli" "$HOME/.local/share/kiro-cli"            # Kiro CLI sign-in
+mkdir -p "$HOME/.kiro"; link /tmp/kiro-sessions "$HOME/.kiro/sessions"   # its session locks use hard links
+# Claude Code and git take their directory or file from a variable (set in the image), so they write
+# there directly rather than replace a link to a file.
+[[ -e "$GIT_CONFIG_GLOBAL" ]] || : >"$GIT_CONFIG_GLOBAL"
+# Gradle's per-project cache and build directories on local disk, not in the project on S3 Files.
+mkdir -p "$GRADLE_USER_HOME/init.d"
+cp /opt/rex/gradle/gradle.properties "$GRADLE_USER_HOME/gradle.properties"
+cp /opt/rex/gradle/rex-build-dir.init.gradle.kts "$GRADLE_USER_HOME/init.d/"
+
+# Each CLI calls the blueprint's AI gateway (REX_GATEWAY_URL, inside the cluster) by model name. The pod
+# has no AWS credentials, and no CLI holds a model key: the gateway reads none of the placeholder
+# values below; the gateway removes the key header and signs with its own role. Claude Code takes
+# ANTHROPIC_BASE_URL from the environment (the Sandbox). The other CLIs get two providers: `gateway`
+# (Anthropic Messages API, the Claude names) and `gateway-gpt` (OpenAI Responses API, the GPT names).
+# They use the short names, so a family that moves to a newer model needs no change here.
+for v in REX_GATEWAY_URL ANTHROPIC_BASE_URL ANTHROPIC_MODEL CODEX_MODEL; do
+  [[ -n "${!v:-}" ]] || { log "$v is not set; the Sandbox sets it (deploy/sandbox.yaml)"; exit 1; }
+done
+G="$REX_GATEWAY_URL"
+cat >"$HOME/.codex/config.toml" <<TOML
+model = "$CODEX_MODEL"
+model_provider = "agentgateway"
+# Codex's own command sandbox needs user namespaces, which the sandbox's guest kernel does not allow.
+sandbox_mode = "danger-full-access"
+check_for_update_on_startup = false
+[tools]
+web_search = false
+[model_providers.agentgateway]
+name = "The blueprint's AI gateway"
+base_url = "$G/v1"
+wire_api = "responses"
+# Codex offers to move gpt-5.6-terra and gpt-5.6-luna to a newer model on its first start, and the
+# offer takes the first Enter typed into the pane. The gateway does not serve those models, so the
+# offer is recorded as seen. To move a family, change deploy/models.yaml instead.
+[notice.model_migrations]
+"gpt-5.6-terra" = "gpt-6-sol"
+"gpt-5.6-luna" = "gpt-6-luna"
+TOML
+mkdir -p "$HOME/.config/opencode"
+cat >"$HOME/.config/opencode/opencode.json" <<JSON
+{"\$schema": "https://opencode.ai/config.json", "model": "gateway/$ANTHROPIC_MODEL",
+ "small_model": "gateway/haiku", "autoupdate": false, "share": "disabled",
+ "provider": {"gateway": {"npm": "@ai-sdk/anthropic", "name": "AI gateway",
+   "options": {"baseURL": "$G/v1", "apiKey": "not-a-key"},
+   "models": {"opus": {"name": "opus"}, "sonnet": {"name": "sonnet"}, "haiku": {"name": "haiku"}}},
+  "gateway-gpt": {"npm": "@ai-sdk/openai", "name": "AI gateway, GPT",
+   "options": {"baseURL": "$G/v1", "apiKey": "not-a-key"},
+   "models": {"terra": {"name": "terra"}, "luna": {"name": "luna"}, "astra": {"name": "astra"}, "gpt-5.4": {"name": "gpt-5.4"}}}}}
+JSON
+# Pi and Oh My Pi: their model files are written on every start (these files are the blueprint's).
+# Their other settings stay.
+cat >"$KEEP/pi/agent/models.json" <<JSON
+{"providers": {"gateway": {"baseUrl": "$G", "api": "anthropic-messages", "apiKey": "not-a-key",
+  "models": [{"id": "opus"}, {"id": "sonnet"}, {"id": "haiku"}]},
+ "gateway-gpt": {"baseUrl": "$G/v1", "api": "openai-responses", "apiKey": "not-a-key",
+  "models": [{"id": "terra"}, {"id": "luna"}, {"id": "astra"}, {"id": "gpt-5.4"}]}}}
+JSON
+pi_settings="$KEEP/pi/agent/settings.json"
+[[ -s "$pi_settings" ]] || echo '{}' >"$pi_settings"
+if jq --arg m "$ANTHROPIC_MODEL" '.defaultProvider = "gateway" | .defaultModel = $m' "$pi_settings" >"$pi_settings.new"; then
+  mv "$pi_settings.new" "$pi_settings"
+else
+  rm -f "$pi_settings.new"; log "Pi's settings.json is not JSON; left as it is"
+fi
+cat >"$KEEP/omp/agent/models.yml" <<YAML
+# Written by the pod's entrypoint on every start.
+providers:
+  gateway:
+    baseUrl: $G
+    api: anthropic-messages
+    auth: apiKey
+    apiKey: ANTHROPIC_AUTH_TOKEN
+    models:
+      - {id: opus}
+      - {id: sonnet}
+      - {id: haiku}
+  gateway-gpt:
+    baseUrl: $G/v1
+    api: openai-responses
+    auth: apiKey
+    apiKey: ANTHROPIC_AUTH_TOKEN
+    models:
+      - {id: terra}
+      - {id: luna}
+      - {id: astra}
+      - {id: gpt-5.4}
+YAML
+# An overlay (PI_CONFIG_FILES, set in the image) that every omp process reads above the developer's own
+# config.yml: each model role uses a gateway name, so no role reaches for a provider the pod cannot use.
+mkdir -p "$(dirname "$PI_CONFIG_FILES")"
+cat >"$PI_CONFIG_FILES" <<YAML
+modelRoles:
+  default: gateway/$ANTHROPIC_MODEL
+  smol: gateway/haiku
+  slow: gateway/opus
+  plan: gateway/opus
+update:
+  auto: false
+startup:
+  setupWizard: false   # its first step asks for a provider sign-in; the gateway needs none
+YAML
+[[ -s "$CLAUDE_CONFIG_DIR/.claude.json" ]] ||
+  printf '{"hasCompletedOnboarding": true, "theme": "dark"}\n' >"$CLAUDE_CONFIG_DIR/.claude.json"
+# Claude Code's workspace trust, recorded in its own config as projects["<path>"].hasTrustDialogAccepted.
+# A record for /workspace covers the folders under it; a git repository is keyed on its own root, so
+# rex-trust records each repository under /workspace too: here at start, and from the claude shim on PATH.
+/opt/rex/rex-trust.sh
+# Rex's skill, which teaches a coding CLI the rex commands (open a pane beside it, read another pane's
+# screen, start a dev server in a tab), and Rex's hook for Claude Code, which reports the session so Rex
+# can resume it. Claude Code's are in CLAUDE_CONFIG_DIR on S3 Files; OpenCode and Pi read the shared
+# ~/.agents/skills, which Codex reads too. Codex's own hook is left out: Codex asks the developer to
+# approve a new hook, and its settings are local, so it would ask again in every new pod. Idempotent.
+rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "rex skill setup failed"
+
+# --- sshd on 2222, key-only, as this user ------------------------------------------------------
+# An SSH shell does not inherit the container's environment, so the variables the tools need are
+# passed to it with SetEnv.
+{
+  echo "Port 2222"
+  echo "HostKey $LIVE/ssh/ssh_host_ed25519_key"
+  echo "PidFile /tmp/sshd.pid"
+  echo "AuthorizedKeysFile /etc/rex/ssh/authorized_keys"
+  echo "PasswordAuthentication no"
+  echo "KbdInteractiveAuthentication no"
+  echo "PermitRootLogin no"
+  echo "AllowUsers rex1"
+  echo "UsePAM no"
+  echo "StrictModes no"
+  echo "AllowTcpForwarding local"
+  echo "X11Forwarding no"
+  # Each value goes inside double quotes on one line of sshd_config, so a value holding a quote, a
+  # backslash or a control character (a newline would start a new directive) is left out, and logged.
+  printf 'SetEnv'
+  while IFS= read -r name; do
+    value="${!name:-}"
+    [[ -n "$value" ]] || continue
+    if [[ "$value" == *[[:cntrl:]\"\\]* ]]; then
+      log "not passing $name to SSH shells: its value holds a quote, a backslash or a control character" >&2
+      continue
+    fi
+    printf ' %s="%s"' "$name" "$value"
+  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
+  echo
+} >/tmp/sshd_config
+/usr/sbin/sshd -f /tmp/sshd_config -E /tmp/sshd.log || { log "sshd did not start"; cat /tmp/sshd.log; exit 1; }
+log "sshd listening on 2222"
+
+# --- save on SIGTERM ---------------------------------------------------------------------------
+# Copy into a new directory, without hard links, Rex's uploads and its per-process lock directories,
+# and only when that copy is complete swap it in. Any step that fails leaves the previous copy in place.
+save() {
+  local t=$(date +%s%N) new="$SAVED.new"
+  fail() { rm -rf "$new"; log "save failed: $1; the previous copy in $SAVED is unchanged"; return 1; }
+  rm -rf "$new" && mkdir -p "$new" || { fail "could not prepare $new"; return 1; }
+  copy_state "$LIVE" "$new" || { fail "the copy failed"; return 1; }
+  find "$new" -depth -type d -name .locks -exec rm -rf {} + || { fail "could not drop the lock directories"; return 1; }
+  rm -rf "$SAVED.old" || { fail "could not remove $SAVED.old"; return 1; }
+  if [[ -d "$SAVED" ]]; then mv "$SAVED" "$SAVED.old" || { fail "could not move the previous copy aside"; return 1; }; fi
+  if ! mv "$new" "$SAVED"; then
+    [[ -d "$SAVED.old" ]] && mv "$SAVED.old" "$SAVED"
+    rm -rf "$new"; log "save failed: could not put the new copy in place; the previous copy is back"; return 1
+  fi
+  rm -rf "$SAVED.old"
+  log "saved $(find "$SAVED" -type f | wc -l) files to $SAVED in $(( ($(date +%s%N) - t) / 1000000 )) ms"
+}
+# The whole save, every step of it, within SAVE_SECONDS: at the deadline timeout sends KILL to the
+# save's process group, so no step that stays in that group (cp, find, rm and mv all do) outlives it. Stopping it at any point keeps a
+# complete copy: the previous one in $SAVED, or in $SAVED.old between the two renames, which the next
+# start moves back.
+export -f log save copy_state
+export SAVED LIVE
+save_within() {
+  local rc=0
+  timeout -s KILL "$SAVE_SECONDS" bash -c save || rc=$?
+  if (( rc == 124 || rc == 137 )); then
+    log "save did not finish within $SAVE_SECONDS s and was stopped; the last complete copy is kept"
+  fi
+  return "$rc"
+}
+
+on_term() {
+  local t=$(date +%s%N) waited=0 rc
+  [[ -n "$REX" ]] || { log "SIGTERM before the Rex server started: nothing to save"; exit 0; }
+  log "SIGTERM: stopping Rex so it saves its sessions"
+  kill -TERM "$REX" 2>/dev/null
+  while kill -0 "$REX" 2>/dev/null && (( waited < REX_STOP_SECONDS * 5 )); do sleep 0.2; waited=$((waited + 1)); done
+  if kill -0 "$REX" 2>/dev/null; then
+    # A server that did not finish saving is not copied: the previous copy is the better one.
+    kill -KILL "$REX" 2>/dev/null
+    log "Rex did not stop within $REX_STOP_SECONDS s; not saving, the previous copy in $SAVED is unchanged"
+    exit 1
+  fi
+  wait "$REX"; rc=$?
+  log "Rex exited with $rc after $(( ($(date +%s%N) - t) / 1000000 )) ms"
+  save_within; rc=$?
+  kill -TERM "$(cat /tmp/sshd.pid 2>/dev/null)" 2>/dev/null
+  exit "$rc"
+}
+trap on_term TERM INT
+rex server run --state-dir "$LIVE/rex" &
+REX=$!
+log "Rex server started (pid $REX), $(ms) ms after the pod started"
+wait "$REX"; rc=$?
+log "Rex stopped on its own with $rc"
+save_within
+exit "$rc"
