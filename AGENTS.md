@@ -173,10 +173,11 @@ sentence in the brief can ask for, four consecutive review rounds found defects 
 it, and most of it defended properties that no longer hold once the reviewer is meant to be
 able to run things. The brief template carries those asks now —
 `.agents/skills/second-review/assets/review-brief.md`, which tells the reviewer to leave
-the snapshot alone, to write only in its own working directory, and to stay off the network
-and out of the output directory. **Read that as asking, not as preventing**: a reviewer that
-ignores the brief is caught, if it touched the tree, by the fingerprint, and is not caught
-at all if it wrote somewhere else.
+the snapshot alone and to write only in its own working directory. The reviewer **may use
+the network and may read `--out`**; the maintainers ruled that on 2026-12-12, so neither is
+asked of it. **Read what is asked as asking, not as preventing**: a reviewer that ignores
+the brief is caught, if it touched the tree, by the fingerprint, and is not caught at all
+if it wrote somewhere else.
 
 #### Running it
 
@@ -227,9 +228,9 @@ SECOND_REVIEW_CONTEXT_DIR="$round/context" \
 - **`SECOND_REVIEW_CONTEXT_DIR` is how the Claude backend reads anything outside the tree**,
   such as the commit's diff. Its file tools reach its own workspace, the tree and the
   directories it is given, and nothing else. **Point it at a directory holding only what the
-  reviewer may read** — never `--out`, which holds the trace. The script checks only that it
-  *is* a directory: the containment check that used to refuse one holding `--out` is gone, so
-  this is your judgement now. Codex needs none of this: it is given the tree as its working
+  reviewer may read**. The script checks only that it *is* a directory, so what goes in it is
+  your judgement. Keep `--out` out of it anyway, so the reviewer's own input does not move
+  while the script writes its output there. Codex needs none of this: it is given the tree as its working
   root and will read an absolute path anywhere.
 - **One `--out` per run, in the round folder the skill prepares.** The script overwrites the
   names it writes and does nothing else to that directory — no clearing, no refusals about
@@ -319,7 +320,7 @@ bounds what the fingerprint can and cannot see.
   test that never needed to write and so never surfaced it, was silently confined to reads.
   Two deliberate choices about where that workspace is: it is **outside the tree**, so that
   writing in order to verify does not by itself fail the round, and it is **outside `--out`**,
-  because that holds the backend's trace and a reviewer with `Bash` could otherwise read it.
+  so the reviewer's scratch files do not mix with the script's own output.
   `--restricted` is still passed, but its reason has changed too: it makes claude ignore the
   user, project and local settings files, which keeps a run reproducible on a configured
   workstation. It is no longer there to withhold tools.
@@ -345,7 +346,10 @@ bounds what the fingerprint can and cannot see.
   It is not guaranteed to catch a file created and deleted inside the run if every directory
   that would show the change (via its own mtime) has that mtime put back before the run
   ends. And flatly: **it says nothing at all about writes outside the tree**, which both
-  backends are now able to make. `SECOND_REVIEW_CONTEXT_DIR`, when claude is given one, is
+  backends are now able to make, and nothing prevents or detects a write or a network call
+  made outside the tree. The maintainers accept that (set by the maintainers on 2026-12-12,
+  through Carlos), and it is why the commands above should run on a machine where it is
+  acceptable. `SECOND_REVIEW_CONTEXT_DIR`, when claude is given one, is
   fingerprinted the same way, at the same three points, for the same reason: `--add-dir`
   grants claude's file tools write as well as read, so without this the reviewer's own main
   input (typically the commit's diff) was a fourth place invariant 2 did not reach — found
@@ -375,18 +379,6 @@ These are not host-specific, and the section below is not where to look for them
   `SECOND_REVIEW_KEEP_AWS_ENV=1` only if your Codex authenticates to Bedrock with exactly
   those credentials. Why: this workstation holds live credentials for an unrelated account,
   and the removal is what keeps them out of the reviewer.
-- **Both reviewers can now reach the machine they run on.** Each holds a shell — Codex
-  through `--sandbox workspace-write`, Claude through `--tools ...,Bash` — so "what else the
-  reviewer can reach" is no longer bounded by its tool list. The brief asks it to stay in its
-  own working directory and off the network; nothing enforces that. `--backend claude` also
-  gets `--strict-mcp-config` with no `--mcp-config`, so it is given no MCP server, while
-  Codex 0.164 cannot clear `mcp_servers` from the command line, so a Codex review can
-  additionally reach whatever MCP servers that machine's `~/.codex/config.toml` defines —
-  any machine's, not only a configured workstation — and some of those write to other
-  systems. Both backends are equally sanctioned; this is a difference to know about, not a
-  reason to pick one. **In both cases only the review tree is checked afterwards, and writes
-  outside it are neither prevented nor detected.** Run a review on a machine where that is
-  acceptable.
 
 #### A sub agent in your own session
 
@@ -408,10 +400,10 @@ vendor's tool means a different model by construction — are yours to arrange h
   finds defects a reader cannot, so give it tools enough to do that and let the fingerprint
   be the evidence. If you *do* hand it reading tools only, say so in the record as a fact
   about that run rather than as how the invariant was met.
-- **Tell it the same three things the brief template tells the CLI reviewers**: leave the
-  snapshot unchanged, write only in a scratch directory of its own, and stay off the network
-  and out of your output directory. It is asked, not prevented, exactly as on the other two
-  paths.
+- **Tell it the same two things the brief template tells the CLI reviewers**: leave the
+  snapshot unchanged, and write only in a scratch directory of its own. It is asked, not
+  prevented, exactly as on the other two paths. It may use the network and read your
+  output directory.
 - **No context from your session is load-bearing.** A fork that inherits the implementer's
   reasoning will repeat it and is not an independent review. Start it fresh, with the brief
   and the snapshot as its only input.
