@@ -1,0 +1,131 @@
+# One developer's Rex server, as an agent-sandbox Sandbox: one object that owns the pod and the claim
+# of the developer's workspace. Deleting the Sandbox (scripts/stop.sh) deletes the pod and the claim;
+# the volume, and the files on S3 Files, stay. scripts/start.sh creates it again.
+#
+# scripts/setup.sh and scripts/start.sh render the <...> values.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: rex-<DEVELOPER>
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: rex
+    rex/developer: <DEVELOPER>
+spec:
+  volumeClaimTemplates:
+    - metadata:
+        name: workspace
+      spec:
+        accessModes: [ReadWriteMany]
+        storageClassName: ""
+        volumeName: rex-<NAMESPACE>-<DEVELOPER>
+        resources:
+          requests:
+            storage: 5Gi
+  podTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: rex
+        rex/developer: <DEVELOPER>
+      annotations:
+        # A developer's pod runs for hours; Auto Mode's consolidation must not move it.
+        karpenter.sh/do-not-disrupt: "true"
+    spec:
+      runtimeClassName: isolated-sandbox
+      serviceAccountName: rex               # no Pod Identity association: no AWS role
+      automountServiceAccountToken: false   # nothing in the pod calls the Kubernetes API
+      # Time for Rex to save its sessions and for the state to be copied to S3 Files.
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        kubernetes.io/arch: amd64           # the image is built for linux/amd64
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        supplementalGroups: [2375]          # the group that owns the Docker socket
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        # /tmp is an emptyDir, which fsGroup makes 2777 root:1000 (setgid, no sticky bit). Give it the
+        # usual 1777, so one user cannot remove another's files in it and Claude Code can create its
+        # session sockets there. root owns the directory, so changing its mode needs no capability; the
+        # leading 0 clears the setgid bit. It runs once, before the other containers, from the same image.
+        - name: tmp-sticky
+          image: <IMAGE>
+          command: ["chmod", "01777", "/tmp"]
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+        # Docker, as a sidecar that starts before Rex and stops after it. dockerd needs privileged: true;
+        # inside a sandbox that is privilege over this pod's own guest, not over the node (Amazon EKS User
+        # Guide, "Developing with sandboxes"). It listens only on a Unix socket in a volume the Rex
+        # container shares, never on TCP.
+        - name: dind
+          image: public.ecr.aws/docker/library/docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977
+          restartPolicy: Always
+          args: ["dockerd", "--host=unix:///docker-sock/docker.sock", "--group=2375"]
+          securityContext:
+            privileged: true
+            runAsUser: 0
+            runAsGroup: 0
+            readOnlyRootFilesystem: true
+          startupProbe:
+            exec: {command: ["docker", "-H", "unix:///docker-sock/docker.sock", "info"]}
+            periodSeconds: 2
+            failureThreshold: 60
+          volumeMounts:
+            - {name: docker-data, mountPath: /var/lib/docker}
+            - {name: docker-run, mountPath: /run}
+            - {name: docker-sock, mountPath: /docker-sock}
+            - {name: docker-config, mountPath: /root/.docker}
+      containers:
+        - name: rex
+          image: <IMAGE>
+          env:
+            # Every coding CLI that can calls the blueprint's AI gateway, inside the cluster, by model name
+            # (deploy/models.yaml). The pod has no AWS credentials of its own.
+            - {name: REX_GATEWAY_URL, value: "<GATEWAY_URL>"}
+            - {name: ANTHROPIC_BASE_URL, value: "<GATEWAY_URL>"}  # Claude Code, Anthropic Messages API
+            - {name: ANTHROPIC_MODEL, value: "<DEFAULT_MODEL>"}   # the session's starting model
+            - {name: CODEX_MODEL, value: "<CODEX_MODEL>"}         # Codex, OpenAI Responses API
+          ports:
+            - {name: ssh, containerPort: 2222}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            exec: {command: ["/opt/rex/ready.sh"]}
+            periodSeconds: 10
+            timeoutSeconds: 8
+          resources:
+            # A sandbox is sized when it boots and cannot be resized in place, so the pod asks up front
+            # for what the developer needs: POD_CPU and POD_MEMORY in .env (2 and 4Gi by default).
+            requests: {cpu: "<CPU>", memory: <MEMORY>}
+            limits: {memory: <MEMORY>}
+          volumeMounts:
+            - {name: workspace, mountPath: /workspace}           # S3 Files
+            - {name: data, mountPath: /data}                     # Rex state, machine ID, SSH host key
+            - {name: home, mountPath: /home/rex1}
+            - {name: cache, mountPath: /cache}                   # every runtime's cache
+            - {name: tmp, mountPath: /tmp}
+            - {name: docker-sock, mountPath: /var/run/docker}
+            - {name: ssh-keys, mountPath: /etc/rex/ssh, readOnly: true}
+      volumes:
+        - {name: data, emptyDir: {}}
+        - {name: home, emptyDir: {}}
+        - {name: cache, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+        - {name: docker-data, emptyDir: {}}
+        - {name: docker-run, emptyDir: {}}
+        - {name: docker-sock, emptyDir: {}}
+        - {name: docker-config, emptyDir: {}}
+        - name: ssh-keys
+          configMap:
+            name: rex-<DEVELOPER>-ssh-keys

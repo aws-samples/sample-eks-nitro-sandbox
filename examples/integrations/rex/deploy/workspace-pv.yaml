@@ -1,0 +1,24 @@
+# The developer's workspace: one S3 Files access point, as a static volume. Retain keeps it, and the
+# files on S3 Files, when the Sandbox and its claim are deleted. The Sandbox's volumeClaimTemplates
+# creates the claim, named workspace-<sandbox name>; claimRef binds this volume to that claim name in
+# this namespace, so a claim of another name or namespace cannot take it.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: rex-<NAMESPACE>-<DEVELOPER>
+  labels:
+    app.kubernetes.io/managed-by: rex
+spec:
+  capacity:
+    storage: 5Gi   # S3 Files is elastic; Kubernetes requires the field and does not enforce it
+  volumeMode: Filesystem
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""   # static binding by volumeName: no StorageClass is created or changed
+  mountOptions: [tls, iam]   # IAM authorization is required by S3 Files
+  claimRef:
+    namespace: <NAMESPACE>
+    name: workspace-rex-<DEVELOPER>
+  csi:
+    driver: efs.csi.aws.com
+    volumeHandle: s3files:<S3F_FS_ID>::<S3F_AP_ID>

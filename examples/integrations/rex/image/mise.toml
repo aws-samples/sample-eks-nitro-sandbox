@@ -1,0 +1,43 @@
+# Every language and build tool in the developer's pod, and the coding CLIs that call the AI gateway,
+# one version each. The Dockerfile pins the rest: Rex, Kiro CLI, the Docker CLI and Buildx.
+# The image build copies this file to /etc/mise/config.toml and runs `mise install`, so a version
+# change here is a new image (scripts/build-image.sh tags it by the hash of this file and the
+# Dockerfile). Nothing is installed when the pod starts.
+#
+# Review a change to this file like code: a mise config can also set environment variables and run
+# hooks and tasks, and mise trusts its system config without asking.
+
+[tools]
+# Languages and build tools
+go = "1.27.5"
+python = "3.15.3"
+uv = "0.13.13"
+java = "corretto-25.0.5.1.2"
+maven = "3.10.2"
+gradle = "9.9.3"
+rust = { version = "1.100.1", profile = "minimal" }   # rustc, cargo and the standard library
+node = "26.15.0"
+
+# Coding CLIs, as native binaries (checked by mise's aqua backend)
+claude = "2.1.341"
+codex = "0.175.0"
+opencode = "2.5.1"
+pi = "1.9.0"
+"github:can1357/oh-my-pi" = "19.5.0"   # Oh My Pi (omp); the Dockerfile checks the binary's SHA-256
+
+# Playwright, for headless Chromium (the browser is installed by the image build)
+"npm:playwright" = "1.65.2"
+
+# Search tools the coding CLIs call
+ripgrep = "16.0.0"
+fd = "10.5.2"
+
+[settings]
+# Rust: the toolchain and its rustup proxies live in the image, read-only. CARGO_HOME (the crate
+# registry and git checkouts) stays a local cache, set in the Dockerfile.
+rust.rustup_home = "/opt/rustup"
+rust.cargo_home = "/opt/rustup-cargo"
+# Go: `go install` writes to GOPATH/bin, a local cache, not into the read-only Go install.
+go_set_gobin = false
+# Python: the prebuilt CPython builds, not a compile from source.
+python.compile = false

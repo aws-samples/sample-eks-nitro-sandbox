@@ -1,0 +1,180 @@
+# The developer's pod: the Rex server, sshd, and every language, build tool and coding CLI that
+# image/mise.toml names. Built by scripts/build-image.sh, which tags the image by the hash of this file
+# and mise.toml.
+#
+# Every download is pinned and checked before it is used: mise and Rex against their published
+# SHA-256, the Debian and Docker packages through apt's signature check, and the tools in mise.toml
+# by mise's own backends.
+FROM public.ecr.aws/docker/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+ARG TARGETARCH=amd64
+ARG MISE_VERSION=2026.12.6
+ARG MISE_SHA256_AMD64=78c52668fc94bc7e4b82a902f9a192f80296edd7a04990c4ff4da47d174ccdef
+ARG MISE_SHA256_ARM64=1ce80ad2b79f13e322c33ae25ecb221b1951fc25c85d5c52a19d05d5d6772395
+ARG REX_VERSION=1.0.1
+ARG REX_COMMIT=fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
+ARG REX_SHA256_AMD64=5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac
+ARG REX_SHA256_ARM64=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea
+ARG KIRO_CLI_VERSION=3.10.2
+ARG KIRO_CLI_SHA256_AMD64=af99870412f40defdf81024a55464e7a6844d22840cc206fa87edb552d5e22d0
+ARG KIRO_CLI_SHA256_ARM64=c4fbbb7e18632c3fa054afcf00da84b0be42ef1fd82fc17dc37204d36e91424e
+# Oh My Pi's binary, which mise installs from its GitHub release (the version is in mise.toml): the
+# SHA-256 of the release assets omp-linux-x64 and omp-linux-arm64 of v19.5.0, checked after mise install.
+ARG OMP_SHA256_AMD64=121da09c31e57240efcad8d0de15bbd0f6274b8dc662eba7e37821d1f03424c9
+ARG OMP_SHA256_ARM64=133f47568ac5cdaa4490f1b4b4a62766a11f94d8674902efa518efcf77cc0345
+ARG DOCKER_VERSION=29.9.2
+ARG BUILDX_VERSION=0.39.1
+# Docker's release key (https://docs.docker.com/engine/install/debian/)
+ARG DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+
+# System packages: sshd and the ssh client, git, a C toolchain for native modules and Rust crates,
+# tini as PID 1, and what the tools below need to unpack.
+RUN apt-get update; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl gnupg git openssh-server openssh-client tini procps less vim-tiny \
+      build-essential pkg-config libssl-dev unzip xz-utils zstd jq tmux locales; \
+    rm -rf /var/lib/apt/lists/*
+
+# Docker CLI and Buildx from Docker's own packages. No daemon here: it runs in the dind sidecar and is
+# reached through the Unix socket in DOCKER_HOST.
+RUN install -d -m 0755 /etc/apt/keyrings; \
+    curl -fsSL https://download.docker.com/linux/debian/gpg -o /tmp/docker.asc; \
+    test "$(gpg --show-keys --with-colons /tmp/docker.asc | awk -F: '/^fpr/{print $10; exit}')" = "$DOCKER_KEY_FINGERPRINT"; \
+    gpg --dearmor -o /etc/apt/keyrings/docker.gpg /tmp/docker.asc; rm /tmp/docker.asc; \
+    echo "deb [arch=$TARGETARCH signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian bookworm stable" \
+      > /etc/apt/sources.list.d/docker.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      "docker-ce-cli=5:${DOCKER_VERSION}-1~debian.12~bookworm" \
+      "docker-buildx-plugin=${BUILDX_VERSION}-1~debian.12~bookworm"; \
+    rm -rf /var/lib/apt/lists/*; \
+    docker --version; docker buildx version
+
+# The developer: uid and gid 1000, the same identity as the S3 Files access point. Rex turns off
+# program resume when its server runs as root, so everything in the pod runs as this user. Group 2375
+# owns the Docker socket the sidecar creates.
+RUN groupadd -g 1000 rex1; useradd -m -u 1000 -g 1000 -s /bin/bash rex1; \
+    groupadd -g 2375 docker; usermod -aG docker rex1; \
+    install -d -o 1000 -g 1000 /workspace /data /cache
+
+# mise, checked against its release's SHA-256.
+RUN case "$TARGETARCH" in amd64) a=x64 s=$MISE_SHA256_AMD64 ;; arm64) a=arm64 s=$MISE_SHA256_ARM64 ;; esac; \
+    curl -fsSL -o /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-$a"; \
+    echo "$s  /usr/local/bin/mise" | sha256sum -c -; chmod 0755 /usr/local/bin/mise; mise --version
+
+# Where mise keeps the tools (read-only at run time), and the variables every tool reads at run time.
+# HOME is local to the pod and empty on each start; nothing below points at /workspace (S3 Files).
+ENV MISE_DATA_DIR=/opt/mise \
+    MISE_CACHE_DIR=/cache/mise \
+    MISE_STATE_DIR=/cache/mise-state \
+    MISE_YES=1 \
+    RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/cache/cargo \
+    CARGO_TARGET_DIR=/cache/cargo-target \
+    TMPDIR=/tmp \
+    XDG_CACHE_HOME=/cache/xdg \
+    GOPATH=/cache/go \
+    GOMODCACHE=/cache/go/pkg/mod \
+    GOCACHE=/cache/go-build \
+    UV_CACHE_DIR=/cache/uv \
+    PIP_CACHE_DIR=/cache/pip \
+    PYTHONPYCACHEPREFIX=/cache/pycache \
+    MAVEN_ARGS=-Dmaven.repo.local=/cache/m2 \
+    GRADLE_USER_HOME=/cache/gradle \
+    npm_config_cache=/cache/npm \
+    COREPACK_HOME=/cache/corepack \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
+    PATH=/opt/mise/shims:/opt/rustup-cargo/bin:/cache/go/bin:/cache/cargo/bin:/usr/local/bin:/usr/bin:/bin
+
+# Every tool in mise.toml, in the image. The build stops if one is missing afterwards.
+COPY mise.toml /etc/mise/config.toml
+RUN mkdir -p /cache; \
+    mise install; \
+    test -z "$(mise ls --missing)" || { mise ls --missing; exit 1; }; \
+    mise reshim; mise ls; \
+    case "$TARGETARCH" in amd64) s=$OMP_SHA256_AMD64 ;; arm64) s=$OMP_SHA256_ARM64 ;; esac; \
+    echo "$s  $(mise which omp)" | sha256sum -c -; omp --version; \
+    # omp reports its resume command with the path it finds itself at on PATH. /opt/rex/shims comes
+    # first on PATH, so the path is this link, whatever the version: init.lua's rule names it.
+    mkdir -p /opt/rex/shims; ln -s "$(mise which omp)" /opt/rex/shims/omp; \
+    rm -rf /cache/* /root/.cache
+
+# Headless Chromium for Playwright, with the system libraries it needs.
+RUN apt-get update; \
+    playwright install --with-deps --only-shell chromium; \
+    rm -rf /var/lib/apt/lists/* /cache/* /root/.cache; \
+    chmod -R a+rX /opt/ms-playwright
+
+# The playwright package, for a script in any project with no install of its own. Node.js looks for a
+# package in node_modules of the script's folder and of each folder above it, up to /node_modules, for
+# require() and import alike (NODE_PATH serves require() only). A project's own node_modules still
+# comes first. The link follows the version in mise.toml.
+RUN ln -s "$(mise where npm:playwright)/node_modules" /node_modules; \
+    cd /tmp; node -e "require('playwright')"; node --input-type=module -e "import 'playwright'"
+
+# Kiro CLI, pinned, checked against the SHA-256 in its release manifest. It signs in with the
+# developer's own Kiro account, not through Amazon Bedrock.
+RUN case "$TARGETARCH" in amd64) a=x86_64 s=$KIRO_CLI_SHA256_AMD64 ;; arm64) a=aarch64 s=$KIRO_CLI_SHA256_ARM64 ;; esac; \
+    curl -fsSL -o /tmp/kiro.tgz "https://prod.download.cli.kiro.dev/stable/${KIRO_CLI_VERSION}/kirocli-$a-linux.tar.gz"; \
+    echo "$s  /tmp/kiro.tgz" | sha256sum -c -; \
+    mkdir /tmp/kiro; tar -xzf /tmp/kiro.tgz -C /tmp/kiro; \
+    find /tmp/kiro -type f -name 'kiro-cli*' -perm -u+x -exec install -m 0755 {} /usr/local/bin/ \; ; \
+    rm -rf /tmp/kiro /tmp/kiro.tgz; kiro-cli --version
+
+# Rex, checked against the SHA-256 in its release list
+# (https://blob.superlogical.com/api/releases/rex/stable).
+RUN case "$TARGETARCH" in amd64) s=$REX_SHA256_AMD64 ;; arm64) s=$REX_SHA256_ARM64 ;; esac; \
+    curl -fsSL -o /tmp/rex.tgz "https://blob.superlogical.com/download/rex/stable/${REX_COMMIT}/rex-linux-${TARGETARCH}.tar.gz"; \
+    echo "$s  /tmp/rex.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/rex.tgz -C /usr/local/bin rex; rm /tmp/rex.tgz; \
+    rex version | grep -qx "rex ${REX_VERSION}"
+
+# The Rex configuration, checked here: a rule with a mistake is left out with a warning, so any
+# warning stops the build.
+COPY init.lua /opt/rex/init.lua
+RUN out="$(HOME=/tmp REX_CONFIG=/opt/rex/init.lua rex --autostart=false config check 2>&1)"; echo "$out"; \
+    ! grep -qi warning <<<"$out"
+
+# /etc/machine-id lives in the Rex state, so it moves with the developer's sessions and nothing writes
+# to /etc at start (the root file system is read-only).
+RUN rm -f /etc/machine-id; ln -s /data/machine-id /etc/machine-id
+
+# Each login shell (each Rex pane, an SSH login) reads this: the tools' PATH.
+COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
+
+COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh /opt/rex/
+COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
+COPY --chmod=0644 gradle/ /opt/rex/gradle/
+
+# The run-time environment. A program Rex resumes gets the environment of a new terminal, so every
+# setting a CLI needs is here, not exported by hand. The Sandbox sets the gateway's address and the
+# starting models from .env (DEFAULT_MODEL, CODEX_MODEL). The coding CLIs ask the gateway for a model
+# by name. Claude Code sends its own ID for an alias (`opus` goes out as claude-opus-5-5), which the
+# gateway serves as a long name. ANTHROPIC_AUTH_TOKEN is not a credential: Claude Code needs a value to
+# send, and the gateway does not pass it on. Oh My Pi keeps its settings and sessions in
+# /workspace/.home/omp, a path with no symbolic link in it, so the session file it reports to Rex is
+# the file Rex finds there (PI_CONFIG_DIR is a folder name under HOME; Pi does not read it). Its
+# runtime state (the daemon's socket and token, logs, terminal breadcrumbs) goes to XDG_STATE_HOME on
+# local disk, because omp makes a hard link there and S3 Files does not support hard links.
+ENV HOME=/home/rex1 \
+    REX_CONFIG=/opt/rex/init.lua \
+    REX_RUNTIME_DIR=/home/rex1/.rex-run \
+    REX_AUTOSTART=0 \
+    DOCKER_HOST=unix:///var/run/docker/docker.sock \
+    CLAUDE_CONFIG_DIR=/workspace/.home/claude \
+    ANTHROPIC_AUTH_TOKEN=not-a-key \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    DISABLE_AUTOUPDATER=1 \
+    PI_SKIP_VERSION_CHECK=1 \
+    PI_CONFIG_FILES=/home/rex1/.config/omp/gateway.yml \
+    PI_CONFIG_DIR=../../workspace/.home/omp \
+    XDG_STATE_HOME=/home/rex1/.local/state \
+    GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig
+
+USER 1000:1000
+WORKDIR /workspace
+EXPOSE 2222
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/rex/entrypoint.sh"]
