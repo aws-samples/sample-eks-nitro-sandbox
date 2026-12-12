@@ -131,8 +131,14 @@ require_run_id
 # before any call, unless the reader passes --lost-run.
 if [ -d "$RUN_STATE_DIR" ]; then
   lock_run
-  if [ -f "$RUN_STATE_DIR/run-state.env" ]; then check_run_record
-  else log "run $RUN_ID has a folder but no record in this checkout; acting on its tags alone"; fi
+  if [ -f "$RUN_STATE_DIR/run-state.env" ]; then check_run_record $RUN_SCOPE_KEYS   # names, cluster and Region only
+  # A folder with no record (setup.sh stopped before writing it) is bound to no account: a --dry-run
+  # lists the run's resources, and a clean up that changes anything needs --lost-run, as for a run
+  # with no folder.
+  elif [[ "$DRY_RUN" == 1 ]]; then log "run $RUN_ID has a folder but no record in this checkout; --dry-run lists its resources by their tags and changes nothing"
+  elif [[ "$LOST_RUN" == 0 ]]; then
+    die "run $RUN_ID has a folder but no record in this checkout, so the run is bound to no AWS account. Nothing was changed. Check ./clean.sh --dry-run --run-id $RUN_ID against the account you mean, then re-run with --lost-run."
+  else warn "--lost-run: run $RUN_ID has a folder but no record in this checkout; this clean up proceeds on the run's tags alone, in the account of these credentials"; fi
 elif [[ "$DRY_RUN" == 1 ]]; then
   log "run $RUN_ID has no folder in this checkout: no run lock could be taken; --dry-run lists its resources by their tags and changes nothing"
 elif [[ "$LOST_RUN" == 0 ]]; then
@@ -185,8 +191,14 @@ list_all() {
     --tag-filters "Key=${TAGS_OWNER_KEY},Values=${TAGS_OWNER_VALUE}" "Key=${TAGS_RUN_KEY},Values=${RUN_ID}"
   # The bucket name setup.sh recorded for this run is checked too, in case the tagging API has
   # not caught up with it yet (bucket_state re-reads its tags before anything is deleted).
-  local recorded
-  recorded=$(sed -n "s/^export STAGE_BUCKET=//p" "$RUN_STATE_DIR/stage.env" 2>/dev/null | tail -n 1)
+  # A stage.env with a NUL byte or a repeated STAGE_BUCKET line is ambiguous: its name is not used, and
+  # the bucket is still found by its tags.
+  local recorded="" src=0
+  recorded=$(state_value "$RUN_STATE_DIR/stage.env" 'export STAGE_BUCKET=' 2>/dev/null) || src=$?
+  if [ "$src" = 2 ]; then
+    recorded=""
+    warn "$RUN_STATE_DIR/stage.env holds a NUL byte or a repeated STAGE_BUCKET line; its bucket name is not used (the bucket is still found by its tags)"
+  fi
   if [[ "$recorded" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ && "$buckets" != "$UNKNOWN" ]]; then
     buckets=$(printf '%s\n%s\n' "$buckets" "$recorded" | awk 'NF' | sort -u)
   fi

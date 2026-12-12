@@ -19,9 +19,9 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../scripts/lib/common.sh"
+lock_require
 
 DEST="${1:-$RUNTIME_ARTIFACTS_DIR}"
-mkdir -p "$DEST"
 
 commit="$(lock_field host-kernel-patch ref)"          || die "packages/sources.lock has no ref= for host-kernel-patch"
 source_url="$(lock_field host-kernel-patch source)"   || die "packages/sources.lock has no source= for host-kernel-patch"
@@ -29,6 +29,9 @@ expected_sha="$(lock_field host-kernel-patch sha256)" || die "packages/sources.l
 file="$(lock_field host-kernel-patch file)"           || file="${commit}.patch"
 [[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || die "packages/sources.lock host-kernel-patch sha256 is not a SHA-256: $expected_sha"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]]       || die "packages/sources.lock host-kernel-patch ref is not a full commit id: $commit"
+
+# The destination is created only after the lock has been read and checked.
+mkdir -p "$DEST"
 
 dest_file="$DEST/$file"
 part="$dest_file.part"

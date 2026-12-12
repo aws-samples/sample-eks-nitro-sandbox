@@ -46,6 +46,7 @@ NODE_MANAGED=(
   arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
 )
 TAGS=("Key=${TAGS_OWNER_KEY},Value=${TAGS_OWNER_VALUE}" "Key=${TAGS_RUN_KEY},Value=${RUN_ID}")
+[ -z "$EXTRA_TAG_KEY" ] || TAGS+=("Key=${EXTRA_TAG_KEY},Value=${EXTRA_TAG_VALUE}")
 ERR=$(mktemp); trap 'rm -f "$ERR"' EXIT
 
 # The trust policy as IAM is given it: the file without the human-readable "Comment" key.
@@ -102,7 +103,8 @@ sys.exit(0 if json.dumps(have, sort_keys=True) == json.dumps(want, sort_keys=Tru
     iam_read inline "the inline policies of $role" iam list-role-policies --role-name "$role"
     for p in $(printf '%s' "$inline" | json_get 'd["PolicyNames"]'); do
       [ -n "$allowed_inline" ] && [ "$p" = "$allowed_inline" ] || die "refusing to reuse IAM role $role: it has an unexpected inline policy: $p"
-      stage_bucket=$(sed -n 's/^export STAGE_BUCKET=//p' "$RUN_STATE_DIR/stage.env" 2>/dev/null | tail -n 1 || true)
+      src=0; stage_bucket=$(state_value "$RUN_STATE_DIR/stage.env" 'export STAGE_BUCKET=') || src=$?
+      [ "$src" != 2 ] || die "refusing to reuse IAM role $role: $RUN_STATE_DIR/stage.env is ambiguous (see above)"
       [[ "$stage_bucket" == "${STAGE_BUCKET_PREFIX}-"* ]] \
         || die "refusing to reuse IAM role $role: it has inline policy $p, and this run recorded no staging bucket to check its document against"
       iam_read doc "inline policy $p of $role" iam get-role-policy --role-name "$role" --policy-name "$p"

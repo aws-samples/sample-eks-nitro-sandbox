@@ -13,6 +13,7 @@
 #   5  scripts/verify-image.py         the full flow on a good image and on one broken image per
 #                                      check, under plain Python AND PYTHONOPTIMIZE=1 (H8, M9, M8)
 set -uo pipefail
+unset NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE EXTRA_TAG_KEY EXTRA_TAG_VALUE   # the caller's values never reach a case
 # A reader's own config.env (in the sample folder or ~/ubuntu-ami/) must not change what this suite
 # tests: scripts/lib/common.sh skips it while this test hook is set.
 export UBUNTU_AMI_TESTS_IGNORE_CONFIG_ENV=1
@@ -47,6 +48,10 @@ fi
 if [ -z "$PY" ] || ! "$PY" -c 'import tomllib' 2>/dev/null; then
   echo "  SKIP  every case: no Python 3.11+ with tomllib found (set PYTHON)"; echo "passed 0, failed 0, skipped 1"; exit 1
 fi
+# The stages call `python3` from PATH, and some cases set HOME to a fixture root. A version-manager shim
+# can resolve python3 through HOME, so the interpreter is pinned once here, as the real binary, first on PATH.
+PY=$("$PY" -c 'import sys; print(sys.executable)')
+PYBIN="$WORK/pybin"; mkdir -p "$PYBIN"; ln -s "$PY" "$PYBIN/python3"; export PATH="$PYBIN:$PATH"
 export PYTHON="$PY"
 echo "using $PY ($("$PY" --version 2>&1))"
 
@@ -381,7 +386,7 @@ def eif(release):
     head += struct.pack(">32Q", *(offs + [0] * (32 - len(offs)))) + struct.pack(">32Q", *(sizes + [0] * (32 - len(sizes))))
     return head + struct.pack(">II", 0, 0) + body
 open(f"{work}/eif-host.eif", "wb").write(eif("6.18.56-nitro-ga"))
-blocks = open(lock).read().split("\n\n")
+blocks = [b for b in open(lock).read().split("\n\n") if re.search(r"^arch=(.*)$", b, re.M) is None or re.search(r"^arch=(.*)$", b, re.M)[1] in ("all", os.environ.get("NODE_ARCH", "amd64"))]
 field = lambda b, k: (re.search(rf"^{k}=(.*)$", b, re.M) or [None, None])[1]
 pins, signed = {}, None
 for i, b in enumerate(blocks):

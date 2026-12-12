@@ -15,11 +15,23 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
+lock_require
 export DEBIAN_FRONTEND=noninteractive
 : "${STAGE_DIR:=/var/lib/ubuntu-ami-sample/stage}"
 # This deletes the build host's state; it must never run against a workstation checkout.
 [ "$IN_CHECKOUT" = 0 ] || die "50-bake-prep.sh runs on the build host only (this copy is in a repository checkout)"
 R="$SYSROOT"
+
+# Every lock-derived residue name is resolved, and the blocks it needs must exist, BEFORE the first change
+# to this host: a lock that lacks them stops the stage here instead of after the purge below.
+patch_file="$(lock_field host-kernel-patch file)" || die "packages/sources.lock has no file= for host-kernel-patch"
+names=(-name "linux-${KERNEL_VERSION}.tar.xz*" -o -name "${patch_file}*" -o -name 'erofs-utils-*.tar.gz*')
+for id in runtime-release guest-image-eif guest-image-disk firecracker-release; do
+  lock_field "$id" file > /dev/null || die "packages/sources.lock has no file= for $id"
+done
+for id in $(lock_ids_where kind signed-archive) $(lock_ids_where kind sidecar-file); do
+  names+=(-o -name "$(lock_field "$id" file)*")
+done
 
 sudo systemctl stop snap.kubelet-eks.daemon.service cri-proxy.service 2>/dev/null || true
 
@@ -64,10 +76,6 @@ done
 # guest image and Firecracker downloads (installed under other names, so a copy under the
 # download name is residue).
 scan_out=$(mktemp); scan_err=$(mktemp)
-names=(-name "linux-${KERNEL_VERSION}.tar.xz*" -o -name "$(lock_field host-kernel-patch file)*" -o -name 'erofs-utils-*.tar.gz*')
-for id in $(lock_ids_where kind signed-archive) $(lock_ids_where kind sidecar-file); do
-  names+=(-o -name "$(lock_field "$id" file)*")
-done
 if sudo find "${R:-/}" -xdev \( "${names[@]}" \) -print >"$scan_out" 2>"$scan_err"; then
   leftovers=$(cat "$scan_out")
 else

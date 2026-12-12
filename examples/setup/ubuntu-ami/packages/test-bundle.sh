@@ -32,6 +32,7 @@
 # same path end to end with inputs small enough to run with no network and in under a
 # second, not a different code path kept only for tests.
 set -euo pipefail
+unset NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE EXTRA_TAG_KEY EXTRA_TAG_VALUE   # the caller's values never reach a case
 # A reader's own config.env (in the sample folder or ~/ubuntu-ami/) must not change what this suite
 # tests: scripts/lib/common.sh skips it while this test hook is set.
 export UBUNTU_AMI_TESTS_IGNORE_CONFIG_ENV=1
@@ -85,6 +86,7 @@ cat > "$TEST_LOCK" <<LOCK
 # with small fixtures instead of the real multi-hundred-MB kernel and erofs-utils sources.
 
 id=fixture-a
+arch=all
 kind=file
 ref=1.0.0
 source=file://$FIXTURE_DIR/fixture-a-1.0.0.tar.gz
@@ -93,6 +95,7 @@ verify=test fixture, pinned by this test run
 status=available
 
 id=fixture-b
+arch=all
 kind=file
 ref=2.0.0
 source=file://$FIXTURE_DIR/fixture-b-2.0.0.tar.gz
@@ -101,6 +104,7 @@ verify=test fixture, pinned by this test run
 status=available
 
 id=fixture-patch
+arch=all
 kind=file
 ref=0123456789abcdef0123456789abcdef01234567
 source=file://$FIXTURE_DIR/0123abcd.patch
@@ -109,6 +113,7 @@ verify=mirrors the real host-kernel-patch block: a public .patch input, bundled
 status=available
 
 id=fixture-runtime
+arch=all
 kind=file
 ref=fixture-runtime-1
 file=fixture-runtime.zip
@@ -118,6 +123,7 @@ verify=a file input that is not available; must be skipped by build, never fetch
 status=not-available
 
 id=fixture-release
+arch=all
 kind=signed-archive
 ref=fixture-release-1
 file=fixture-release.tar.gz
@@ -127,6 +133,7 @@ verify=mirrors the real runtime-release block: fetchable and available, but not 
 status=available
 
 id=fixture-pending
+arch=all
 kind=file
 ref=TODO-pin-exact-public-release-version
 source=TODO-public-release-not-yet-published
@@ -135,6 +142,7 @@ verify=a not-yet-available input; must be skipped by build, never fetched, liste
 status=pending-public-release
 
 id=fixture-ami
+arch=all
 kind=ssm-ami
 ref=k8s-1.36
 source=/aws/service/example/ami-id

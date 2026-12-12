@@ -237,6 +237,13 @@ pins live, with a note on how each was obtained and verified. The plain-text
 | Guest image EIF, amd64 | `1.36.5/2026-11-06` | `bcbf2e9da531ffaee6691db5661c75b3564f151cb411227c5a7f9a530db72182` | [`nitro-sandbox-guest.eif`](https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/amd64/nitro-sandbox-guest.eif) in Amazon S3, with its `.sha256` sidecar |
 | Guest image disk, amd64 | `1.36.5/2026-11-06` | `08f8e6d2d032829bff9c4c4907cd44242f46bcf6b1bbc2e6aea691c82bee902c` | [`nitro-sandbox-guest-disk.img`](https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/amd64/nitro-sandbox-guest-disk.img) in Amazon S3, with its `.sha256` sidecar |
 | Firecracker and jailer | `v1.18.0` | `1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd` | [`firecracker-v1.18.0-x86_64.tgz`](https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz) on GitHub, with its `.sha256.txt` |
+| Ubuntu 24.04 EKS base AMI, arm64 | Kubernetes 1.36 | n/a (signed AMI) | The `arm64` path of the same Canonical SSM parameter, `/aws/service/canonical/ubuntu/eks/24.04/1.36/stable/current/arm64/hvm/ebs-gp3/ami-id` |
+| Nitro Sandbox runtime release, aarch64 | `0.1.4274.0` | `b1b5d62260b0a56ab6c8d04a3fd92d97a44e74781f56d87bf6eec26d013c7907` | [`nitro-sandboxes-runtime.tar.gz`](https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/nitro-sandboxes-runtime.tar.gz), with its signed [`SHA256SUM`](https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/SHA256SUM) (`5619221756c14cf90444bbabe9fa6546ac6b849f585dbbcbb59ebcf207cf7920`) and [`SHA256SUM.sig`](https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/SHA256SUM.sig), checked against the same signing key |
+| Guest image EIF, arm64 | `1.36.5/2026-11-06` | `ce4cf5a276c2378e8d5111f7b7eab29a3e3d129d8e5be720ef34915d375be3fe` | [`nitro-sandbox-guest.eif`](https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest.eif) in Amazon S3, with its `.sha256` sidecar |
+| Guest image disk, arm64 | `1.36.5/2026-11-06` | `1ba6fe4ca9448df99fc528c56b40fa48291bb88ac5a35dbf1a984b90bf86f9a2` | [`nitro-sandbox-guest-disk.img`](https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest-disk.img) in Amazon S3, with its `.sha256` sidecar |
+| Firecracker and jailer, aarch64 | `v1.18.0` | `2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2` | [`firecracker-v1.18.0-aarch64.tgz`](https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-aarch64.tgz) on GitHub, with its `.sha256.txt` |
+| Installed binaries, x86_64 | shim, `firecracker`, `jailer` | `fe86bb80bdd69443135300105ce20bc2d1e6f24ef97591f9a5da7ab56a3c67c3`, `b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba`, `ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460` | Members of the two archives above; installed to `/usr/sbin/containerd-shim-nitro-sandbox-v2`, `/usr/bin/firecracker`, `/usr/bin/jailer` |
+| Installed binaries, arm64 | shim, `firecracker`, `jailer` | `1350961e87657f6519d91e581d8cf3f8e09f58b673a9608cca61c930ac084df9`, `6f9e08df0a0072e3e7086c51ff434c034d705845e349175a01beb3f9cc025ce3`, `7ea8f46abdc6f1d1a0b58ce89ce6ca38be8a292a43d7e61cf88275318263c540` | Members of the two aarch64 archives above; installed to the same paths |
 | Distro packages | capability-asserted, versions recorded from the run | verified by `apt`'s signed repository metadata | Ubuntu `apt` repositories |
 
 How each pin was checked:
@@ -296,15 +303,17 @@ as the CRI proxy, Firecracker and its jailer, the guest image pair with its shim
 installed: the guest agent runs inside the guest image, and `eks-nitro-sandbox-genpolicy` runs on
 a workstation or in a build pipeline.
 
-| File | SHA-256 | Installed on the node as |
-|---|---|---|
-| `containerd-shim-nitro-sandbox-v2`, from the runtime release | `fe86bb80bdd69443135300105ce20bc2d1e6f24ef97591f9a5da7ab56a3c67c3` | `/usr/sbin/containerd-shim-nitro-sandbox-v2`, mode 0755 (also the CRI proxy) |
-| `firecracker-v1.18.0-x86_64`, from the Firecracker release | `b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba` | `/usr/bin/firecracker`, mode 0755 |
-| `jailer-v1.18.0-x86_64`, from the Firecracker release | `ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460` | `/usr/bin/jailer`, mode 0755 |
-| `nitro-sandbox-guest.eif` | `bcbf2e9da531ffaee6691db5661c75b3564f151cb411227c5a7f9a530db72182` | `/var/lib/nitro-sandbox-images/latest.eif`, mode 0644 (guest boot image, guest kernel 6.18.56) |
-| `nitro-sandbox-guest-disk.img` | `08f8e6d2d032829bff9c4c4907cd44242f46bcf6b1bbc2e6aea691c82bee902c` | `/var/lib/nitro-sandbox-images/latest-disk.img`, mode 0644, with `rootfs.ext4` linked to it |
-| `SHA256SUM` and `SHA256SUM.sig`, the runtime release's signed manifest | `33df467673f08654c611c0820bd7c6449a7bd5280c3a0690e36dbb475ceed972` (the manifest) | `/usr/local/share/ubuntu-ami-sample/runtime/`, so the image's own check can verify the signature again |
-| The runtime release's other files (`nitro-sandbox-agent`, `eks-nitro-sandbox-genpolicy`, `ecs-nitro-sandbox-genpolicy`, `nitro-sandbox-keyprovider`, `nitro-sandbox-policy-eval`, `nitro-sandbox-shim-logger-wrapper`), and the two archives | | not installed; the downloads are removed before baking |
+Each architecture installs the same files at the same paths, from its own release:
+
+| File | SHA-256, x86_64 (`NODE_ARCH=amd64`) | SHA-256, arm64 (`NODE_ARCH=arm64`) | Installed on the node as |
+|---|---|---|---|
+| `containerd-shim-nitro-sandbox-v2`, from the runtime release | `fe86bb80bdd69443135300105ce20bc2d1e6f24ef97591f9a5da7ab56a3c67c3` | `1350961e87657f6519d91e581d8cf3f8e09f58b673a9608cca61c930ac084df9` | `/usr/sbin/containerd-shim-nitro-sandbox-v2`, mode 0755 (also the CRI proxy) |
+| `firecracker-v1.18.0-x86_64` or `firecracker-v1.18.0-aarch64`, from the Firecracker release | `b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba` | `6f9e08df0a0072e3e7086c51ff434c034d705845e349175a01beb3f9cc025ce3` | `/usr/bin/firecracker`, mode 0755 |
+| `jailer-v1.18.0-x86_64` or `jailer-v1.18.0-aarch64`, from the Firecracker release | `ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460` | `7ea8f46abdc6f1d1a0b58ce89ce6ca38be8a292a43d7e61cf88275318263c540` | `/usr/bin/jailer`, mode 0755 |
+| `nitro-sandbox-guest.eif` | `bcbf2e9da531ffaee6691db5661c75b3564f151cb411227c5a7f9a530db72182` | `ce4cf5a276c2378e8d5111f7b7eab29a3e3d129d8e5be720ef34915d375be3fe` | `/var/lib/nitro-sandbox-images/latest.eif`, mode 0644 (guest boot image, guest kernel 6.18.56) |
+| `nitro-sandbox-guest-disk.img` | `08f8e6d2d032829bff9c4c4907cd44242f46bcf6b1bbc2e6aea691c82bee902c` | `1ba6fe4ca9448df99fc528c56b40fa48291bb88ac5a35dbf1a984b90bf86f9a2` | `/var/lib/nitro-sandbox-images/latest-disk.img`, mode 0644, with `rootfs.ext4` linked to it |
+| `SHA256SUM` and `SHA256SUM.sig`, the runtime release's signed manifest | `33df467673f08654c611c0820bd7c6449a7bd5280c3a0690e36dbb475ceed972` (the manifest) | `5619221756c14cf90444bbabe9fa6546ac6b849f585dbbcbb59ebcf207cf7920` (the manifest) | `/usr/local/share/ubuntu-ami-sample/runtime/`, so the image's own check can verify the signature again |
+| The runtime release's other files (`nitro-sandbox-agent`, `eks-nitro-sandbox-genpolicy`, `ecs-nitro-sandbox-genpolicy`, `nitro-sandbox-keyprovider`, `nitro-sandbox-policy-eval`, `nitro-sandbox-shim-logger-wrapper`), and the two archives | | | not installed; the downloads are removed before baking |
 
 The runtime stages also write the node's wiring. A *modified* file is Canonical's own, changed in
 place, with an unchanged copy kept beside it as `.orig`; every other row is a new file.
@@ -338,6 +347,97 @@ override flag. Everything it fetches stays under `RUNTIME_ARTIFACTS_DIR`: on the
 `/var/lib/ubuntu-ami-sample/run/runtime`, which bake-prep removes; on your workstation, for
 `./setup.sh --prepare`, the repository's gitignored `tmp/issue10/run/runtime` (all of this
 blueprint's local state lives under `tmp/issue10/run`, in `logs/`, `out/` and `runtime/`).
+
+## Architecture: x86_64 and arm64
+
+The blueprint builds the same AMI for x86_64 (the default) and for arm64 (Graviton). Set
+`NODE_ARCH` in `config.env` and nothing else changes in the flow, as in
+[Build an AL2023 AMI](../al2023-ami/README.md), which has the same switch:
+
+```bash
+export NODE_ARCH=arm64   # amd64 (default) or arm64
+```
+
+`NODE_ARCH` selects, from [`packages/sources.lock`](packages/sources.lock), the Ubuntu 24.04
+EKS base AMI parameter, the runtime release (`x86_64/` or `aarch64/`, each verified against
+its own signed manifest), the guest image, and the Firecracker release. The kernel source,
+the sandbox patch and the erofs-utils source are the same for both. When
+`BUILD_INSTANCE_TYPE`, `VERIFY_INSTANCE_TYPE` and `NODE_INSTANCE_TYPE` are unset they default
+to `m8i.4xlarge`, `m8i.xlarge` and `m8i.xlarge` for `amd64`, and to `m8g.4xlarge`,
+`m8g.xlarge` and `m8g.xlarge` for `arm64`. A type of the other architecture is refused before
+anything is created, and the build host and the registered AMI are each checked to be
+`NODE_ARCH`'s architecture.
+
+On arm64 the kernel build turns off `CONFIG_EFI_ZBOOT`, so `make` produces and installs the
+plain `Image`; x86_64 builds are unchanged.
+
+Setup run with `NODE_ARCH=arm64`, abridged from the run's log (AMI IDs, the run ID and the node name are replaced with placeholders):
+
+```text
+[2026-12-09T02:46:01Z] resolved base AMI: <BASE_AMI_ID> (ubuntu-eks/k8s_1.36/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-20261205, serial 20261205)
+[2026-12-09T02:46:13Z] launching build host ubuntu-ami-sample-<RUN_ID>-build from <BASE_AMI_ID> (type m8g.4xlarge, 120 GiB root)
+  [build] ok: this host is arm64, NODE_ARCH=arm64
+```
+
+The node the run joined, and the AMI it registered:
+
+```text
+$ kubectl get nodes -l eks.amazonaws.com/nitro-sandbox=true -L kubernetes.io/arch,node.kubernetes.io/instance-type
+NAME                                            STATUS   ROLES    AGE   VERSION   ARCH    INSTANCE-TYPE
+<NODE_NAME>                                     Ready    <none>   47m   v1.36.5   arm64   m8g.xlarge
+
+$ aws ec2 describe-images --image-ids <AMI_ID> --query 'Images[0].[ImageId,Architecture]'
+[
+    "<AMI_ID>",
+    "arm64"
+]
+```
+
+`./test.sh` ran against this node and passed all 53 of its checks: the host requirements, the
+AppArmor profile, and the guest boundary. The sandbox pod boots its own guest kernel and sees
+virtio disks, where the ordinary pod shows the host's kernel and NVMe device (excerpt of the
+run's `./test.sh` output):
+
+```text
+== 5/7 guest boundary: kernel and block devices, ordinary pod vs isolated-sandbox pod =====
+  ordinary pod kernel:         6.18.56-nitro-ga
+  ordinary pod /sys/block:     loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 loop8 loop9 nvme0n1
+  isolated-sandbox kernel:     6.18.56
+  isolated-sandbox /sys/block: dm-0 vda vdb vdc
+  PASS  the sandbox pod runs the guest kernel 6.18.56, not the host's
+  PASS  the sandbox pod's kernel is the AMI's GuestKernelRelease tag (6.18.56)
+  PASS  the sandbox pod sees virtio vd* devices and no nvme*
+```
+
+The validation sandbox carries `sandbox.amazonaws.com/network-isolated: "true"` and has only
+loopback and no route (excerpt):
+
+```text
+== 7/7 the validation sandbox has no network ============================================
+  sandbox interfaces (/sys/class/net, operstate): dummy0 down, lo unknown
+  sandbox IPv4 routes (/proc/net/route): none (header line only)
+  sandbox TCP connect to that ClusterIP on 443: errno=ENETUNREACH (Network is unreachable)
+  ordinary pod TCP connect to that ClusterIP on 443: connected
+```
+
+The [Evidence](#evidence) section below shows the same checks from the x86_64 run.
+
+The architecture checks run with no AWS account, both ways, and are part of the
+[Clusterless checks](#clusterless-checks):
+
+```text
+$ bash scripts/test-arch.sh
+== 1/7 instance types follow NODE_ARCH, and a type of the other architecture is refused =====
+  PASS  ACCEPT the default: amd64, the three types are m8i
+  PASS  ACCEPT NODE_ARCH=arm64: the three types are m8g
+  PASS  ACCEPT a Graviton type of another family under arm64 (c7gn.xlarge)
+  PASS  REJECT NODE_ARCH=arm64 with an x86_64 build type
+  PASS  REJECT NODE_ARCH=arm64 with an x86_64 node type
+  PASS  REJECT NODE_ARCH=amd64 with a Graviton verification type
+  PASS  ACCEPT a1, a Graviton family without a g, under arm64
+...
+passed 284, failed 0
+```
 
 ## Build
 
@@ -394,8 +494,9 @@ every node instance and volume. A resource with the run's name is reused only wh
 both tags; a mismatch or a failed lookup stops the run. The namespace carries
 `app.kubernetes.io/part-of=<RESOURCE_PREFIX>` and `app.kubernetes.io/instance=<RUN_ID>`. The
 run's record (`tmp/issue10/run/out/runs/<run-id>/run-state.env`) also names the
-`CLUSTER_NAME` and `AWS_REGION` it started with: a resume, `--join`, `./test.sh` or
-`./clean.sh` of that run with another cluster or Region stops before any call. Within one
+`CLUSTER_NAME`, `AWS_REGION`, `NODE_ARCH` and the extra tag (`EXTRA_TAG_KEY`, `EXTRA_TAG_VALUE`)
+it started with: a resume, `--join`, `./test.sh` or `./clean.sh` of that run with another
+cluster, Region, architecture or extra tag stops before any call. Within one
 checkout, one process at a time acts on a run: `./setup.sh`, `./test.sh` and `./clean.sh` each
 take the run's lock (a file in the run's folder) first, and refuse the run while another holds
 it. The lock cannot be seen from another checkout or another machine, so it does not stop two
@@ -1147,6 +1248,7 @@ bash scripts/test-image-checks.sh     # containerd wiring, the shim config's key
 bash scripts/test-apparmor-checks.sh  # test.sh's AppArmor checks (its node probe run on a fake journal), the Unconfined sandbox, the guest kernel against its pin and the AMI's tag, the no-network checks and their control, the run's lock and record; the profile's structure, signal and audit-deny rules
 bash scripts/test-btf-tag.sh          # BtfValidated=true and the build-metadata tags only after both fresh-instance checks pass, only on this run's AMI
 bash scripts/test-setup-flow.sh       # bounded SSM, AMI, status and reboot waits; --ami-only and --join, the run's record (cluster and Region) and lock, both ways
+bash scripts/test-arch.sh             # NODE_ARCH: instance types per architecture and the wrong-architecture refusals, one sources.lock block per architecture, the arm64 guest kernel read, the host architecture check, EFI_ZBOOT off on arm64 only
 bash scripts/test-local-paths.sh      # local state only under the repository's tmp/; the cluster, Region and namespace defaults
 ```
 
@@ -1225,7 +1327,10 @@ you find this way usually has no folder in your checkout, so `./clean.sh` cannot
 something stops before any call unless you add `--lost-run`. Before you add it, make sure no
 `./setup.sh` or `./test.sh` is acting on that run in any checkout or on any machine; with
 `--lost-run`, `./clean.sh --run-id <id> --delete-aws-resources --lost-run` warns that it cannot
-check this and proceeds on the run's tags.
+check this and proceeds on the run's tags. A run whose folder is in your checkout but holds no
+record (`./setup.sh` stopped before writing it) is treated the same way: its record is what ties
+the run to an AWS account, so `--dry-run` lists it and a clean up that removes anything needs
+`--lost-run`, run with the credentials of the account you mean.
 
 **What stays.** The clean up never removes a shared install. The `isolated-sandbox`
 RuntimeClass stays (Getting started created it). The `vpc-cni` and `kube-proxy` add-ons you

@@ -55,11 +55,33 @@
 #      integrity, not authenticity: this sample pins both SHA-256s itself (each computed from a full
 #      download that matched its sidecar) and the build checks the sidecar and the file against the
 #      pin. The guest kernel inside the EIF is 6.18.56, read offline from the bzImage setup header
-#      in the EIF's kernel section. See id=guest-image-eif and id=guest-image-disk.
+#      in the EIF's kernel section (on arm64, from the "Linux version" banner in the uncompressed Image).
+#      See id=guest-image-eif and id=guest-image-disk.
 #    - Firecracker and jailer v1.18.0 (the User Guide asks for v1.18.0 or later): the GitHub
 #      release firecracker-v1.18.0-x86_64.tgz, checked against the .sha256.txt published beside
 #      it; the two binaries in it are pinned by their own SHA-256 (the values the tarball's
 #      SHA256SUMS lists). Apache-2.0. See id=firecracker-release, id=firecracker and id=jailer.
+#    - arm64 (NODE_ARCH=arm64): every per-architecture input above has a second block in
+#      packages/sources.lock with arch=arm64; the kernel source, the host-kernel patch and
+#      erofs-utils are arch=all and are shared. The arm64 pins, each checked the way its
+#      x86_64 counterpart is:
+#        base AMI      Canonical's SSM parameter path ending .../24.04/1.36/stable/current/arm64/hvm/ebs-gp3/ami-id
+#        runtime       .../0.1.4274.0/aarch64/nitro-sandboxes-runtime.tar.gz, SHA-256
+#                      b1b5d62260b0a56ab6c8d04a3fd92d97a44e74781f56d87bf6eec26d013c7907; its SHA256SUM
+#                      (5619221756c14cf90444bbabe9fa6546ac6b849f585dbbcbb59ebcf207cf7920) and SHA256SUM.sig
+#                      verify with the same nitro-sandboxes-runtime-v1 key
+#        guest EIF     .../1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest.eif,
+#                      ce4cf5a276c2378e8d5111f7b7eab29a3e3d129d8e5be720ef34915d375be3fe
+#        guest disk    .../linux/arm64/nitro-sandbox-guest-disk.img,
+#                      1ba6fe4ca9448df99fc528c56b40fa48291bb88ac5a35dbf1a984b90bf86f9a2
+#        Firecracker   firecracker-v1.18.0-aarch64.tgz,
+#                      2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2
+#        installed     shim 1350961e87657f6519d91e581d8cf3f8e09f58b673a9608cca61c930ac084df9,
+#                      firecracker 6f9e08df0a0072e3e7086c51ff434c034d705845e349175a01beb3f9cc025ce3,
+#                      jailer 7ea8f46abdc6f1d1a0b58ce89ce6ca38be8a292a43d7e61cf88275318263c540
+#      The x86_64 installed binaries are: shim fe86bb80bdd69443135300105ce20bc2d1e6f24ef97591f9a5da7ab56a3c67c3,
+#      firecracker b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba, jailer
+#      ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460.
 #    - Distro packages (kernel-build toolchain, erofs-utils build dependencies): Ubuntu apt
 #      repositories, verified by apt's own signed repository metadata; see id=distro-packages.
 #      containerd comes with the base AMI and is checked, never installed or changed.

@@ -31,7 +31,8 @@ HOP_LIMIT = 1
 
 
 def tags(a, name):
-    return [{"Key": "Name", "Value": name}, {"Key": a.owner_key, "Value": a.owner_value}, {"Key": a.run_key, "Value": a.run_id}]
+    t = [{"Key": "Name", "Value": name}, {"Key": a.owner_key, "Value": a.owner_value}, {"Key": a.run_key, "Value": a.run_id}]
+    return t + ([{"Key": a.extra_key, "Value": a.extra_value}] if a.extra_key else [])
 
 
 def common(a, name):
@@ -78,7 +79,7 @@ def check(spec, a):
         if t is None:
             bad.append(f"no TagSpecifications for ResourceType {rt}")
             continue
-        for k, v in ((a.owner_key, a.owner_value), (a.run_key, a.run_id)):
+        for k, v in [(a.owner_key, a.owner_value), (a.run_key, a.run_id)] + ([(a.extra_key, a.extra_value)] if a.extra_key else []):
             if t.get(k) != v:
                 bad.append(f"{rt} tag {k} is {t.get(k)!r}, must be {v!r}")
     return bad
@@ -92,6 +93,8 @@ def main():
         p.add_argument("--" + o)
     for o in ("owner-key", "owner-value", "run-key", "run-id"):
         p.add_argument("--" + o, required=True)
+    for o in ("extra-key", "extra-value"):
+        p.add_argument("--" + o, default="")
     a = p.parse_args()
     if a.cmd == "render-instance":
         print(json.dumps(render_instance(a), indent=1))

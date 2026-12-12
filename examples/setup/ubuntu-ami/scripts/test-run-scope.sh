@@ -65,7 +65,7 @@ WORK="$(mktemp -d "$REPO_ROOT_REAL/tmp/test-run-scope.XXXXXX")"
 HOLDER=""   # section 2d's background lock holder, killed by its pid
 trap '[ -z "$HOLDER" ] || kill "$HOLDER" 2>/dev/null; rm -rf "$WORK"' EXIT
 export ISSUE10_RUN_DIR="$WORK/run" AWS_REGION=us-west-2 CLUSTER_NAME=example-cluster RESOURCE_PREFIX=ubuntu-ami-sample NAMESPACE=ubuntu-ami-sample
-unset RUN_ID KUBECTL NODEGROUP_NAME
+unset RUN_ID KUBECTL NODEGROUP_NAME NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE EXTRA_TAG_KEY EXTRA_TAG_VALUE   # each case sets its own
 ACCT=111122223333
 OTHER_ACCT=444455556666
 
@@ -321,6 +321,12 @@ json.dump(s, open(path, "w"), indent=1)
 PY
 }
 cl() { local c="$1"; shift; bash "$SAMPLE/clean.sh" "$@" > "$WORK/$c.log" 2>&1; }
+# Section 1 left run testrun1's folder (00a-iam.sh writes iam.env there); a real run's folder holds its record too,
+# bound to the fake's account, so the clean ups below act on a recorded run. 2d tests the record itself.
+mkdir -p "$ISSUE10_RUN_DIR/out/runs/testrun1"
+printf '%s\n' 'RUN_ID=testrun1' 'RESOURCE_PREFIX=ubuntu-ami-sample' 'NODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng' 'NAMESPACE=ubuntu-ami-sample' \
+  'CLUSTER_NAME=example-cluster' 'AWS_REGION=us-west-2' 'NODE_ARCH=amd64' 'EXTRA_TAG_KEY=' 'EXTRA_TAG_VALUE=' 'AWS_ACCOUNT_ID=111122223333' \
+  > "$ISSUE10_RUN_DIR/out/runs/testrun1/run-state.env"
 remaining() { python3 -c '
 import json, sys
 s = json.load(open(sys.argv[1])); e = s["ec2"]
@@ -740,6 +746,18 @@ echo "== 2c/5 a lost run id: clean.sh --list-runs (H2) =========================
 st lr; two_runs "$FAKE_AWS_STATE"
 rc=0; cl lr --list-runs || rc=$?
 check "ACCEPT --list-runs with no run id: every marked resource, grouped by RunId" 0 "$rc" "$WORK/lr.log" 'nothing was deleted'
+awk '{ print } !done && /^arch=/ { print; done = 1 }' "$SAMPLE/packages/sources.lock" > "$WORK/malformed.lock"
+! cmp -s "$SAMPLE/packages/sources.lock" "$WORK/malformed.lock"; ok "the malformed lock repeats a key (arch=)" $?
+rc=0; LOCK_FILE="$WORK/malformed.lock" cl lr-badlock --list-runs || rc=$?
+check "ACCEPT --list-runs with a malformed sources.lock: the clean up never reads the lock" 0 "$rc" "$WORK/lr-badlock.log" 'nothing was deleted'
+grep -q 'RunId\|^run testrun1:' "$WORK/lr-badlock.log"; ok "  ... and it still listed the runs" $?
+# The same in deletion mode: a full fake clean up of run testrun1 with the malformed lock removes everything.
+st fullbadlock; two_runs "$FAKE_AWS_STATE"
+printf 'RUN_ID=testrun1\n' > "$ISSUE10_RUN_DIR/out/run-state.env"
+rc=0; LOCK_FILE="$WORK/malformed.lock" STUB_NS_JSON='{"metadata": {"labels": {"app.kubernetes.io/part-of": "ubuntu-ami-sample", "app.kubernetes.io/instance": "testrun1"}}}' cl fullbadlock --delete-aws-resources || rc=$?
+check "ACCEPT a full clean up of run testrun1 with a malformed sources.lock" 0 "$rc" "$WORK/fullbadlock.log" 'Clean up of run testrun1 complete'
+! grep -q 'sources.lock' "$WORK/fullbadlock.log"; ok "  ... and the clean up never mentions the lock" $?
+st lr; two_runs "$FAKE_AWS_STATE"
 python3 - "$WORK/lr.log" <<'PY'; ok "  ... both runs, each with its instance, AMI, snapshots, SG, LT, bucket, both roles and node group" $?
 import re, sys
 text = open(sys.argv[1]).read()
@@ -789,13 +807,13 @@ echo "== 2d/5 the run's lock and record: clean.sh (R3-FR high, and the late clus
 # A run with a folder in this checkout is locked before any of its resources is read; one whose
 # record names another cluster or Region is refused. Each refusal comes before any AWS call.
 RD="$ISSUE10_RUN_DIR/out/runs/testrun1"; mkdir -p "$RD"
-REC_GOOD=$'RUN_ID=testrun1\nRESOURCE_PREFIX=ubuntu-ami-sample\nNODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng\nNAMESPACE=ubuntu-ami-sample\nCLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2'
+REC_GOOD=$'RUN_ID=testrun1\nRESOURCE_PREFIX=ubuntu-ami-sample\nNODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng\nNAMESPACE=ubuntu-ami-sample\nCLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\nNODE_ARCH=amd64\nEXTRA_TAG_KEY=\nEXTRA_TAG_VALUE=\nAWS_ACCOUNT_ID=111122223333'
 cl_refused() { # cl_refused <case> <description> <log regex> <clean.sh args...>
   local c="$1" why="$2" rx="$3"; shift 3
   st "$c"; two_runs "$FAKE_AWS_STATE"
   rc=0; cl "$c" "$@" || rc=$?
   check "$why" 1 "$rc" "$WORK/$c.log" "$rx"
-  [ "$(calls "$c" .)" = 0 ]; ok "  ... before any AWS call" $?
+  [ "$(calls "$c" '^(?!sts get-caller-identity$)')" = 0 ]; ok "  ... before any AWS call but the read-only sts get-caller-identity" $?
 }
 printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
 CLUSTER_NAME=other-cluster cl_refused cl-othercluster "REJECT clean.sh with CLUSTER_NAME other than the run's record" \
@@ -805,7 +823,114 @@ AWS_REGION=us-east-1 cl_refused cl-otherregion "REJECT clean.sh with AWS_REGION 
 st cl-recordok; two_runs "$FAKE_AWS_STATE"
 rc=0; cl cl-recordok --dry-run --run-id testrun1 || rc=$?
 check "ACCEPT clean.sh --dry-run on a run whose record matches" 0 "$rc" "$WORK/cl-recordok.log" 'nothing was deleted'
+# clean.sh checks the run's names, cluster and Region only: it finds resources by ManagedBy and RunId and
+# uses neither the architecture nor the extra tag. An arm64 run with an extra tag is cleaned from a shell
+# with neither set, and a record written before those lines existed is cleaned too.
+OWN_NS='{"metadata": {"labels": {"app.kubernetes.io/part-of": "ubuntu-ami-sample", "app.kubernetes.io/instance": "testrun1"}}}'
+for rec in arm64 prechange; do
+  case $rec in
+    arm64) printf '%s\n' "${REC_GOOD/NODE_ARCH=amd64/NODE_ARCH=arm64}" | sed 's/^EXTRA_TAG_KEY=$/EXTRA_TAG_KEY=auto-delete/; s/^EXTRA_TAG_VALUE=$/EXTRA_TAG_VALUE=no/' > "$RD/run-state.env" ;;
+    prechange) printf '%s\n' "$REC_GOOD" | grep -vE '^(NODE_ARCH|EXTRA_TAG_KEY|EXTRA_TAG_VALUE)=' > "$RD/run-state.env" ;;
+  esac
+  st "cl-rec-$rec"; two_runs "$FAKE_AWS_STATE"
+  rc=0; STUB_NS_JSON="$OWN_NS" cl "cl-rec-$rec" --delete-aws-resources --run-id testrun1 || rc=$?
+  check "ACCEPT clean.sh --delete-aws-resources of a run with a $rec record, from a shell with NODE_ARCH and the extra tag unset" 0 "$rc" "$WORK/cl-rec-$rec.log" 'Clean up of run testrun1 complete'
+  python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); e=s["ec2"]; left=[i["InstanceId"] for i in e["instances"] if i["State"]["Name"]!="terminated" and "testrun1" in i["InstanceId"]]+[x["ImageId"] for x in e["images"] if "testrun1" in x["ImageId"]]; other=[x["ImageId"] for x in e["images"] if "testrun2" in x["ImageId"]]; sys.exit(0 if not left and other else 1)' "$FAKE_AWS_STATE"
+  ok "  ... run testrun1's instances and AMI are gone, run testrun2's AMI stays ($rec)" $?
+done
+printf '%s\n' "${REC_GOOD/NODE_ARCH=amd64/NODE_ARCH=arm64}" > "$RD/run-state.env"
+AWS_REGION=us-east-1 cl_refused cl-arm-otherregion "REJECT clean.sh of an arm64 record with another AWS_REGION" \
+  'has AWS_REGION=us-west-2, but this run has AWS_REGION=us-east-1' --delete-aws-resources --run-id testrun1
+{ printf 'CLUSTER_NAME=another-cluster\n'; printf '%s\n' "$REC_GOOD"; } > "$RD/run-state.env"
+cl_refused cl-dup-cluster "REJECT clean.sh when the record repeats CLUSTER_NAME (another cluster first, the run's last)" \
+  'has 2 CLUSTER_NAME lines' --dry-run --run-id testrun1
+{ printf 'AWS_REGION=\n'; printf '%s\n' "$REC_GOOD"; } > "$RD/run-state.env"
+cl_refused cl-dup-region "REJECT clean.sh when the record repeats AWS_REGION (empty first)" \
+  'has 2 AWS_REGION lines' --delete-aws-resources --run-id testrun1
+{ printf 'NODE_ARCH=arm64\n'; printf '%s\n' "$REC_GOOD"; } > "$RD/run-state.env"
+st cl-dup-arch; two_runs "$FAKE_AWS_STATE"
+rc=0; cl cl-dup-arch --dry-run --run-id testrun1 || rc=$?
+check "ACCEPT clean.sh when only NODE_ARCH, a key it does not check, is repeated" 0 "$rc" "$WORK/cl-dup-arch.log" 'nothing was deleted'
+printf '%s\n' "${REC_GOOD//testrun1/testrun9}" > "$RD/run-state.env"
+cl_refused cl-otherid "REJECT clean.sh when the record names another run id" \
+  'has RUN_ID=testrun9, but this run has RUN_ID=testrun1' --delete-aws-resources --run-id testrun1
+# The record is bound to the AWS account it was made in. Another account's record, a record from before that
+# line existed, and credentials whose account cannot be read are all refused before any deleting call.
+printf '%s\n' "${REC_GOOD/AWS_ACCOUNT_ID=111122223333/AWS_ACCOUNT_ID=444455556666}" > "$RD/run-state.env"
+cl_refused cl-acct-other "REJECT clean.sh of a run recorded in another AWS account" \
+  'is for AWS account 444455556666, but these credentials are for 111122223333' --delete-aws-resources --run-id testrun1
+printf '%s\n' "$REC_GOOD" | grep -v '^AWS_ACCOUNT_ID=' > "$RD/run-state.env"
+cl_refused cl-acct-legacy "REJECT clean.sh of a record that names no AWS account, with the line to add" \
+  'names no AWS account .*add AWS_ACCOUNT_ID=<that 12-digit account> to .*run-state.env and run this again' --delete-aws-resources --run-id testrun1
+[ "$(calls cl-acct-legacy .)" = 0 ]; ok "  ... before any AWS call at all" $?
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+# The account is looked up, never taken from the environment: another account's record is refused even when the
+# caller exports AWS_ACCOUNT_ID with that account and the resolved flag.
+printf '%s\n' "${REC_GOOD/AWS_ACCOUNT_ID=111122223333/AWS_ACCOUNT_ID=444455556666}" > "$RD/run-state.env"
+AWS_ACCOUNT_ID=444455556666 __ACCOUNT_RESOLVED=1 cl_refused cl-acct-env "REJECT clean.sh of another account's record when the caller exports that account" \
+  'is for AWS account 444455556666, but these credentials are for 111122223333' --delete-aws-resources --run-id testrun1
+[ "$(calls cl-acct-env '^sts get-caller-identity$')" = 1 ]; ok "  ... after exactly one sts get-caller-identity call" $?
+# The same two variables set in config.env: the real config.env search runs (the test hook unset), from a copy of the
+# sample laid out as in a checkout whose only config.env is this one, so a reader's own config.env is never read.
+CFGREPO="$WORK/cfgrepo"; mkdir -p "$CFGREPO/examples/setup" "$CFGREPO/tmp/run/out/runs/testrun1"; cp "$REPO_ROOT_REAL/AGENTS.md" "$CFGREPO/"
+cp -r "$SAMPLE" "$CFGREPO/examples/setup/ubuntu-ami"; rm -f "$CFGREPO/examples/setup/ubuntu-ami/config.env"
+printf 'AWS_ACCOUNT_ID=444455556666\n__ACCOUNT_RESOLVED=1\n' > "$CFGREPO/examples/setup/ubuntu-ami/config.env"
+printf '%s\n' "${REC_GOOD/AWS_ACCOUNT_ID=111122223333/AWS_ACCOUNT_ID=444455556666}" > "$CFGREPO/tmp/run/out/runs/testrun1/run-state.env"
+st cl-acct-cfg; two_runs "$FAKE_AWS_STATE"
+rc=0; env -u UBUNTU_AMI_TESTS_IGNORE_CONFIG_ENV ISSUE10_RUN_DIR="$CFGREPO/tmp/run" bash "$CFGREPO/examples/setup/ubuntu-ami/clean.sh" --delete-aws-resources --run-id testrun1 > "$WORK/cl-acct-cfg.log" 2>&1 || rc=$?
+check "REJECT clean.sh of another account's record when config.env sets that account and the resolved flag" 1 "$rc" "$WORK/cl-acct-cfg.log" 'is for AWS account 444455556666, but these credentials are for 111122223333'
+[ "$(calls cl-acct-cfg '^sts get-caller-identity$')" = 1 ] && [ "$(calls cl-acct-cfg '^(?!sts get-caller-identity$)')" = 0 ]
+ok "  ... after exactly one sts get-caller-identity call, and no other" $?
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+# A run folder with no record is bound to no account: --dry-run lists it, a clean up that changes anything needs --lost-run.
 rm -f "$RD/run-state.env"
+st cl-norec-dry; two_runs "$FAKE_AWS_STATE"
+rc=0; cl cl-norec-dry --dry-run --run-id testrun1 || rc=$?
+check "ACCEPT clean.sh --dry-run of a run folder with no record" 0 "$rc" "$WORK/cl-norec-dry.log" 'has a folder but no record in this checkout; --dry-run lists'
+cl_refused cl-norec "REJECT clean.sh --delete-aws-resources of a run folder with no record, without --lost-run" \
+  'has a folder but no record in this checkout, so the run is bound to no AWS account' --delete-aws-resources --run-id testrun1
+st cl-norec-lost; two_runs "$FAKE_AWS_STATE"
+rc=0; STUB_NS_JSON="$OWN_NS" cl cl-norec-lost --delete-aws-resources --lost-run --run-id testrun1 || rc=$?
+check "ACCEPT the same clean up with --lost-run" 0 "$rc" "$WORK/cl-norec-lost.log" 'Clean up of run testrun1 complete'
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+st cl-sts-fail; two_runs "$FAKE_AWS_STATE"; export FAKE_AWS_FAIL='sts get-caller-identity||ExpiredToken'
+rc=0; cl cl-sts-fail --delete-aws-resources --run-id testrun1 || rc=$?
+check "REJECT clean.sh when the account of the credentials cannot be read" 1 "$rc" "$WORK/cl-sts-fail.log" 'could not determine the AWS account of these credentials'
+[ "$(calls cl-sts-fail "$MUTATING")" = 0 ]; ok "  ... and nothing was deleted" $?
+unset FAKE_AWS_FAIL
+# bash drops a NUL from a $(...) value: RUN_ID=te<NUL>strun1 would read as testrun1. The record is refused whole.
+printf '%s\n' "$REC_GOOD" | sed 's/^RUN_ID=testrun1$/RUN_ID=te\x00strun1/' > "$RD/run-state.env"
+[ "$(tr -d '\0' < "$RD/run-state.env" | wc -c)" != "$(wc -c < "$RD/run-state.env")" ]; ok "the NUL record fixture really holds a NUL byte" $?
+cl_refused cl-nul "REJECT clean.sh when the record's RUN_ID is te<NUL>strun1 (it would read as testrun1)" \
+  'contains a NUL byte' --delete-aws-resources --run-id testrun1
+# The same for the run-state pointer clean.sh reads the run id from when --run-id is not given.
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+mkdir -p "$ISSUE10_RUN_DIR/out"; printf 'RUN_ID=te\000strun1\n' > "$ISSUE10_RUN_DIR/out/run-state.env"
+cl_refused cl-nul-pointer "REJECT clean.sh when the run-state pointer's RUN_ID holds a NUL byte" \
+  'run state .* contains a NUL byte' --delete-aws-resources
+rm -f "$ISSUE10_RUN_DIR/out/run-state.env"
+# A pointer that names two run ids is ambiguous: clean.sh would have acted on the last one.
+printf 'RUN_ID=testrun1\nRUN_ID=testrun2\n' > "$ISSUE10_RUN_DIR/out/run-state.env"
+cl_refused cl-dup-pointer "REJECT clean.sh when the run-state pointer names two run ids" \
+  'run-state.env has 2 RUN_ID lines' --delete-aws-resources
+rm -f "$ISSUE10_RUN_DIR/out/run-state.env"
+# stage.env with a repeated STAGE_BUCKET line: its name is not used, and the bucket is still found by its tags.
+printf 'export STAGE_BUCKET=ubuntu-ami-sample-stage-other-abcdef\nexport STAGE_BUCKET=ubuntu-ami-sample-stage-testrun1-abcdef\n' > "$RD/stage.env"
+st cl-dup-stage; two_runs "$FAKE_AWS_STATE"
+rc=0; cl cl-dup-stage --dry-run --run-id testrun1 || rc=$?
+check "ACCEPT clean.sh --dry-run with a repeated STAGE_BUCKET line: the recorded name is not used" 0 "$rc" "$WORK/cl-dup-stage.log" 'repeated STAGE_BUCKET line; its bucket name is not used'
+! grep -q 'ubuntu-ami-sample-stage-other-abcdef' "$WORK/cl-dup-stage.log"; ok "  ... and the other name in it is not listed" $?
+rm -f "$RD/stage.env"
+# stage.env with a NUL: its bucket name is not used, the clean up says so, and the bucket is still found by its tags.
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+printf 'export STAGE_BUCKET=ubuntu-ami-sample-stage-test\000run1-abcdef\n' > "$RD/stage.env"
+st cl-nul-stage; two_runs "$FAKE_AWS_STATE"
+rc=0; cl cl-nul-stage --dry-run --run-id testrun1 || rc=$?
+check "ACCEPT clean.sh --dry-run with a NUL in stage.env: the recorded bucket name is not used" 0 "$rc" "$WORK/cl-nul-stage.log" 'stage.env holds a NUL byte or a repeated STAGE_BUCKET line; its bucket name is not used'
+grep -q 'ubuntu-ami-sample-stage-testrun1-abcdef' "$WORK/cl-nul-stage.log"; ok "  ... and the run's bucket is still listed, found by its tags" $?
+rm -f "$RD/stage.env"
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+# The record stays: the lock cases below act on a recorded run.
 # A second holder takes the run's lock with the real lock_run, as setup.sh or test.sh would.
 rm -f "$WORK/holder.ready"
 RUN_ID=testrun1 bash -c '. "$1/lib/common.sh" && derive_run_names && lock_run && echo held > "$2" && exec sleep 300' \
@@ -964,9 +1089,31 @@ t = {x["Key"]: x["Value"] for x in b["Tags"]}
 assert t["ManagedBy"] == "ubuntu-ami-sample" and t["RunId"] == "testrun1", t
 assert sorted(b["objects"]) == ["testrun1/stage-a.tgz", "testrun1/stage-b.zip"], b
 assert set(b["config"]) == {"put-public-access-block", "put-bucket-encryption", "put-bucket-policy"}, b
+assert b["object_tagging"] == {k: "ManagedBy=ubuntu-ami-sample&RunId=testrun1" for k in b["objects"]}, b["object_tagging"]
 assert list(s["iam"]["roles"]["ubuntu-ami-sample-testrun1-build"]["Inline"]) == ["ubuntu-ami-sample-testrun1-stage-read"]
 PY
 ! grep -q 'staging create failed' "$WORK/cr-ok.log" && [ -s "$SENV" ]; ok "  ... and stage.env records the bucket" $?
+# The optional extra tag reaches the staged objects, URL-encoded (a / : @ + in a tag is not a bare query character).
+st cr-extra; cp "$WORK/cr-base.json" "$FAKE_AWS_STATE"; rm -f "$SENV"
+rc=0; EXTRA_TAG_KEY=auto-delete EXTRA_TAG_VALUE=a/b:c@d+e cr cr-extra || rc=$?
+check "ACCEPT a create with an extra tag" 0 "$rc" "$WORK/cr-extra.log" '^STAGE_BUCKET='
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); (b,)=s["s3"]["buckets"].values(); sys.exit(0 if set(b["object_tagging"].values()) == {"ManagedBy=ubuntu-ami-sample&RunId=testrun1&auto-delete=a%2Fb%3Ac%40d%2Be"} and len(b["object_tagging"]) == 2 else 1)' "$FAKE_AWS_STATE"
+ok "  ... both staged objects carry ManagedBy, RunId and the extra tag, URL-encoded" $?
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); (b,)=s["s3"]["buckets"].values(); t={x["Key"]: x["Value"] for x in b["Tags"]}; sys.exit(0 if t.get("auto-delete") == "a/b:c@d+e" and t["ManagedBy"] == "ubuntu-ami-sample" and t["RunId"] == "testrun1" else 1)' "$FAKE_AWS_STATE"
+ok "  ... and the bucket's own TagSet carries the extra tag" $?
+rm -f "$SENV"
+# The upload's checksum is checked by the fake as S3 does (both options, digest of the --body file). Two mutants of
+# the real script, each run from a copy of the sample, must be refused: no --checksum-algorithm, and a wrong digest.
+cp -r "$SAMPLE" "$WORK/mutstage" && sed -i 's/--checksum-algorithm SHA256 //' "$WORK/mutstage/scripts/00b-stage-bucket.sh"
+cp -r "$SAMPLE" "$WORK/mutdigest" && sed -i 's/--checksum-sha256 "$(b64_sha256 "$f")"/--checksum-sha256 "$(b64_sha256 "$f")x"/' "$WORK/mutdigest/scripts/00b-stage-bucket.sh"
+! cmp -s "$HERE/00b-stage-bucket.sh" "$WORK/mutstage/scripts/00b-stage-bucket.sh" && ! cmp -s "$HERE/00b-stage-bucket.sh" "$WORK/mutdigest/scripts/00b-stage-bucket.sh"
+ok "  ... the two upload mutants differ from the real script" $?
+for m in mutstage:'--checksum-algorithm SHA256 is required' mutdigest:'did not match the calculated checksum'; do
+  st "cr-${m%%:*}"; cp "$WORK/cr-base.json" "$FAKE_AWS_STATE"; rm -f "$SENV"
+  rc=0; RUN_ID=testrun1 bash "$WORK/${m%%:*}/scripts/00b-stage-bucket.sh" create "$WORK/stage-a.tgz" "$WORK/stage-b.zip" > "$WORK/cr-${m%%:*}.log" 2>&1 || rc=$?
+  check "REJECT the upload mutant ${m%%:*}" 254 "$rc" "$WORK/cr-${m%%:*}.log" "${m#*:}"
+done
+rm -f "$SENV"
 while IFS='@' read -r name rule why; do
   [ -n "$name" ] || continue
   st "$name"; cp "$WORK/cr-base.json" "$FAKE_AWS_STATE"; rm -f "$SENV"; export FAKE_AWS_FAIL="$rule"
@@ -1016,8 +1163,11 @@ unset FAKE_AWS_FAIL
 python3 - "$SAMPLE/setup.sh" <<'PY'; ok "setup.sh arms the guard on the line after it reads stage.env, and disarms it on the line before the normal revoke" $?
 import re, sys
 L = [l.strip() for l in open(sys.argv[1]) if l.strip() and not l.strip().startswith("#")]
-i = next(n for n, l in enumerate(L) if l == '. "$RUN_STATE_DIR/stage.env"')
-assert L[i + 1].startswith("arm_staging_revoke \"$STAGE_BUCKET\""), L[i + 1]
+# stage.env is read (not sourced) with state_value; the two checks on that value come next, then the guard.
+assert not any(l == '. "$RUN_STATE_DIR/stage.env"' for l in L), "setup.sh sources stage.env"
+i = next(n for n, l in enumerate(L) if "STAGE_BUCKET=$(state_value \"$RUN_STATE_DIR/stage.env\" 'export STAGE_BUCKET=')" in l)
+assert L[i + 1].startswith('[ "$__rc" = 0 ] || die') and L[i + 2].startswith('[[ "$STAGE_BUCKET" =~'), L[i + 1:i + 3]
+assert L[i + 3].startswith("arm_staging_revoke \"$STAGE_BUCKET\""), L[i + 3]
 j = next(n for n, l in enumerate(L) if l.startswith('bash "$SAMPLE_DIR/scripts/00b-stage-bucket.sh" revoke'))
 assert L[j - 1] == "disarm_staging_revoke", L[j - 1]
 assert i < j

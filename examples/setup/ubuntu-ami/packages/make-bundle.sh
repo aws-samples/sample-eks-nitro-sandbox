@@ -64,13 +64,15 @@ USAGE
 
 cmd_build() {
   local out_dir="${1:-$DEFAULT_OUT_DIR}"
+  # The lock is checked before anything is created: no output folder and no temporary folder for a bad lock.
+  [[ -s "$LOCK_FILE" ]] || bundle_die "missing or empty lock file: $LOCK_FILE"
+  bundle_lock_ids "$LOCK_FILE" >/dev/null || bundle_die "$LOCK_FILE is malformed (see above)"
   mkdir -p "$out_dir"
   local staging
   staging="$(mktemp -d)"
   trap 'rm -rf "$staging"' RETURN
 
   bundle_log "building dependency bundle from $LOCK_FILE into $out_dir"
-  [[ -s "$LOCK_FILE" ]] || bundle_die "missing or empty lock file: $LOCK_FILE"
 
   local bundled_ids=()
   local id kind status

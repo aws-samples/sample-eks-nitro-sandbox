@@ -21,6 +21,7 @@
 # repository's tmp/ (setup.sh --prepare or fetch-kernel-patch.sh leaves it there), is also run
 # against the REAL packages/sources.lock, accepted, and refused tampered.
 set -uo pipefail
+unset NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE EXTRA_TAG_KEY EXTRA_TAG_VALUE   # the caller's values never reach a case
 # A reader's own config.env (in the sample folder or ~/ubuntu-ami/) must not change what this suite
 # tests: scripts/lib/common.sh skips it while this test hook is set.
 export UBUNTU_AMI_TESTS_IGNORE_CONFIG_ENV=1
@@ -307,7 +308,7 @@ printf 'From %s Mon Sep 17 00:00:00 2001\nSubject: [PATCH] fixture\n\nbody\n' "$
 printf 'From %s Mon Sep 17 00:00:00 2001\nSubject: [PATCH] fixture\n\nbody!\n' "$COMMIT" > "$WORK/tampered.patch"
 printf 'From %s Mon Sep 17 00:00:00 2001\nSubject: [PATCH] fixture\n\nbody\n' "fedcba9876543210fedcba9876543210fedcba98" > "$WORK/othercommit.patch"
 plock() { # plock <file> <sha256> : a test lock with one host-kernel-patch block
-  printf 'id=host-kernel-patch\nkind=file\nref=%s\nfile=%s.patch\nsource=https://example.invalid/%s.patch\nsha256=%s\nsubject=fixture\nstatus=available\n' \
+  printf 'id=host-kernel-patch\narch=all\nkind=file\nref=%s\nfile=%s.patch\nsource=https://example.invalid/%s.patch\nsha256=%s\nsubject=fixture\nstatus=available\n' \
     "$COMMIT" "$COMMIT" "$COMMIT" "$2" > "$1"
 }
 run_patch() { # run_patch <case> <lock> <serve-file> [extra env]

@@ -113,25 +113,45 @@ join_and_apply() {
   log "run $RUN_ID recorded in $RUN_STATE_FILE; ./test.sh and ./clean.sh act on it"
 }
 
+# check_instance_types <variable name>...: each named type must exist in $AWS_REGION and support
+# NODE_ARCH's architecture, as EC2 reports it (read only). Stops before anything is created.
+check_instance_types() {
+  local want_ec2_arch=x86_64 __t __archs
+  [ "$NODE_ARCH" = arm64 ] && want_ec2_arch=arm64
+  for __t in "$@"; do
+    __archs=$(aws ec2 describe-instance-types --region "$AWS_REGION" --instance-types "${!__t}" \
+      --query 'InstanceTypes[0].ProcessorInfo.SupportedArchitectures[]' --output text) \
+      || die "could not read the architecture of $__t '${!__t}' in $AWS_REGION (is it a real instance type?)"
+    case " $__archs " in *" $want_ec2_arch "*) ;; *) die "$__t '${!__t}' supports '${__archs:-nothing}', not $want_ec2_arch; NODE_ARCH=$NODE_ARCH needs a $NODE_ARCH instance type" ;; esac
+  done
+}
+
 # --- --join: step 10 only, for a run whose AMI is already built and verified ----------------
 # It reads the AMI the run recorded and changes nothing until that AMI carries both run tags
 # and BtfValidated=true, the kube context is CLUSTER_NAME, and the cluster prerequisites hold.
 if [ "$MODE" = join ]; then
   : "${NODE_SUBNET_IDS:?set NODE_SUBNET_IDS in config.env (space-separated private subnets)}"
   [ -f "$RUN_STATE_DIR/run-state.env" ] || die "run $RUN_ID has no run state at $RUN_STATE_DIR/run-state.env; build its AMI first with ./setup.sh --ami-only"
-  AMI_ID=$(sed -n 's/^AMI_ID=//p' "$RUN_STATE_DIR/run-state.env" | tail -n 1 || true)
+  __rc=0; AMI_ID=$(state_value "$RUN_STATE_DIR/run-state.env" AMI_ID=) || __rc=$?
+  [ "$__rc" != 2 ] || exit 1   # a repeated AMI_ID line: state_value printed why
   [[ "$AMI_ID" =~ ^ami-[0-9a-f]+$ ]] || die "run $RUN_ID has no AMI_ID in $RUN_STATE_DIR/run-state.env; --join never builds one (./setup.sh --ami-only does)"
   [ -f "$RUN_STATE_DIR/iam.env" ] || die "run $RUN_ID has no $RUN_STATE_DIR/iam.env (its node role); build its AMI first with ./setup.sh --ami-only"
-  # shellcheck source=/dev/null
-  . "$RUN_STATE_DIR/iam.env"
-  [[ "${NODE_ROLE_ARN:-}" == arn:aws*:iam::*:role/"$NODE_ROLE_NAME" ]] || die "run $RUN_ID's iam.env names no node role $NODE_ROLE_NAME"
+  read_node_role_arn   # the one NODE_ROLE_ARN line, checked against this run's derived role; the file is not executed
   log "--join: run $RUN_ID, AMI $AMI_ID"
   ami_json=$(aws ec2 describe-images --region "$AWS_REGION" --image-ids "$AMI_ID" --output json) \
     || die "could not determine whether AMI $AMI_ID is this run's verified AMI (describe-images failed); nothing was changed"
   printf '%s' "$ami_json" | json_pick 'd["Images"][0].get("Tags", []) if d.get("Images") else []' | tags_match \
     || die "AMI $AMI_ID does not carry ${TAGS_OWNER_KEY}=${TAGS_OWNER_VALUE} and ${TAGS_RUN_KEY}=${RUN_ID}; --join refuses an AMI this run did not build. Nothing was changed."
   btf=$(printf '%s' "$ami_json" | json_get 'next((t["Value"] for t in (d["Images"][0].get("Tags", []) if d.get("Images") else []) if t["Key"] == "BtfValidated"), "")')
+  ami_arch=$(printf '%s' "$ami_json" | json_get 'd["Images"][0].get("Architecture", "") if d.get("Images") else ""')
+  ami_arch_matches "$ami_arch" || die "AMI $AMI_ID is '${ami_arch:-unknown}' but NODE_ARCH=$NODE_ARCH; --join refuses it. Nothing was changed."
+  # The AMI is this run's own image in the record's account, by the same response: OwnerId and Name.
+  ami_owner=$(printf '%s' "$ami_json" | json_get 'd["Images"][0].get("OwnerId", "") if d.get("Images") else ""')
+  ami_name=$(printf '%s' "$ami_json" | json_get 'd["Images"][0].get("Name", "") if d.get("Images") else ""')
+  [ "$ami_owner" = "$AWS_ACCOUNT_ID" ] || die "AMI $AMI_ID is owned by '${ami_owner:-unknown}', not this run's account $AWS_ACCOUNT_ID; --join refuses it. Nothing was changed."
+  [ "$ami_name" = "$AMI_NAME" ] || die "AMI $AMI_ID is named '${ami_name:-unknown}', not this run's $AMI_NAME; --join refuses it. Nothing was changed."
   [ "$btf" = true ] || die "AMI $AMI_ID does not carry BtfValidated=true: no fresh instance from it has passed verification, so --join will not join it. Nothing was changed."
+  check_instance_types NODE_INSTANCE_TYPE
   require_kube_context
   open_evidence append
   log "checking the cluster-wide prerequisites (scripts/00c-check-cluster.sh, read only)"
@@ -167,6 +187,10 @@ fi
 # it: steps 1 to 9 never read or change the cluster (no kubectl call, no EKS call).
 [ "$MODE" = ami ] || require_kube_context
 
+# The three instance types must be NODE_ARCH's: EC2 names each type's architecture (read only, nothing
+# is created); the local name check in common.sh only catches the obvious cases early.
+check_instance_types BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE
+
 # A new run reserves its folder and takes its lock; a resume was checked and locked above.
 # The record names the cluster and Region too, so a resume, --join, test.sh or clean.sh with
 # another CLUSTER_NAME or AWS_REGION is refused before any call (check_run_record).
@@ -198,16 +222,19 @@ log "Step 2/10: create this run's scoped IAM roles and the build-host instance p
 bash "$SAMPLE_DIR/scripts/00a-iam.sh"
 IAM_ENV="$RUN_STATE_DIR/iam.env"
 [[ -f "$IAM_ENV" ]] || die "00a-iam.sh did not write $IAM_ENV"
-# shellcheck source=/dev/null
-. "$IAM_ENV"
+read_node_role_arn   # not executed: INSTANCE_PROFILE and the role names stay the ones derived from RUN_ID
 log "using INSTANCE_PROFILE=$INSTANCE_PROFILE, NODE_ROLE_ARN=$NODE_ROLE_ARN"
 
 # --- Step 3: resolve the Canonical EKS base AMI at run time --------------------------------
 # Never hard-coded: Canonical republishes "current" under new serials (the image name ends in
 # the serial), so the run records which one it got, and the build host checks that serial's
 # containerd before building anything (scripts/00-preflight.sh).
-BASE_AMI_PARAM="/aws/service/canonical/ubuntu/eks/24.04/${BASE_AMI_K8S_VERSION:-1.36}/stable/current/amd64/hvm/ebs-gp3/ami-id"
-log "Step 3/10: resolve the Ubuntu 24.04 EKS base AMI for Kubernetes ${BASE_AMI_K8S_VERSION:-1.36} in $AWS_REGION"
+BASE_AMI_PARAM=$(lock_field base-ami-ubuntu-2404 source) || die "packages/sources.lock has no base AMI source for $NODE_ARCH"
+BASE_AMI_K8S=$(lock_field base-ami-ubuntu-2404 ref) || die "packages/sources.lock has no base AMI ref for $NODE_ARCH"
+BASE_AMI_K8S=${BASE_AMI_K8S#k8s-}
+[[ -z "${BASE_AMI_K8S_VERSION:-}" || "$BASE_AMI_K8S_VERSION" = "$BASE_AMI_K8S" ]] \
+  || die "BASE_AMI_K8S_VERSION=$BASE_AMI_K8S_VERSION differs from the Kubernetes version packages/sources.lock pins ($BASE_AMI_K8S); change the lock's base AMI block instead"
+log "Step 3/10: resolve the Ubuntu 24.04 EKS base AMI for Kubernetes $BASE_AMI_K8S in $AWS_REGION"
 BASE_AMI_ID=$(aws ssm get-parameter --region "$AWS_REGION" --name "$BASE_AMI_PARAM" --query 'Parameter.Value' --output text)
 [[ "$BASE_AMI_ID" =~ ^ami-[0-9a-f]+$ ]] || die "SSM parameter $BASE_AMI_PARAM did not resolve to an AMI id"
 read -r BASE_AMI_NAME BASE_AMI_CREATED BASE_AMI_OWNER < <(aws ec2 describe-images --region "$AWS_REGION" --image-ids "$BASE_AMI_ID" \
@@ -227,8 +254,10 @@ STAGE_TARBALL="$RUN_STATE_DIR/ubuntu-ami-sample-${RUN_ID}.tar.gz"
 (cd "$SAMPLE_DIR" && tar -czf "$STAGE_TARBALL" scripts packages manifests deploy config.env.example)
 TARBALL_SHA=$(sha256sum "$STAGE_TARBALL" | awk '{print $1}')
 bash "$SAMPLE_DIR/scripts/00b-stage-bucket.sh" create "$STAGE_TARBALL"
-# shellcheck source=/dev/null
-. "$RUN_STATE_DIR/stage.env"
+# stage.env is read, not executed: only its one STAGE_BUCKET line, which must be this run's bucket.
+__rc=0; STAGE_BUCKET=$(state_value "$RUN_STATE_DIR/stage.env" 'export STAGE_BUCKET=') || __rc=$?
+[ "$__rc" = 0 ] || die "00b-stage-bucket.sh left no single STAGE_BUCKET line in $RUN_STATE_DIR/stage.env (see above)"
+[[ "$STAGE_BUCKET" =~ ^${STAGE_BUCKET_PREFIX}-[0-9a-f]{6}$ ]] || die "$RUN_STATE_DIR/stage.env names bucket '$STAGE_BUCKET', which is not this run's (${STAGE_BUCKET_PREFIX}-<6 hex>)"
 # Until the revocation in step 6, any exit revokes the staged object and the build role's read.
 arm_staging_revoke "$STAGE_BUCKET" "$(basename "$STAGE_TARBALL")"
 record STAGE_BUCKET "$STAGE_BUCKET"
@@ -258,9 +287,9 @@ inbound=$(aws ec2 describe-security-groups --region "$AWS_REGION" --group-ids "$
   --query 'length(SecurityGroups[0].IpPermissions)' --output text)
 [[ "$inbound" == 0 ]] || die "build security group $SECURITY_GROUP_ID has $inbound inbound rule(s); this sample needs none"
 
-log "launching build host $BUILD_NAME from $BASE_AMI_ID (type ${BUILD_INSTANCE_TYPE:-m8i.4xlarge}, ${BUILD_ROOT_VOLUME_GB:-120} GiB root)"
+log "launching build host $BUILD_NAME from $BASE_AMI_ID (type $BUILD_INSTANCE_TYPE, ${BUILD_ROOT_VOLUME_GB:-120} GiB root)"
 BUILD_SPEC="$RUN_STATE_DIR/build-host-launch.json"
-launch_spec render-instance --name "$BUILD_NAME" --image-id "$BASE_AMI_ID" --instance-type "${BUILD_INSTANCE_TYPE:-m8i.4xlarge}" \
+launch_spec render-instance --name "$BUILD_NAME" --image-id "$BASE_AMI_ID" --instance-type "$BUILD_INSTANCE_TYPE" \
   --profile "$INSTANCE_PROFILE" --security-group "$SECURITY_GROUP_ID" --subnet "$BUILD_SUBNET_ID" \
   --root-gb "${BUILD_ROOT_VOLUME_GB:-120}" > "$BUILD_SPEC"
 launch_spec check-instance "$BUILD_SPEC" || die "the build host launch spec $BUILD_SPEC failed its check"
@@ -343,7 +372,7 @@ bash "$SAMPLE_DIR/scripts/00b-stage-bucket.sh" revoke "$STAGE_BUCKET" "$(basenam
 
 # --- Step 7: run the numbered build stages on the build host, in order ---------------------
 log "Step 7/10: run the build stages on $build_id in order (00 -> 10 -> reboot -> 00 -> 20 -> 30 -> 31 -> 35 -> 36 -> 40 -> verify-image)"
-STAGE_ENV="sudo ISSUE10_RUN_DIR=$HOST_BASE/run RUNTIME_ARTIFACTS_DIR=$HOST_BASE/run/runtime SHIM_DEBUG=${SHIM_DEBUG} STAGE_DIR=$HOST_STAGE bash $REMOTE_DIR/scripts"
+STAGE_ENV="sudo NODE_ARCH=$NODE_ARCH ISSUE10_RUN_DIR=$HOST_BASE/run RUNTIME_ARTIFACTS_DIR=$HOST_BASE/run/runtime SHIM_DEBUG=${SHIM_DEBUG} STAGE_DIR=$HOST_STAGE bash $REMOTE_DIR/scripts"
 run_ssm "$build_id" 1800 "$STAGE_ENV/00-preflight.sh" | tee "$EVIDENCE/build-host-preflight-1.txt"
 build_containerd=$(sed -n 's/^  \[build\] CONTAINERD_VERDICT=//p' "$EVIDENCE/build-host-preflight-1.txt" | head -n 1)
 record BUILD_HOST_CONTAINERD "${build_containerd:-<not read>}"
@@ -366,7 +395,7 @@ run_ssm "$build_id" 600  "$STAGE_ENV/31-wire-containerd.sh"
 run_ssm "$build_id" 600  "$STAGE_ENV/35-apparmor.sh"
 run_ssm "$build_id" 600  "$STAGE_ENV/36-hold-packages.sh"
 run_ssm "$build_id" 900  "$STAGE_ENV/40-smoke.sh" | tee "$EVIDENCE/build-host-smoke.txt"
-run_ssm "$build_id" 600  "sudo SHIM_DEBUG=${SHIM_DEBUG} python3 $REMOTE_DIR/scripts/verify-image.py" | tee "$EVIDENCE/build-host-verify-image.txt"
+run_ssm "$build_id" 600  "sudo NODE_ARCH=$NODE_ARCH SHIM_DEBUG=${SHIM_DEBUG} python3 $REMOTE_DIR/scripts/verify-image.py" | tee "$EVIDENCE/build-host-verify-image.txt"
 
 # --- Step 8: bake-prep, then register an AMI from the build host ---------------------------
 log "Step 8/10: sanitize (scripts/50-bake-prep.sh) and register an AMI from $build_id"
@@ -381,6 +410,9 @@ record AMI_ID "$AMI_ID"
 log "AMI $AMI_ID registering; waiting until available (up to AMI_WAIT_SECONDS=${AMI_WAIT_SECONDS})"
 wait_image_available "$AMI_ID" || die "AMI $AMI_ID did not become available (see the warning above); the build host $build_id is still running: ./clean.sh --dry-run lists both"
 log "AMI available: $AMI_ID"
+ami_arch=$(aws ec2 describe-images --region "$AWS_REGION" --image-ids "$AMI_ID" --query 'Images[0].Architecture' --output text) \
+  || die "could not read AMI $AMI_ID's architecture; the build host $build_id is still running: ./clean.sh --dry-run lists both"
+ami_arch_matches "$ami_arch" || die "AMI $AMI_ID is $ami_arch but NODE_ARCH=$NODE_ARCH; the build host $build_id is still running: ./clean.sh --dry-run lists both"
 log "terminating the build host $build_id (the AMI carries the image now)"
 aws ec2 terminate-instances --region "$AWS_REGION" --instance-ids "$build_id" >/dev/null
 aws ec2 wait instance-terminated --region "$AWS_REGION" --instance-ids "$build_id"

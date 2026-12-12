@@ -27,6 +27,8 @@ state, so a suite goes red rather than passing on calls the fake could not answe
 Any call this fake does not implement exits 97, so an untested call cannot pass silently.
 Never put this on the PATH of a real shell: it does nothing against AWS.
 """
+import base64
+import hashlib
 import json
 import os
 import re
@@ -223,6 +225,14 @@ def handle(state, service, op, sub, opts):
         if op == "describe-instances":
             inst = ec2_describe(state, "instances", "InstanceId", "instance-ids", opts, "InvalidInstanceID.NotFound")
             return {"Reservations": [{"Instances": inst}] if inst else []}
+        if op == "describe-instance-types":   # a few real families; anything else is not an instance type
+            out = []
+            for t in opts.get("instance-types", []):
+                fam = t.split(".")[0]
+                if fam not in ("m8i", "m7i", "m8g", "c7g", "c7gn", "a1") or "." not in t:
+                    raise ApiError("InvalidInstanceType", op, f"The following supplied instance types do not exist: [{t}]")
+                out.append({"InstanceType": t, "ProcessorInfo": {"SupportedArchitectures": ["arm64" if fam in ("m8g", "c7g", "c7gn", "a1") else "x86_64"]}})
+            return {"InstanceTypes": out}
         if op == "describe-images":
             for x in e["images"]:   # an image create-image made moves on by one read
                 if "PendingReads" in x and x["ImageId"] in opts.get("image-ids", []):
@@ -329,9 +339,10 @@ def handle(state, service, op, sub, opts):
         # real one is (ami-0fa002 for the second image), so setup.sh's ^ami-[0-9a-f]+$ checks hold.
         if op == "create-image":
             n = len(e["images"]) + 1
-            img = {"ImageId": f"ami-0fa{n:03d}", "Name": one(opts, "name"), "State": "pending", "Reads": 0,
+            img = {"ImageId": f"ami-0fa{n:03d}", "Name": one(opts, "name"), "OwnerId": a, "State": "pending", "Reads": 0,
                    "PendingReads": state.get("image", {}).get("pending_reads", 0),
-                   "Final": state.get("image", {}).get("final", "available"), "Tags": []}
+                   "Final": state.get("image", {}).get("final", "available"), "Tags": [],
+                   "Architecture": os.environ.get("FAKE_AWS_IMAGE_ARCH", "x86_64")}
             snap = {"SnapshotId": f"snap-fakerun{n:03d}", "VolumeSize": 120, "Tags": []}
             for ts in opts.get("tag-specifications", []):
                 if ts.startswith("ResourceType=image,"):
@@ -645,8 +656,17 @@ def handle(state, service, op, sub, opts):
             return None
         if op == "put-object":
             k_ = one(opts, "key")
+            # S3 checks the upload against the digest the caller names: both options are required, and the
+            # digest must be the base64 SHA-256 of the --body file, or the call fails as S3 would.
+            if one(opts, "checksum-algorithm", "") != "SHA256":
+                raise ApiError("InvalidRequest", op, "--checksum-algorithm SHA256 is required")
+            with open(one(opts, "body"), "rb") as bf:
+                want = base64.b64encode(hashlib.sha256(bf.read()).digest()).decode()
+            if one(opts, "checksum-sha256", "") != want:
+                raise ApiError("BadDigest", op, "The SHA256 you specified did not match the calculated checksum")
             if k_ not in bk.setdefault("objects", []):
                 bk["objects"].append(k_)
+            bk.setdefault("object_tagging", {})[k_] = one(opts, "tagging", "")
             return {"ChecksumSHA256": one(opts, "checksum-sha256", "")}
         if op == "list-objects-v2":
             objs = bk.get("objects", [])

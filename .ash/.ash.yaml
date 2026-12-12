@@ -1768,26 +1768,32 @@ global_settings:
     # Pinned lines: test fixtures (a fake commit SHA, env-record strings with placeholder values).
     - rule_id: SECRET-HEX-HIGH-ENTROPY-STRING
       path: 'examples/setup/ubuntu-ami/packages/test-inputs.sh'
-      line_start: 308
-      line_end: 308
+      line_start: 309
+      line_end: 309
       reason: 'Fake commit SHA in a test fixture, not a secret'
       expiration: '2027-12-31'
     - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
       path: 'examples/setup/ubuntu-ami/scripts/test-apparmor-checks.sh'
-      line_start: 336
-      line_end: 336
+      line_start: 338
+      line_end: 338
       reason: 'Test fixture: a run-state record of placeholder names, Region and AMI id, not a secret'
       expiration: '2027-12-31'
     - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
       path: 'examples/setup/ubuntu-ami/scripts/test-run-scope.sh'
-      line_start: 792
-      line_end: 792
+      line_start: 810
+      line_end: 810
       reason: 'Test fixture: a run-state record of placeholder names and Region, not a secret'
       expiration: '2027-12-31'
     - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
+      path: 'examples/setup/ubuntu-ami/scripts/test-run-scope.sh'
+      line_start: 844
+      line_end: 844
+      reason: 'Test fixture: a run-state record line with a placeholder cluster name, not a secret'
+      expiration: '2027-12-31'
+    - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
       path: 'examples/setup/ubuntu-ami/scripts/test-setup-flow.sh'
-      line_start: 431
-      line_end: 431
+      line_start: 478
+      line_end: 478
       reason: 'Test fixture: a run-state record of placeholder names and Region, not a secret'
       expiration: '2027-12-31'
     - rule_id: SECRET-HEX-HIGH-ENTROPY-STRING

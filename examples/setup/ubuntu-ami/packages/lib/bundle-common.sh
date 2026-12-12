@@ -17,26 +17,86 @@ bundle_log()  { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*"; }
 bundle_die()  { printf 'FATAL: %s\n' "$*" >&2; exit 1; }
 bundle_warn() { printf 'WARN: %s\n' "$*" >&2; }
 
+# _bundle_lock_read <mode: field|ids> <lock-file> <id> <field> : the one reader of the lock file, with
+# the rules scripts/lib/common.sh, runtime_verify.py and verify-image.py apply: NODE_ARCH (default
+# amd64) must be amd64 or arm64; a block is read only when its arch= is all or NODE_ARCH, and every
+# block must name one of those; only an exactly empty line ends a block; a key before the id= of its
+# block is ignored; a second id= in a block, a repeated key, and two blocks with one id for NODE_ARCH
+# are refused (exit 2, nothing printed). field: the first line of <field> of block <id>, exit 1 when
+# absent. ids: one id per selected block, in file order.
+_bundle_lock_read() {
+  local mode="$1" lock_file="$2" id="${3:-}" field="${4:-}" arch="${NODE_ARCH:-amd64}"
+  case "$arch" in
+    amd64|arm64) ;;
+    *) printf "FATAL: NODE_ARCH must be amd64 or arm64, got '%s'\n" "$arch" >&2; return 2 ;;
+  esac
+  [[ -f "$lock_file" && -s "$lock_file" ]] || { echo "FATAL: sources.lock is missing or empty: $lock_file" >&2; return 2; }
+  # Bytes first, as in the other readers: a NUL or text that is not valid UTF-8 is refused before any line is read.
+  if [ "$(LC_ALL=C tr -d '\0' < "$lock_file" | wc -c)" != "$(wc -c < "$lock_file")" ]; then
+    echo "FATAL: sources.lock holds a NUL byte" >&2; return 2
+  fi
+  # Strict UTF-8 is Python's decoder, the one the Python readers use (iconv accepts code points above U+10FFFF
+  # and 5-byte forms); no python3 is a refusal, not a pass.
+  command -v python3 > /dev/null 2>&1 || { echo "FATAL: python3 is required to check sources.lock as UTF-8" >&2; return 2; }
+  local u8=0
+  python3 -c 'import sys
+try:
+    open(sys.argv[1], "rb").read().decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(3)' "$lock_file" > /dev/null 2>&1 || u8=$?
+  case "$u8" in
+    0) ;;
+    3) echo "FATAL: sources.lock is not valid UTF-8" >&2; return 2 ;;
+    *) echo "FATAL: python3 could not check sources.lock as UTF-8 (exit $u8)" >&2; return 2 ;;
+  esac
+  awk -v mode="$mode" -v want="$id" -v field="$field" -v arch="$arch" '
+    function bad(m) { print "FATAL: sources.lock " m > "/dev/stderr"; failed = 1; exit 2 }
+    function flush() {
+      if (bid == "") { delete keys; return }
+      if (barch != "all" && barch != "amd64" && barch != "arm64") bad("block id=" bid " has arch=" (barch == "" ? "<missing>" : barch) ": it must be amd64, arm64 or all")
+      if (barch == "all" || barch == arch) {
+        if (seen[bid]++) bad("has two blocks with id=" bid " for " arch)
+        ids = ids bid "\n"
+        if (bid == want) val = bval
+      }
+      bid = ""; barch = ""; bval = ""; delete keys
+    }
+    { sub(/\r$/, "") }   # one trailing CR, as the Python parsers strip
+    /^$/ { flush(); next }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ {
+      k = $0; sub(/=.*/, "", k)
+      if (length($0) == length(k) + 1) bad("has an empty value: " k "=")
+      if (k != "id" && bid == "") next
+      if (k in keys) bad("block id=" bid " repeats " k "=")
+      keys[k] = 1
+      v = substr($0, length(k) + 2)
+      if (k == "id") bid = v
+      else if (k == "arch") barch = v
+      if (k == field && k != "id") bval = v
+    }
+    END {
+      if (failed) exit 2
+      flush()
+      if (failed) exit 2
+      if (ids == "") bad("has no block for " arch)
+      if (mode == "ids") printf "%s", ids
+      else if (val == "") exit 1
+      else print val
+    }
+  ' < "$lock_file"
+}
+
 # bundle_lock_field <lock-file> <id> <field> : same block-parsing convention as
 # scripts/lib/common.sh's lock_field, kept local here so this helper has no path
 # dependency on that file. Multi-line fields (verify=) return only the first line.
 bundle_lock_field() { # bundle_lock_field <lock-file> <id> <field>
-  local lock_file="$1" id="$2" field="$3" in_block=0 val=""
-  while IFS='=' read -r k v; do
-    case "$k" in
-      id) if [[ "$v" == "$id" ]]; then in_block=1; else in_block=0; fi ;;
-      "") in_block=0 ;;
-      "$field") [[ "$in_block" == 1 ]] && { val="$v"; } ;;
-    esac
-  done < "$lock_file"
-  [[ -n "$val" ]] || return 1
-  printf '%s\n' "$val"
+  _bundle_lock_read field "$1" "$2" "$3"
 }
 
-# bundle_lock_ids <lock-file> : print one id= value per block, in file order. Used to
+# bundle_lock_ids <lock-file> : print one id= value per block read for NODE_ARCH, in file order. Used to
 # iterate "every input in this lock file" without hard-coding the id list in the command.
 bundle_lock_ids() { # bundle_lock_ids <lock-file>
-  awk -F= '/^id=/{print $2}' "$1"
+  _bundle_lock_read ids "$1"
 }
 
 # bundle_verify_sha256 <file> <expected-sha256> <label> : fail closed on any mismatch, no
@@ -221,6 +281,7 @@ bundle_member_name() {
 # rule `make-bundle.sh build` applies.
 bundle_expected() {
   local lock_file="$1" id kind status sha ref
+  bundle_lock_ids "$lock_file" >/dev/null || bundle_die "bundle: $lock_file is malformed (see above)"
   while IFS= read -r id; do
     [[ -n "$id" ]] || continue
     kind="$(bundle_lock_field "$lock_file" "$id" kind)" || continue

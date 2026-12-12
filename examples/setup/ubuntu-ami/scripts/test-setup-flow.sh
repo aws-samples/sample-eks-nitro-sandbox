@@ -47,7 +47,7 @@ HOLDER=""   # section 6's background lock holder, killed by its pid
 trap '[ -z "$HOLDER" ] || kill "$HOLDER" 2>/dev/null; [ -n "${KEEP_WORK:-}" ] && echo "kept $WORK" || rm -rf "$WORK"' EXIT
 export ISSUE10_RUN_DIR="$WORK/run" AWS_REGION=us-west-2 CLUSTER_NAME=example-cluster RESOURCE_PREFIX=ubuntu-ami-sample \
        NAMESPACE=ubuntu-ami-sample SSM_POLL_SECONDS=0 AMI_POLL_SECONDS=0 REBOOT_POLL_SECONDS=0 AWS_READ_RETRIES=3
-unset RUN_ID KUBECTL NODEGROUP_NAME KUBE_CONTEXT
+unset RUN_ID KUBECTL NODEGROUP_NAME KUBE_CONTEXT NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE EXTRA_TAG_KEY EXTRA_TAG_VALUE   # each case sets its own
 
 pass=0; fail=0
 check() { # check <description> <expected-rc> <actual-rc> <log> [<regex the log must match>]
@@ -286,6 +286,48 @@ assert len(pre) == 2, len(pre)
 assert "--after-reboot" not in pre[0] and "00-preflight.sh --after-reboot" in pre[1], pre
 PY
 cp "$FAKE_AWS_STATE" "$WORK/after-ami.json"; cp -a "$ISSUE10_RUN_DIR/out" "$WORK/after-ami-out"
+# --- NODE_ARCH=arm64, in the real setup.sh --------------------------------------------------------
+# ACCEPT: the arm64 base AMI parameter is read, the build host is a Graviton type, the AMI is arm64.
+# REJECT: an amd64 AMI under NODE_ARCH=arm64 stops the run; an x86_64 build type under arm64 stops it
+# before any AWS call; an arm64 AMI under the default amd64 stops it too.
+NODE_ARCH=arm64 python3 "$HERE/testlib/fixture_inputs.py" "$FX" "$WORK/fixture-arm64.lock"
+ARM_RESULTS="${BUILD_RESULTS//current\/amd64/current\/arm64}"
+st ami-arm64 "${ARM_RESULTS/@KERNEL@/Success}"
+SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" FAKE_AWS_IMAGE_ARCH=arm64)
+rc=0; su ami-arm64 --ami-only || rc=$?
+check "ACCEPT NODE_ARCH=arm64: steps 1 to 9 complete on an arm64 AMI" 0 "$rc" "$WORK/ami-arm64.log" '--ami-only: done\. AMI ami-0fa002 is verified'
+grep -q 'current/arm64/hvm/ebs-gp3/ami-id' "$WORK/ami-arm64.calls.jsonl" && ! grep -q 'current/amd64/hvm' "$WORK/ami-arm64.calls.jsonl"
+ok "  ... the arm64 Ubuntu base AMI parameter was read, not the amd64 one" $?
+grep -q 'm8g.4xlarge' "$WORK/ami-arm64.calls.jsonl" && grep -q 'm8g.xlarge' "$WORK/ami-arm64.calls.jsonl" && ! grep -q 'm8i' "$WORK/ami-arm64.calls.jsonl"
+ok "  ... the build host and the verification instance are Graviton types" $?
+grep -q 'NODE_ARCH=arm64' "$WORK/ami-arm64.calls.jsonl"; ok "  ... every build-host stage was sent with NODE_ARCH=arm64" $?
+st ami-arm64-wrongami "${ARM_RESULTS/@KERNEL@/Success}"
+SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" FAKE_AWS_IMAGE_ARCH=x86_64)
+rc=0; su ami-arm64-wrongami --ami-only || rc=$?
+check "REJECT NODE_ARCH=arm64 when the registered AMI is x86_64" 1 "$rc" "$WORK/ami-arm64-wrongami.log" 'is x86_64 but NODE_ARCH=arm64'
+st ami-arm64-badtype "${ARM_RESULTS/@KERNEL@/Success}"
+SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" BUILD_INSTANCE_TYPE=m8i.4xlarge)
+rc=0; su ami-arm64-badtype --ami-only || rc=$?
+check "REJECT NODE_ARCH=arm64 with the x86_64 build type m8i.4xlarge, before any AWS call" 1 "$rc" "$WORK/ami-arm64-badtype.log" "BUILD_INSTANCE_TYPE 'm8i.4xlarge' is not a arm64 instance type"
+[ ! -s "$WORK/ami-arm64-badtype.calls.jsonl" ]; ok "  ... no AWS call was made" $?
+grep -q 'describe-instance-types' "$WORK/ami-arm64.calls.jsonl"; ok "ACCEPT the instance types were read from EC2 before anything was created (arm64 run above)" $?
+st ami-arm64-notatype "${ARM_RESULTS/@KERNEL@/Success}"
+SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" BUILD_INSTANCE_TYPE=m8gd.4xlarge)
+rc=0; su ami-arm64-notatype --ami-only || rc=$?
+check "REJECT a typo that passes the local name check (m8gd.4xlarge): EC2 does not know it" 1 "$rc" "$WORK/ami-arm64-notatype.log" "could not read the architecture of BUILD_INSTANCE_TYPE 'm8gd.4xlarge'"
+[ "$(calls ami-arm64-notatype '^(iam|ec2 run-instances|ec2 create-)')" = 0 ]; ok "  ... before any IAM or EC2 creation" $?
+st ami-arm64-k8s "${ARM_RESULTS/@KERNEL@/Success}"
+SU_ENV=(NODE_ARCH=arm64 LOCK_FILE="$WORK/fixture-arm64.lock" BASE_AMI_K8S_VERSION=1.35)
+rc=0; su ami-arm64-k8s --ami-only || rc=$?
+check "REJECT a BASE_AMI_K8S_VERSION that differs from the lock's base AMI block" 1 "$rc" "$WORK/ami-arm64-k8s.log" 'BASE_AMI_K8S_VERSION=1.35 differs from the Kubernetes version packages/sources.lock pins \(1.36\)'
+# The fixture files are regenerated with a new signing key each time: put the amd64 set back, which
+# every later case in this file reads.
+python3 "$HERE/testlib/fixture_inputs.py" "$FX" "$WORK/fixture.lock"
+st ami-amd64-wrongami "${BUILD_RESULTS/@KERNEL@/Success}"
+SU_ENV=(FAKE_AWS_IMAGE_ARCH=arm64)
+rc=0; su ami-amd64-wrongami --ami-only || rc=$?
+check "REJECT the default NODE_ARCH=amd64 when the registered AMI is arm64" 1 "$rc" "$WORK/ami-amd64-wrongami.log" 'is arm64 but NODE_ARCH=amd64'
+SU_ENV=()
 st ami-kfail "${BUILD_RESULTS/@KERNEL@/Failed}"
 rc=0; su ami-kfail --ami-only || rc=$?
 check "REJECT --ami-only when the kernel stage ends Failed after polling: it stops" 1 "$rc" "$WORK/ami-kfail.log" 'SSM AWS-RunShellScript failed on i-fakerun001 \(status Failed\)'
@@ -329,6 +371,11 @@ join_state j-nocni 'del s["eks"]["addons"]'
 join_reject j-nocni "REJECT --join on a cluster with no vpc-cni" 'PREREQUISITE NOT MET: cluster example-cluster has no managed vpc-cni add-on'
 join_state j-nokubeproxy 'del s["eks"]["addons"]["example-cluster/kube-proxy"]'
 join_reject j-nokubeproxy "REJECT --join on a cluster with no kube-proxy" 'PREREQUISITE NOT MET: cluster example-cluster has no managed kube-proxy add-on'
+# --join reads the node type from EC2 before it creates anything: a typo is refused (the accept case is j-ok below).
+join_state j-typo; SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" NODE_INSTANCE_TYPE=m8id.xlarge)
+join_reject j-typo "REJECT --join with a node type that does not exist (m8id.xlarge)" 'could not read the architecture of NODE_INSTANCE_TYPE .m8id.xlarge.'
+grep -q 'describe-instance-types' "$WORK/j-typo.calls.jsonl"; ok "  ... the type was looked up in EC2 (describe-instance-types ran)" $?
+SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
 # The page's Build section names all three prerequisites 00c-check-cluster.sh reads: in the
 # config.env input comment, the flowchart's check node, and step 1.
 python3 - "$SAMPLE/README.md" <<'PY'; ok "  ... and the README's Build section names kube-proxy beside vpc-cni and the RuntimeClass: input comment, flowchart, step 1" $?
@@ -400,8 +447,8 @@ echo "== 6/7 an explicit RUN_ID: the run's record and its lock (RR2-003) =======
 rec_reject() {
   local rc=0; su "$1" "${4:---join}" || rc=$?
   check "$2" 1 "$rc" "$WORK/$1.log" "$3"
-  [ "$(calls "$1" .)" = 0 ] && [ ! -s "$STUB_KUBECTL_LOG" ]
-  ok "  ... before any AWS or kubectl call (no AWS mutation)" $? "$WORK/$1.log"
+  [ "$(calls "$1" '^(?!sts get-caller-identity$)')" = 0 ] && [ ! -s "$STUB_KUBECTL_LOG" ]
+  ok "  ... before any AWS call but the read-only sts get-caller-identity, and any kubectl call" $? "$WORK/$1.log"
 }
 REC="$ISSUE10_RUN_DIR/out/runs/$RUNID/run-state.env"
 grep -q 'setup.sh complete\. AMI=ami-0fa002' "$WORK/j-ok.log"
@@ -415,7 +462,7 @@ if [ -n "${REAL_RUN_STATE:-}" ]; then
     export REAL_ID REAL_AMI
     join_state j-real 'e = __import__("os").environ
 s["ec2"]["images"].append({"ImageId": e["REAL_AMI"], "Name": "real-run", "State": "available",
-    "Tags": [{"Key": "ManagedBy", "Value": "ubuntu-ami-sample"}, {"Key": "RunId", "Value": e["REAL_ID"]}, {"Key": "BtfValidated", "Value": "true"}]})'
+    "Tags": [{"Key": "ManagedBy", "Value": "ubuntu-ami-sample"}, {"Key": "RunId", "Value": e["REAL_ID"]}, {"Key": "BtfValidated", "Value": "true"}], "Architecture": "x86_64"})'
     RD="$ISSUE10_RUN_DIR/out/runs/$REAL_ID"; mkdir -p "$RD"
     cp "$REAL_RUN_STATE" "$RD/run-state.env"
     sed "s/$RUNID/$REAL_ID/g" "$ISSUE10_RUN_DIR/out/runs/$RUNID/iam.env" > "$RD/iam.env"   # synthetic: the fake's account
@@ -429,6 +476,7 @@ s["ec2"]["images"].append({"ImageId": e["REAL_AMI"], "Name": "real-run", "State"
       check "REJECT the REAL record as it was written before F1: it has no CLUSTER_NAME line" 1 "$rc" "$WORK/j-real-old.log" \
         'has no CLUSTER_NAME line, but this run has CLUSTER_NAME=example-cluster'
       printf 'CLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\n' >> "$RD/run-state.env"
+      printf 'NODE_ARCH=amd64\n' >> "$RD/run-state.env"
     fi
     rc=0; su j-real --join || rc=$?
     grep -q -- "--join: run $REAL_ID, AMI " "$WORK/j-real.log" && grep -q 'Step 10/10: join' "$WORK/j-real.log"
@@ -448,6 +496,15 @@ join_state j-prefix; SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" RESOUR
 rec_reject j-prefix "REJECT --join with RESOURCE_PREFIX changed since the run started" 'has RESOURCE_PREFIX=ubuntu-ami-sample, but this run has RESOURCE_PREFIX=other-prefix'
 join_state j-ns; SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" NAMESPACE=other-ns)
 rec_reject j-ns "REJECT --join with NAMESPACE changed since the run started" 'has NAMESPACE=ubuntu-ami-sample, but this run has NAMESPACE=other-ns'
+SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" EXTRA_TAG_KEY=CostCenter EXTRA_TAG_VALUE=team-a)
+join_state j-xtag
+rec_reject j-xtag "REJECT --join with an extra tag the run's record does not have" 'has EXTRA_TAG_KEY=, but this run has EXTRA_TAG_KEY=CostCenter'
+join_state j-xtag-del; sed -i 's/^EXTRA_TAG_KEY=.*/EXTRA_TAG_KEY=CostCenter/; s/^EXTRA_TAG_VALUE=.*/EXTRA_TAG_VALUE=team-a/' "$REC"
+SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
+rec_reject j-xtag-del "REJECT --join with the extra tag removed since the run started" 'has EXTRA_TAG_KEY=CostCenter, but this run has EXTRA_TAG_KEY='
+join_state j-xtag-chg; sed -i 's/^EXTRA_TAG_KEY=.*/EXTRA_TAG_KEY=CostCenter/; s/^EXTRA_TAG_VALUE=.*/EXTRA_TAG_VALUE=team-a/' "$REC"
+SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" EXTRA_TAG_KEY=CostCenter EXTRA_TAG_VALUE=team-b)
+rec_reject j-xtag-chg "REJECT --join with the extra tag's value changed since the run started" 'has EXTRA_TAG_VALUE=team-a, but this run has EXTRA_TAG_VALUE=team-b'
 SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
 join_state j-ng; sed -i 's/^NODEGROUP_NAME=.*/NODEGROUP_NAME=ubuntu-ami-sample-otherrun1-ng/' "$REC"
 rec_reject j-ng "REJECT --join when the record names another node group" "has NODEGROUP_NAME=ubuntu-ami-sample-otherrun1-ng, but this run has NODEGROUP_NAME=ubuntu-ami-sample-$RUNID-ng"
@@ -466,6 +523,58 @@ rec_reject j-othercluster "REJECT --join with CLUSTER_NAME other-cluster, whose 
 [ "$(calls j-othercluster '^eks create-nodegroup$')" = 0 ]; ok "  ... and no eks create-nodegroup in other-cluster" $?
 join_state j-otherregion; SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID" AWS_REGION=us-east-1)
 rec_reject j-otherregion "REJECT --join with AWS_REGION other than the run's record" 'has AWS_REGION=us-west-2, but this run has AWS_REGION=us-east-1'
+# A record names each setting once: a key repeated with another value first (or empty first) and the
+# expected value last is refused, whichever line is right.
+SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
+join_state j-dup-arch; sed -i '1i NODE_ARCH=arm64' "$REC"
+rec_reject j-dup-arch "REJECT --join when the record repeats NODE_ARCH (arm64 first, amd64 last)" 'has 2 NODE_ARCH lines'
+join_state j-dup-xkey; sed -i '1i EXTRA_TAG_KEY=CostCenter' "$REC"
+rec_reject j-dup-xkey "REJECT --join when the record repeats EXTRA_TAG_KEY (a key first, empty last)" 'has 2 EXTRA_TAG_KEY lines'
+join_state j-dup-xval; sed -i '1i EXTRA_TAG_VALUE=team-a' "$REC"
+rec_reject j-dup-xval "REJECT --join when the record repeats EXTRA_TAG_VALUE (a value first, empty last)" 'has 2 EXTRA_TAG_VALUE lines'
+join_state j-dup-cluster; sed -i '1i CLUSTER_NAME=' "$REC"
+rec_reject j-dup-cluster "REJECT --join when the record repeats CLUSTER_NAME (empty first, the run's cluster last)" 'has 2 CLUSTER_NAME lines'
+# Two AMI_ID lines are ambiguous: --join would have used the last one.
+join_state j-dup-ami; printf 'AMI_ID=ami-0bbbbbbb\n' >> "$REC"
+[ "$(grep -c '^AMI_ID=' "$REC")" = 2 ]; ok "the record fixture holds two AMI_ID lines" $?
+rec_reject j-dup-ami "REJECT --join when the record names two AMI_IDs" 'has 2 AMI_ID lines'
+# iam.env is read, not executed: --join takes the one NODE_ROLE_ARN line, and it must be this run's node role.
+IAMF="$ISSUE10_RUN_DIR/out/runs/$RUNID/iam.env"
+join_state j-iam-foreign; printf 'export NODE_ROLE_NAME=someone-elses-node-role\nexport NODE_ROLE_ARN=arn:aws:iam::111122223333:role/someone-elses-node-role\n' >> "$IAMF"
+rec_reject j-iam-foreign "REJECT --join when iam.env appends another role's name and ARN" 'has 2 export NODE_ROLE_ARN lines'
+join_state j-iam-swap; sed -i 's#^export NODE_ROLE_ARN=.*#export NODE_ROLE_ARN=arn:aws:iam::111122223333:role/someone-elses-node-role#; s#^export NODE_ROLE_NAME=.*#export NODE_ROLE_NAME=someone-elses-node-role#' "$IAMF"
+rec_reject j-iam-swap "REJECT --join when iam.env names another role (name and ARN replaced together)" "names node role ARN 'arn:aws:iam::111122223333:role/someone-elses-node-role', which is not this run's role"
+join_state j-iam-nul; sed -i "s#^export NODE_ROLE_ARN=arn:aws#export NODE_ROLE_ARN=arn:a\x00ws#" "$IAMF"
+rec_reject j-iam-nul "REJECT --join when iam.env holds a NUL byte" 'iam.env contains a NUL byte'
+join_state j-iam-shell; printf 'touch "%s/iam-env-was-executed"\n' "$WORK" >> "$IAMF"
+rc=0; su j-iam-shell --join || rc=$?
+[ ! -e "$WORK/iam-env-was-executed" ]; ok "ACCEPT --join with a shell command appended to iam.env: the file is read, not executed (rc=$rc)" $? "$WORK/j-iam-shell.log"
+grep -q 'Step 10/10: join' "$WORK/j-iam-shell.log" && grep -q "role/ubuntu-ami-sample-$RUNID-node" "$WORK/j-iam-shell.calls.jsonl"
+ok "  ... and the join goes on with the run's own node role" $? "$WORK/j-iam-shell.log"
+# The record is bound to an AWS account: the run's record names one, iam.env's role ARN and the AMI's
+# owner must be in it, and the AMI's name must be this run's.
+grep -qx 'AWS_ACCOUNT_ID=111122223333' "$WORK/after-ami-out/runs/$RUNID/run-state.env"; ok "the run's record names its AWS account (AWS_ACCOUNT_ID=111122223333)" $?
+join_state j-acct-other; sed -i 's/^AWS_ACCOUNT_ID=.*/AWS_ACCOUNT_ID=444455556666/' "$REC"
+rec_reject j-acct-other "REJECT --join when the record is for another AWS account" 'is for AWS account 444455556666, but these credentials are for 111122223333'
+join_state j-iam-acct; sed -i "s#^export NODE_ROLE_ARN=arn:aws:iam::[0-9]*:#export NODE_ROLE_ARN=arn:aws:iam::999900001111:#" "$IAMF"
+rec_reject j-iam-acct "REJECT --join when iam.env's node role ARN is in another account (the same role name)" 'is not in AWS account 111122223333'
+join_state j-ami-owner 'next(i for i in s["ec2"]["images"] if i["ImageId"] == "ami-0fa002")["OwnerId"] = "999900001111"'
+ami_reject() { # ami_reject <case> <description> <log regex>: refused after the read-only describe-images, with no change
+  local rc=0; su "$1" --join || rc=$?
+  check "$2" 1 "$rc" "$WORK/$1.log" "$3"
+  [ "$(calls "$1" "$MUTATING")" = 0 ] && [ "$(calls "$1" '^ec2 describe-images$')" = 1 ] && [ ! -s "$STUB_KUBECTL_LOG" ]
+  ok "  ... after one read-only describe-images, with no change and no kubectl call" $? "$WORK/$1.log"
+}
+ami_reject j-ami-owner "REJECT --join when the recorded AMI is owned by another account (tags and architecture as built)" "AMI ami-0fa002 is owned by '999900001111', not this run's account 111122223333"
+join_state j-ami-name 'next(i for i in s["ec2"]["images"] if i["ImageId"] == "ami-0fa002")["Name"] = "someone-elses-image"'
+ami_reject j-ami-name "REJECT --join when the recorded AMI's name is not this run's" "AMI ami-0fa002 is named 'someone-elses-image', not this run's"
+join_state j-sts-fail; export FAKE_AWS_FAIL='sts get-caller-identity||ExpiredToken'
+rec_reject j-sts-fail "REJECT --join when the account of the credentials cannot be read" 'could not determine the AWS account of these credentials'
+unset FAKE_AWS_FAIL
+# A NUL byte in a value is dropped by bash's $(...), so RUN_ID=<first half><NUL><second half> would read as the run id.
+join_state j-nul; sed -i "s/^RUN_ID=.*/RUN_ID=${RUNID:0:3}\x00${RUNID:3}/" "$REC"
+[ "$(tr -d '\0' < "$REC" | wc -c)" != "$(wc -c < "$REC")" ]; ok "the NUL record fixture really holds a NUL byte" $?
+rec_reject j-nul "REJECT --join when the record's RUN_ID holds a NUL byte (it would read as the run id)" 'contains a NUL byte'
 SU_ENV=(KUBE_CONTEXT=example-context "RUN_ID=$RUNID")
 grep -qx 'CLUSTER_NAME=example-cluster' "$REC" && grep -qx 'AWS_REGION=us-west-2' "$REC"
 ok "  ... the record setup.sh wrote names the run's cluster and Region" $? "$REC"

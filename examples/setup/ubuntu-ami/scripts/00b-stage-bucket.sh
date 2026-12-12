@@ -99,7 +99,7 @@ case "$cmd" in
     # Record it before anything else can fail, so clean.sh and a re-run know its name.
     printf 'export STAGE_BUCKET=%q\nexport STAGE_ACCOUNT=%q\nexport STAGE_RUN_ID=%q\n' "$bucket" "$account" "$RUN_ID" > "$RUN_STATE_DIR/stage.env"
     aws s3api put-bucket-tagging --bucket "$bucket" --region "$AWS_REGION" "${owner[@]}" \
-      --tagging "TagSet=[{Key=${TAGS_OWNER_KEY},Value=${TAGS_OWNER_VALUE}},{Key=${TAGS_RUN_KEY},Value=${RUN_ID}},{Key=Name,Value=${bucket}}]"
+      --tagging "TagSet=[{Key=${TAGS_OWNER_KEY},Value=${TAGS_OWNER_VALUE}},{Key=${TAGS_RUN_KEY},Value=${RUN_ID}},{Key=Name,Value=${bucket}}${EXTRA_TAG_KEY:+,{Key=${EXTRA_TAG_KEY},Value=${EXTRA_TAG_VALUE}\}}]"
     aws s3api put-public-access-block --bucket "$bucket" --region "$AWS_REGION" "${owner[@]}" \
       --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
     aws s3api put-bucket-encryption --bucket "$bucket" --region "$AWS_REGION" "${owner[@]}" \
@@ -108,13 +108,17 @@ case "$cmd" in
       --policy "$(render "$DEPLOY_DIR/s3-stage-bucket-policy.json" "$bucket")"
     log "bucket $bucket: tagged ${TAGS_OWNER_KEY}=${TAGS_OWNER_VALUE} ${TAGS_RUN_KEY}=${RUN_ID}; Block Public Access on; SSE-S3; TLS-only policy"
 
+    # The objects carry the run's tags too (URL-encoded query string): an account rule on tags covers objects.
+    tag_enc() { local s="$1"; s="${s//%/%25}"; s="${s//+/%2B}"; s="${s//\//%2F}"; s="${s//:/%3A}"; s="${s//@/%40}"; s="${s// /%20}"; printf '%s' "$s"; }
+    object_tags="$(tag_enc "$TAGS_OWNER_KEY")=$(tag_enc "$TAGS_OWNER_VALUE")&$(tag_enc "$TAGS_RUN_KEY")=$(tag_enc "$RUN_ID")"
+    [ -z "$EXTRA_TAG_KEY" ] || object_tags="$object_tags&$(tag_enc "$EXTRA_TAG_KEY")=$(tag_enc "$EXTRA_TAG_VALUE")"
     for f in "$@"; do
       [ -s "$f" ] || die "nothing to stage at $f"
       key="$RUN_ID/$(basename "$f")"
       log "uploading $(basename "$f") to s3://$bucket/$key (S3 checks its SHA-256 on receipt)"
       rb_keys+=("$key")   # before the call: a failed upload may still have written the object
       aws s3api put-object --bucket "$bucket" --key "$key" --body "$f" --region "$AWS_REGION" "${owner[@]}" \
-        --checksum-algorithm SHA256 --checksum-sha256 "$(b64_sha256 "$f")" >/dev/null
+        --checksum-algorithm SHA256 --checksum-sha256 "$(b64_sha256 "$f")" --tagging "$object_tags" >/dev/null
     done
 
     log "granting $BUILD_ROLE_NAME read on s3://$bucket/$RUN_ID/ only ($STAGE_POLICY_NAME)"
