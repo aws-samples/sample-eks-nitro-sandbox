@@ -286,6 +286,7 @@ fi
 inbound=$(aws ec2 describe-security-groups --region "$AWS_REGION" --group-ids "$SECURITY_GROUP_ID" \
   --query 'length(SecurityGroups[0].IpPermissions)' --output text)
 [[ "$inbound" == 0 ]] || die "build security group $SECURITY_GROUP_ID has $inbound inbound rule(s); this sample needs none"
+printf 'SECURITY_GROUP_ID=%s\n' "$SECURITY_GROUP_ID" >> "$RUN_STATE_DIR/run-state.env"   # what verify-fresh-instance.sh accepts
 
 log "launching build host $BUILD_NAME from $BASE_AMI_ID (type $BUILD_INSTANCE_TYPE, ${BUILD_ROOT_VOLUME_GB:-120} GiB root)"
 BUILD_SPEC="$RUN_STATE_DIR/build-host-launch.json"
@@ -407,6 +408,8 @@ AMI_ID=$(aws ec2 create-image --region "$AWS_REGION" --instance-id "$build_id" \
     "ResourceType=snapshot,Tags=[{Key=Name,Value=$AMI_NAME},$(run_tags_cli)]" \
   --query 'ImageId' --output text)
 record AMI_ID "$AMI_ID"
+# The built AMI, not yet verified: the one AMI verify-fresh-instance.sh accepts. AMI_ID= is written after it passes.
+printf 'BUILT_AMI_ID=%s\n' "$AMI_ID" >> "$RUN_STATE_DIR/run-state.env"
 log "AMI $AMI_ID registering; waiting until available (up to AMI_WAIT_SECONDS=${AMI_WAIT_SECONDS})"
 wait_image_available "$AMI_ID" || die "AMI $AMI_ID did not become available (see the warning above); the build host $build_id is still running: ./clean.sh --dry-run lists both"
 log "AMI available: $AMI_ID"

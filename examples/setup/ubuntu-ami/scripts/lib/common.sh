@@ -300,6 +300,16 @@ read_node_role_arn() {
     || die "run $RUN_ID's $f names node role ARN '$v', which is not in AWS account $AWS_ACCOUNT_ID; refusing to use it. Nothing was changed."
   NODE_ROLE_ARN="$v"
 }
+# require_recorded <variable> <record key>: the caller-supplied value of <variable> must equal the one
+# <record key> line setup.sh wrote into the run's record when it established that resource, so a helper
+# run by hand acts only on this run's AMI or security group. A string compare, no AWS call.
+require_recorded() {
+  local got rc=0
+  got=$(state_value "$RUN_STATE_DIR/run-state.env" "$2=") || rc=$?
+  [ "$rc" != 2 ] || die "run $RUN_ID's record is ambiguous about $2 (see above); refusing to act on it. Nothing was changed."
+  [ "$rc" = 0 ] && [ -n "$got" ] || die "run $RUN_ID's record has no $2 line: ./setup.sh records it when it establishes that resource; refusing $1=${!1}. Nothing was changed."
+  [ "${!1}" = "$got" ] || die "$1=${!1} is not run $RUN_ID's recorded $2 ($got); refusing to act on it. Nothing was changed."
+}
 check_run_record() {
   local f="$RUN_STATE_DIR/run-state.env" k got keys="${*:-$RUN_RECORD_KEYS}"
   [ -f "$f" ] || die "run $RUN_ID has no record at $f: RUN_ID=<id> only resumes a run this checkout started (leave RUN_ID unset for a new run). Nothing was changed."

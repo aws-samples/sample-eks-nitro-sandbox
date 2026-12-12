@@ -191,6 +191,10 @@ fi
 
 : "${AMI_ID:?set AMI_ID to the fresh-instance-verified AMI}"
 : "${NODE_ROLE_ARN:?set NODE_ROLE_ARN to the EKS node IAM role (EKS worker, ECR pull, VPC CNI, SSM)}"
+# Both must be this run's: the verified AMI its record names, and the node role ARN its iam.env names.
+require_recorded AMI_ID AMI_ID
+__supplied_role="$NODE_ROLE_ARN"; read_node_role_arn
+[ "$__supplied_role" = "$NODE_ROLE_ARN" ] || die "NODE_ROLE_ARN=$__supplied_role is not run $RUN_ID's node role ($NODE_ROLE_ARN, from iam.env); refusing to use it. Nothing was changed."
 read -r -a NODE_SUBNET_ARR <<< "$NODE_SUBNET_IDS"
 [[ "${#NODE_SUBNET_ARR[@]}" -gt 0 ]] || die "NODE_SUBNET_IDS is empty; set it in config.env"
 

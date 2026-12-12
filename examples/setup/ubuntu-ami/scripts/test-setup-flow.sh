@@ -244,6 +244,8 @@ RS="$ISSUE10_RUN_DIR/out/runs/$RUNID"
 [ "$(calls ami '^eks ')" = 0 ] && [ ! -s "$STUB_KUBECTL_LOG" ]
 ok "  ... it never called EKS (no create-nodegroup, no describe-addon) or kubectl (no apply)" $?
 grep -qx 'AMI_ID=ami-0fa002' "$RS/run-state.env"; ok "  ... and recorded AMI_ID in the run's run-state.env" $?
+[ "$(grep -cE '^(SECURITY_GROUP_ID=sg-fakerun[0-9]+|BUILT_AMI_ID=ami-0fa002)$' "$RS/run-state.env")" = 2 ]
+ok "  ... with the security group and the built AMI the direct helpers are held to, one line each" $?
 python3 - "$FAKE_AWS_STATE" <<'PY'; ok "  ... the AMI carries ManagedBy, RunId and BtfValidated=true; both instances are terminated" $?
 import json, sys
 s = json.load(open(sys.argv[1]))

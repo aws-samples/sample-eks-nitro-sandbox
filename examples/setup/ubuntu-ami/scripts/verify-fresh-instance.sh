@@ -34,6 +34,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${SECURITY_GROUP_ID:?set SECURITY_GROUP_ID to the build security group (no inbound rules)}"
 : "${SUBNET_ID:?set SUBNET_ID to a private build subnet}"
 require_recorded_run   # the run's record and account; names (INSTANCE_PROFILE, VERIFY_NAME) and both run tags come from the run id
+# The AMI and the security group are the ones setup.sh recorded for this run, before anything is launched.
+require_recorded AMI_ID BUILT_AMI_ID
+require_recorded SECURITY_GROUP_ID SECURITY_GROUP_ID
 
 # The GA build-metadata tags, read from packages/sources.lock now, before anything is launched, so
 # a lock that lacks one stops the run here rather than after the verification. Each is a

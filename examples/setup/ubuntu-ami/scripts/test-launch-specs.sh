@@ -41,8 +41,10 @@ unset KUBECTL NODEGROUP_NAME
 mkdir -p "$ISSUE10_RUN_DIR/out/runs/testrun1"
 printf '%s\n' RUN_ID=testrun1 RESOURCE_PREFIX=ubuntu-ami-sample NODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng NAMESPACE=ubuntu-ami-sample \
   CLUSTER_NAME=example-cluster AWS_REGION=us-west-2 NODE_ARCH=amd64 EXTRA_TAG_KEY= EXTRA_TAG_VALUE= AWS_ACCOUNT_ID=111122223333 \
+  SECURITY_GROUP_ID=sg-0example BUILT_AMI_ID=ami-0example AMI_ID=ami-0example \
   > "$ISSUE10_RUN_DIR/out/runs/testrun1/run-state.env"
 RS="$WORK/run/out/runs/testrun1"
+printf 'export NODE_ROLE_ARN=arn:aws:iam::111122223333:role/ubuntu-ami-sample-testrun1-node\n' > "$RS/iam.env"
 
 pass=0; fail=0
 check() { # check <description> <expected-rc> <actual-rc> <log> [<regex the log must match>]
@@ -277,6 +279,16 @@ rc=0; jn || rc=$?
 check "REJECT an unreadable cluster: nothing is rendered or created" 1 "$rc" "$WORK/$CASE.log" 'could not read cluster example-cluster'
 [ "$(calls jn-cl-denied '^ec2 |^eks create')" = 0 ]; ok "  ... and no EC2 or EKS create call is made" $?
 unset FAKE_AWS_FAIL
+# A direct run naming another run's AMI or node role is refused before any call that changes AWS.
+MUT='^[a-z0-9-]+ (?!(describe|get|list|wait)\b)'
+jn_with() { env AMI_ID=ami-0example NODE_ROLE_ARN=arn:aws:iam::111122223333:role/ubuntu-ami-sample-testrun1-node \
+       NODE_SUBNET_IDS="subnet-0example1 subnet-0example2" "$1" bash "$HERE/join-nodegroup.sh" > "$WORK/$CASE.log" 2>&1; }
+CASE=jn-other-ami; st "$CASE"; rc=0; jn_with AMI_ID=ami-0otherrun || rc=$?
+check "REJECT a direct join with another run's AMI" 1 "$rc" "$WORK/$CASE.log" "AMI_ID=ami-0otherrun is not run testrun1's recorded AMI_ID"
+[ "$(calls "$CASE" "$MUT")" = 0 ]; ok "  ... and no call that changes AWS is made" $?
+CASE=jn-other-role; st "$CASE"; rc=0; jn_with NODE_ROLE_ARN=arn:aws:iam::111122223333:role/ubuntu-ami-sample-testrun9-node || rc=$?
+check "REJECT a direct join with another run's node role" 1 "$rc" "$WORK/$CASE.log" "NODE_ROLE_ARN=.*testrun9-node is not run testrun1's node role"
+[ "$(calls "$CASE" "$MUT")" = 0 ]; ok "  ... and no call that changes AWS is made" $?
 
 echo
 echo "== 3/4 the verification instance: scripts/verify-fresh-instance.sh (M1, H2) =============="
@@ -311,6 +323,14 @@ rc=0; vf || rc=$?
 [ "$rc" -ne 0 ]; ok "REJECT a refused run-instances: the script fails (rc=$rc)" $? "$WORK/$CASE.log"
 [ "$(calls vf-run-denied '^ec2 terminate-instances$')" = 0 ]; ok "  ... and the trap has no instance to terminate (no id was returned)" $?
 unset FAKE_AWS_FAIL
+# A direct run naming another run's AMI or security group launches nothing.
+vf_with() { env AMI_ID=ami-0example SECURITY_GROUP_ID=sg-0example SUBNET_ID=subnet-0example1 "$1" bash "$HERE/verify-fresh-instance.sh" > "$WORK/$CASE.log" 2>&1; }
+CASE=vf-other-ami; st "$CASE"; rc=0; vf_with AMI_ID=ami-0otherrun || rc=$?
+check "REJECT a direct verification of another run's AMI" 1 "$rc" "$WORK/$CASE.log" "AMI_ID=ami-0otherrun is not run testrun1's recorded BUILT_AMI_ID"
+[ "$(calls "$CASE" "$MUT")" = 0 ]; ok "  ... and no call that changes AWS is made" $?
+CASE=vf-other-sg; st "$CASE"; rc=0; vf_with SECURITY_GROUP_ID=sg-0otherrun || rc=$?
+check "REJECT a direct verification in another run's security group" 1 "$rc" "$WORK/$CASE.log" "SECURITY_GROUP_ID=sg-0otherrun is not run testrun1's recorded SECURITY_GROUP_ID"
+[ "$(calls "$CASE" "$MUT")" = 0 ]; ok "  ... and no call that changes AWS is made" $?
 
 echo
 echo "== 4/4 the build host launch: setup.sh (M1) ==========================================="

@@ -496,7 +496,10 @@ both tags; a mismatch or a failed lookup stops the run. The namespace carries
 run's record (`tmp/issue10/run/out/runs/<run-id>/run-state.env`) also names the
 `CLUSTER_NAME`, `AWS_REGION`, `NODE_ARCH` and the extra tag (`EXTRA_TAG_KEY`, `EXTRA_TAG_VALUE`)
 it started with: a resume, `--join`, `./test.sh` or `./clean.sh` of that run with another
-cluster, Region, architecture or extra tag stops before any call. Within one
+cluster, Region, architecture or extra tag stops before any call. The record also keeps the
+run's build security group and AMI, so `scripts/verify-fresh-instance.sh` and
+`scripts/join-nodegroup.sh`, run on their own, refuse an AMI, security group or node role that
+is not that run's before they launch or create anything. Within one
 checkout, one process at a time acts on a run: `./setup.sh`, `./test.sh` and `./clean.sh` each
 take the run's lock (a file in the run's folder) first, and refuse the run while another holds
 it. The lock cannot be seen from another checkout or another machine, so it does not stop two

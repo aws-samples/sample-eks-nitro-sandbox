@@ -36,6 +36,7 @@ unset KUBECTL NODEGROUP_NAME
 mkdir -p "$ISSUE10_RUN_DIR/out/runs/testrun1"
 printf '%s\n' RUN_ID=testrun1 RESOURCE_PREFIX=ubuntu-ami-sample NODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng NAMESPACE=ubuntu-ami-sample \
   CLUSTER_NAME=example-cluster AWS_REGION=us-west-2 NODE_ARCH=amd64 EXTRA_TAG_KEY= EXTRA_TAG_VALUE= AWS_ACCOUNT_ID=111122223333 \
+  SECURITY_GROUP_ID=sg-0example BUILT_AMI_ID=ami-0example \
   > "$ISSUE10_RUN_DIR/out/runs/testrun1/run-state.env"
 AMI=ami-0example
 
