@@ -858,6 +858,12 @@ cl_refused cl-acct-legacy "REJECT clean.sh of a record that names no AWS account
   'names no AWS account .*add AWS_ACCOUNT_ID=<that 12-digit account> to .*run-state.env and run this again' --delete-aws-resources --run-id testrun1
 [ "$(calls cl-acct-legacy .)" = 0 ]; ok "  ... before any AWS call at all" $?
 printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+# The account is looked up, never taken from the environment: another account's record is refused even when the
+# caller exports AWS_ACCOUNT_ID with that account and the resolved flag.
+printf '%s\n' "${REC_GOOD/AWS_ACCOUNT_ID=111122223333/AWS_ACCOUNT_ID=444455556666}" > "$RD/run-state.env"
+AWS_ACCOUNT_ID=444455556666 __ACCOUNT_RESOLVED=1 cl_refused cl-acct-env "REJECT clean.sh of another account's record when the caller exports that account" \
+  'is for AWS account 444455556666, but these credentials are for 111122223333' --delete-aws-resources --run-id testrun1
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
 st cl-sts-fail; two_runs "$FAKE_AWS_STATE"; export FAKE_AWS_FAIL='sts get-caller-identity||ExpiredToken'
 rc=0; cl cl-sts-fail --delete-aws-resources --run-id testrun1 || rc=$?
 check "REJECT clean.sh when the account of the credentials cannot be read" 1 "$rc" "$WORK/cl-sts-fail.log" 'could not determine the AWS account of these credentials'

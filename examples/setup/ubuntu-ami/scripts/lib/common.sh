@@ -319,7 +319,9 @@ check_run_record() {
   check_record_account "$f"
 }
 # resolve_account: AWS_ACCOUNT_ID is the account of the current credentials (one sts call per
-# process). A failed or malformed lookup is a refusal, never a pass.
+# process). A failed or malformed lookup is a refusal, never a pass. Neither the flag nor the value
+# is taken from the environment: each process that sources this file looks the account up itself.
+unset __ACCOUNT_RESOLVED AWS_ACCOUNT_ID
 resolve_account() {
   [ -z "${__ACCOUNT_RESOLVED:-}" ] || return 0
   local out rc=0
