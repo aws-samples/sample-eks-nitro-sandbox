@@ -245,11 +245,15 @@ reserve_run_dir() {
 # and Region were recorded is refused too). Otherwise it stops, naming the field and both values,
 # before any call is made.
 RUN_RECORD_KEYS="RUN_ID RESOURCE_PREFIX NODEGROUP_NAME NAMESPACE CLUSTER_NAME AWS_REGION NODE_ARCH EXTRA_TAG_KEY EXTRA_TAG_VALUE"
+# AWS_ACCOUNT_ID is written into every record and checked by check_run_record for every caller (clean.sh
+# included), after the keys above, against the account of the current credentials.
 # ami_arch_matches <EC2 architecture>: 0 when it is NODE_ARCH's (x86_64 for amd64, arm64 for arm64).
 ami_arch_matches() { case "$NODE_ARCH:$1" in amd64:x86_64|arm64:arm64) return 0 ;; *) return 1 ;; esac; }
 write_run_record() { # write_run_record: the record setup.sh writes when it reserves the run
   local k
-  for k in $RUN_RECORD_KEYS; do printf '%s=%s\n' "$k" "${!k}"; done > "$RUN_STATE_DIR/run-state.env"
+  resolve_account
+  { for k in $RUN_RECORD_KEYS; do printf '%s=%s\n' "$k" "${!k}"; done
+    printf 'AWS_ACCOUNT_ID=%s\n' "$AWS_ACCOUNT_ID"; } > "$RUN_STATE_DIR/run-state.env"
 }
 # check_run_record [<key>...]: the keys default to RUN_RECORD_KEYS (a resume, --join, test.sh: they build
 # or read with NODE_ARCH and the extra tag, so those must match too). clean.sh passes RUN_SCOPE_KEYS only:
@@ -289,6 +293,11 @@ read_node_role_arn() {
   esac
   [[ "$v" =~ ^arn:aws(-[a-z]+)*:iam::[0-9]{12}:role/${NODE_ROLE_NAME}$ ]] \
     || die "run $RUN_ID's $f names node role ARN '$v', which is not this run's role $NODE_ROLE_NAME; refusing to use it. Nothing was changed."
+  # The role is in this run's account (the account check_run_record bound the record to, or the
+  # current credentials' account on a fresh run): a string compare, no IAM call.
+  resolve_account
+  [[ "$v" == *":iam::${AWS_ACCOUNT_ID}:role/"* ]] \
+    || die "run $RUN_ID's $f names node role ARN '$v', which is not in AWS account $AWS_ACCOUNT_ID; refusing to use it. Nothing was changed."
   NODE_ROLE_ARN="$v"
 }
 check_run_record() {
@@ -307,6 +316,30 @@ check_run_record() {
     got=$(sed -n "s/^$k=//p" "$f")
     [ "$got" = "${!k}" ] || die "run $RUN_ID's record $f has $k=$got, but this run has $k=${!k}; refusing to act on it with different settings. Nothing was changed."
   done
+  check_record_account "$f"
+}
+# resolve_account: AWS_ACCOUNT_ID is the account of the current credentials (one sts call per
+# process). A failed or malformed lookup is a refusal, never a pass.
+resolve_account() {
+  [ -z "${__ACCOUNT_RESOLVED:-}" ] || return 0
+  local out rc=0
+  out=$(aws sts get-caller-identity --query Account --output text 2>&1) || rc=$?
+  { [ "$rc" = 0 ] && [[ "$out" =~ ^[0-9]{12}$ ]]; } \
+    || die "could not determine the AWS account of these credentials (sts get-caller-identity: ${out:-exit $rc}); nothing was changed."
+  AWS_ACCOUNT_ID="$out"; __ACCOUNT_RESOLVED=1
+}
+# check_record_account <record>: the run's record names exactly one AWS_ACCOUNT_ID, and it is the
+# account of the current credentials. The record's other keys are checked first, so a record that
+# fails on them is refused before this makes its one sts call.
+check_record_account() {
+  local f="$1" n got
+  n=$(grep -c '^AWS_ACCOUNT_ID=' "$f" || true)
+  [ "$n" -le 1 ] || die "run $RUN_ID's record $f has $n AWS_ACCOUNT_ID lines; refusing to act on it. Nothing was changed."
+  [ "$n" = 1 ] || die "run $RUN_ID's record $f names no AWS account (it was written before that line existed). If you are sure which account the run used, add AWS_ACCOUNT_ID=<that 12-digit account> to $f and run this again. Nothing was changed."
+  got=$(sed -n 's/^AWS_ACCOUNT_ID=//p' "$f")
+  resolve_account
+  [ "$got" = "$AWS_ACCOUNT_ID" ] \
+    || die "run $RUN_ID's record $f is for AWS account $got, but these credentials are for $AWS_ACCOUNT_ID; refusing to act on it. Nothing was changed."
 }
 # lock_run: an exclusive, non-blocking lock on $RUN_STATE_DIR/run.lock, held for the rest of this
 # process's life on file descriptor 9 (the kernel releases it when the process exits, however it

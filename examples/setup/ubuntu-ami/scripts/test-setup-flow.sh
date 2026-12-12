@@ -447,8 +447,8 @@ echo "== 6/7 an explicit RUN_ID: the run's record and its lock (RR2-003) =======
 rec_reject() {
   local rc=0; su "$1" "${4:---join}" || rc=$?
   check "$2" 1 "$rc" "$WORK/$1.log" "$3"
-  [ "$(calls "$1" .)" = 0 ] && [ ! -s "$STUB_KUBECTL_LOG" ]
-  ok "  ... before any AWS or kubectl call (no AWS mutation)" $? "$WORK/$1.log"
+  [ "$(calls "$1" '^(?!sts get-caller-identity$)')" = 0 ] && [ ! -s "$STUB_KUBECTL_LOG" ]
+  ok "  ... before any AWS call but the read-only sts get-caller-identity, and any kubectl call" $? "$WORK/$1.log"
 }
 REC="$ISSUE10_RUN_DIR/out/runs/$RUNID/run-state.env"
 grep -q 'setup.sh complete\. AMI=ami-0fa002' "$WORK/j-ok.log"
@@ -551,6 +551,26 @@ rc=0; su j-iam-shell --join || rc=$?
 [ ! -e "$WORK/iam-env-was-executed" ]; ok "ACCEPT --join with a shell command appended to iam.env: the file is read, not executed (rc=$rc)" $? "$WORK/j-iam-shell.log"
 grep -q 'Step 10/10: join' "$WORK/j-iam-shell.log" && grep -q "role/ubuntu-ami-sample-$RUNID-node" "$WORK/j-iam-shell.calls.jsonl"
 ok "  ... and the join goes on with the run's own node role" $? "$WORK/j-iam-shell.log"
+# The record is bound to an AWS account: the run's record names one, iam.env's role ARN and the AMI's
+# owner must be in it, and the AMI's name must be this run's.
+grep -qx 'AWS_ACCOUNT_ID=111122223333' "$WORK/after-ami-out/runs/$RUNID/run-state.env"; ok "the run's record names its AWS account (AWS_ACCOUNT_ID=111122223333)" $?
+join_state j-acct-other; sed -i 's/^AWS_ACCOUNT_ID=.*/AWS_ACCOUNT_ID=444455556666/' "$REC"
+rec_reject j-acct-other "REJECT --join when the record is for another AWS account" 'is for AWS account 444455556666, but these credentials are for 111122223333'
+join_state j-iam-acct; sed -i "s#^export NODE_ROLE_ARN=arn:aws:iam::[0-9]*:#export NODE_ROLE_ARN=arn:aws:iam::999900001111:#" "$IAMF"
+rec_reject j-iam-acct "REJECT --join when iam.env's node role ARN is in another account (the same role name)" 'is not in AWS account 111122223333'
+join_state j-ami-owner 'next(i for i in s["ec2"]["images"] if i["ImageId"] == "ami-0fa002")["OwnerId"] = "999900001111"'
+ami_reject() { # ami_reject <case> <description> <log regex>: refused after the read-only describe-images, with no change
+  local rc=0; su "$1" --join || rc=$?
+  check "$2" 1 "$rc" "$WORK/$1.log" "$3"
+  [ "$(calls "$1" "$MUTATING")" = 0 ] && [ "$(calls "$1" '^ec2 describe-images$')" = 1 ] && [ ! -s "$STUB_KUBECTL_LOG" ]
+  ok "  ... after one read-only describe-images, with no change and no kubectl call" $? "$WORK/$1.log"
+}
+ami_reject j-ami-owner "REJECT --join when the recorded AMI is owned by another account (tags and architecture as built)" "AMI ami-0fa002 is owned by '999900001111', not this run's account 111122223333"
+join_state j-ami-name 'next(i for i in s["ec2"]["images"] if i["ImageId"] == "ami-0fa002")["Name"] = "someone-elses-image"'
+ami_reject j-ami-name "REJECT --join when the recorded AMI's name is not this run's" "AMI ami-0fa002 is named 'someone-elses-image', not this run's"
+join_state j-sts-fail; export FAKE_AWS_FAIL='sts get-caller-identity||ExpiredToken'
+rec_reject j-sts-fail "REJECT --join when the account of the credentials cannot be read" 'could not determine the AWS account of these credentials'
+unset FAKE_AWS_FAIL
 # A NUL byte in a value is dropped by bash's $(...), so RUN_ID=<first half><NUL><second half> would read as the run id.
 join_state j-nul; sed -i "s/^RUN_ID=.*/RUN_ID=${RUNID:0:3}\x00${RUNID:3}/" "$REC"
 [ "$(tr -d '\0' < "$REC" | wc -c)" != "$(wc -c < "$REC")" ]; ok "the NUL record fixture really holds a NUL byte" $?

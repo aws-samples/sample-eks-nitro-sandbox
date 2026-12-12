@@ -280,7 +280,7 @@ for p in sh_src bn_src rv_src vi_src; do
   t "REJECT $p: id= with an empty value" 1 'empty value: id=' "$p" "$WORK/empty-id.lock"
 done
 # Raw records in every reader: a bare CR is a character of its line (not a line end), and an invalid UTF-8 byte
-# in an ignored line is no error.
+# anywhere, even in an ignored comment line, makes every reader refuse the lock.
 sed '/^id=runtime-release$/,/^$/s/^source=.*/source=a\rb/' "$LOCK" > "$WORK/cr-in-value.lock"
 awk -v RS= -v ORS= '{ printf "%s%s", (NR > 1 ? "\r" : ""), $0 } END { printf "\n" }' "$LOCK" > "$WORK/bare-cr-sep.lock"
 { printf '# a comment with an invalid UTF-8 byte \377\n'; cat "$LOCK"; } > "$WORK/bad-utf8.lock"

@@ -801,13 +801,13 @@ echo "== 2d/5 the run's lock and record: clean.sh (R3-FR high, and the late clus
 # A run with a folder in this checkout is locked before any of its resources is read; one whose
 # record names another cluster or Region is refused. Each refusal comes before any AWS call.
 RD="$ISSUE10_RUN_DIR/out/runs/testrun1"; mkdir -p "$RD"
-REC_GOOD=$'RUN_ID=testrun1\nRESOURCE_PREFIX=ubuntu-ami-sample\nNODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng\nNAMESPACE=ubuntu-ami-sample\nCLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\nNODE_ARCH=amd64\nEXTRA_TAG_KEY=\nEXTRA_TAG_VALUE='
+REC_GOOD=$'RUN_ID=testrun1\nRESOURCE_PREFIX=ubuntu-ami-sample\nNODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng\nNAMESPACE=ubuntu-ami-sample\nCLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\nNODE_ARCH=amd64\nEXTRA_TAG_KEY=\nEXTRA_TAG_VALUE=\nAWS_ACCOUNT_ID=111122223333'
 cl_refused() { # cl_refused <case> <description> <log regex> <clean.sh args...>
   local c="$1" why="$2" rx="$3"; shift 3
   st "$c"; two_runs "$FAKE_AWS_STATE"
   rc=0; cl "$c" "$@" || rc=$?
   check "$why" 1 "$rc" "$WORK/$c.log" "$rx"
-  [ "$(calls "$c" .)" = 0 ]; ok "  ... before any AWS call" $?
+  [ "$(calls "$c" '^(?!sts get-caller-identity$)')" = 0 ]; ok "  ... before any AWS call but the read-only sts get-caller-identity" $?
 }
 printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
 CLUSTER_NAME=other-cluster cl_refused cl-othercluster "REJECT clean.sh with CLUSTER_NAME other than the run's record" \
@@ -848,6 +848,21 @@ check "ACCEPT clean.sh when only NODE_ARCH, a key it does not check, is repeated
 printf '%s\n' "${REC_GOOD//testrun1/testrun9}" > "$RD/run-state.env"
 cl_refused cl-otherid "REJECT clean.sh when the record names another run id" \
   'has RUN_ID=testrun9, but this run has RUN_ID=testrun1' --delete-aws-resources --run-id testrun1
+# The record is bound to the AWS account it was made in. Another account's record, a record from before that
+# line existed, and credentials whose account cannot be read are all refused before any deleting call.
+printf '%s\n' "${REC_GOOD/AWS_ACCOUNT_ID=111122223333/AWS_ACCOUNT_ID=444455556666}" > "$RD/run-state.env"
+cl_refused cl-acct-other "REJECT clean.sh of a run recorded in another AWS account" \
+  'is for AWS account 444455556666, but these credentials are for 111122223333' --delete-aws-resources --run-id testrun1
+printf '%s\n' "$REC_GOOD" | grep -v '^AWS_ACCOUNT_ID=' > "$RD/run-state.env"
+cl_refused cl-acct-legacy "REJECT clean.sh of a record that names no AWS account, with the line to add" \
+  'names no AWS account .*add AWS_ACCOUNT_ID=<that 12-digit account> to .*run-state.env and run this again' --delete-aws-resources --run-id testrun1
+[ "$(calls cl-acct-legacy .)" = 0 ]; ok "  ... before any AWS call at all" $?
+printf '%s\n' "$REC_GOOD" > "$RD/run-state.env"
+st cl-sts-fail; two_runs "$FAKE_AWS_STATE"; export FAKE_AWS_FAIL='sts get-caller-identity||ExpiredToken'
+rc=0; cl cl-sts-fail --delete-aws-resources --run-id testrun1 || rc=$?
+check "REJECT clean.sh when the account of the credentials cannot be read" 1 "$rc" "$WORK/cl-sts-fail.log" 'could not determine the AWS account of these credentials'
+[ "$(calls cl-sts-fail "$MUTATING")" = 0 ]; ok "  ... and nothing was deleted" $?
+unset FAKE_AWS_FAIL
 # bash drops a NUL from a $(...) value: RUN_ID=te<NUL>strun1 would read as testrun1. The record is refused whole.
 printf '%s\n' "$REC_GOOD" | sed 's/^RUN_ID=testrun1$/RUN_ID=te\x00strun1/' > "$RD/run-state.env"
 [ "$(tr -d '\0' < "$RD/run-state.env" | wc -c)" != "$(wc -c < "$RD/run-state.env")" ]; ok "the NUL record fixture really holds a NUL byte" $?

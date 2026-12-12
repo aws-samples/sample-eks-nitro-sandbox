@@ -66,6 +66,7 @@ cat > "$STUB/aws" <<'SH'
 printf 'aws %s\n' "$*" >> "$STUB_LOG"
 case "$1 $2" in
   "eks describe-cluster") printf '%s\n' '{"cluster": {"endpoint": "https://EXAMPLE0123.gr7.us-west-2.eks.amazonaws.com"}}' ;;
+  "sts get-caller-identity") echo 111122223333 ;;   # with --query Account --output text, as common.sh asks
   "ec2 describe-images")
     [ "${STUB_AMI_DESCRIBE:-ok}" = ok ] || { echo "An error occurred (UnauthorizedOperation) when calling the DescribeImages operation" >&2; exit 254; }
     case "$*" in *"--image-ids ami-0aa1b2c3d4e5f6789"*) ;; *) echo "STUB aws: describe-images for another AMI: $*" >&2; exit 97 ;; esac
@@ -334,7 +335,7 @@ t() {
 }
 # The run's record, as setup.sh writes it: test.sh acts only on a run this checkout set up.
 RUN_DIR="$ISSUE10_RUN_DIR/out/runs/testrun1"; mkdir -p "$RUN_DIR"
-GOOD_RECORD=$'RUN_ID=testrun1\nRESOURCE_PREFIX=ubuntu-ami-sample\nNODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng\nNAMESPACE=ubuntu-ami-sample\nCLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\nNODE_ARCH=amd64\nEXTRA_TAG_KEY=\nEXTRA_TAG_VALUE=\nAMI_ID=ami-0aa1b2c3d4e5f6789'
+GOOD_RECORD=$'RUN_ID=testrun1\nRESOURCE_PREFIX=ubuntu-ami-sample\nNODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng\nNAMESPACE=ubuntu-ami-sample\nCLUSTER_NAME=example-cluster\nAWS_REGION=us-west-2\nNODE_ARCH=amd64\nEXTRA_TAG_KEY=\nEXTRA_TAG_VALUE=\nAWS_ACCOUNT_ID=111122223333\nAMI_ID=ami-0aa1b2c3d4e5f6789'
 printf '%s\n' "$GOOD_RECORD" > "$RUN_DIR/run-state.env"
 # line <case> <assertion text, a fixed string>: PASS or FAIL, as test.sh printed it for that assertion
 line() { grep -F -- "$2" "$WORK/$1.log" | grep -E '^  (PASS|FAIL)  ' | head -n 1 | awk '{print $1}'; }
@@ -516,7 +517,8 @@ refused() { # refused <case> <description> <log regex> [VAR=value...]
   local c="$1" why="$2" rx="$3"; shift 3
   rc=0; t "$c" "$@" || rc=$?
   check "$why" 1 "$rc" "$WORK/$c.log" "$rx"
-  [ ! -s "$WORK/$c.calls" ]; check "  ... before any kubectl or aws call" 0 $? "$WORK/$c.calls"
+  [ -z "$(grep -v '^aws sts get-caller-identity ' "$WORK/$c.calls" 2>/dev/null)" ]
+  check "  ... before any kubectl or aws call but the read-only sts get-caller-identity" 0 $? "$WORK/$c.calls"
 }
 refused othercluster "REJECT test.sh with CLUSTER_NAME other than the run's record (the late R3 finding)" \
   'has CLUSTER_NAME=example-cluster, but this run has CLUSTER_NAME=other-cluster' CLUSTER_NAME=other-cluster

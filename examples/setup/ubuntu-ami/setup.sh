@@ -145,6 +145,11 @@ if [ "$MODE" = join ]; then
   btf=$(printf '%s' "$ami_json" | json_get 'next((t["Value"] for t in (d["Images"][0].get("Tags", []) if d.get("Images") else []) if t["Key"] == "BtfValidated"), "")')
   ami_arch=$(printf '%s' "$ami_json" | json_get 'd["Images"][0].get("Architecture", "") if d.get("Images") else ""')
   ami_arch_matches "$ami_arch" || die "AMI $AMI_ID is '${ami_arch:-unknown}' but NODE_ARCH=$NODE_ARCH; --join refuses it. Nothing was changed."
+  # The AMI is this run's own image in the record's account, by the same response: OwnerId and Name.
+  ami_owner=$(printf '%s' "$ami_json" | json_get 'd["Images"][0].get("OwnerId", "") if d.get("Images") else ""')
+  ami_name=$(printf '%s' "$ami_json" | json_get 'd["Images"][0].get("Name", "") if d.get("Images") else ""')
+  [ "$ami_owner" = "$AWS_ACCOUNT_ID" ] || die "AMI $AMI_ID is owned by '${ami_owner:-unknown}', not this run's account $AWS_ACCOUNT_ID; --join refuses it. Nothing was changed."
+  [ "$ami_name" = "$AMI_NAME" ] || die "AMI $AMI_ID is named '${ami_name:-unknown}', not this run's $AMI_NAME; --join refuses it. Nothing was changed."
   [ "$btf" = true ] || die "AMI $AMI_ID does not carry BtfValidated=true: no fresh instance from it has passed verification, so --join will not join it. Nothing was changed."
   check_instance_types NODE_INSTANCE_TYPE
   require_kube_context

@@ -339,7 +339,7 @@ def handle(state, service, op, sub, opts):
         # real one is (ami-0fa002 for the second image), so setup.sh's ^ami-[0-9a-f]+$ checks hold.
         if op == "create-image":
             n = len(e["images"]) + 1
-            img = {"ImageId": f"ami-0fa{n:03d}", "Name": one(opts, "name"), "State": "pending", "Reads": 0,
+            img = {"ImageId": f"ami-0fa{n:03d}", "Name": one(opts, "name"), "OwnerId": a, "State": "pending", "Reads": 0,
                    "PendingReads": state.get("image", {}).get("pending_reads", 0),
                    "Final": state.get("image", {}).get("final", "available"), "Tags": [],
                    "Architecture": os.environ.get("FAKE_AWS_IMAGE_ARCH", "x86_64")}
