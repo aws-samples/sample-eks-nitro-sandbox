@@ -346,7 +346,11 @@ Every coding CLI can drive a browser two ways, and the pod sets both up at every
   drives Chromium builds, not an Electron app, so the image keeps both browsers: the headless shell
   (about 300 MB) for Playwright and terminal-browser's own (about 330 MB). Its release tarball is pinned
   and checked against its SHA-256 and unpacked under `/opt/terminal-browser`; the installer script is not
-  used. Telemetry is off (`TERMINAL_BROWSER_NO_TELEMETRY=1`).
+  used. Telemetry is off (`TERMINAL_BROWSER_NO_TELEMETRY=1`). Chromium's own sandbox needs
+  unprivileged user namespaces or a root-owned setuid helper, and the pod has neither: the sandbox's
+  guest kernel allows no user namespaces, and the `rex` container may not gain privileges. The image
+  sets `ELECTRON_DISABLE_SANDBOX=1`, so terminal-browser's Chromium starts without that inner sandbox,
+  as Playwright's does by default. The boundary around both browsers is the pod's Nitro sandbox.
 
 What each CLI gets:
 
@@ -542,9 +546,10 @@ memory limit equal to the request. With five CLIs working at once, each building
 Python with pytest, Rust with cargo, Java with Maven, and Node.js with npm), the pod used about 1.7
 cores on average and peaked near 4 cores, so at 2 CPU builds that overlap take longer. Its processes
 stayed under about 2 GiB of memory with all five. The rest of the default is for the browsers
-([Browser tools](#browser-tools-for-the-coding-clis)): a Chromium takes a few hundred MB per page, and
-the Rex server, its page cache and the agents' own memory already take about 3.5 GiB of a 4Gi pod,
-so one browser open beside the agents does not fit in 4Gi. A developer who runs one or two CLIs and no
+([Browser tools](#browser-tools-for-the-coding-clis)): terminal-browser with one page open takes
+about 700 MB and a headless Playwright page a few hundred MB, and the Rex server, its page cache and
+the agents' own memory already take about 3.5 GiB of a 4Gi pod, so a browser open beside the agents
+does not fit in 4Gi. A developer who runs one or two CLIs and no
 browser can set `POD_MEMORY=4Gi`. A larger JVM or Rust build uses more than the default leaves.
 
 A sandbox is sized when it boots and cannot be resized in place, and the node reserves the pod's

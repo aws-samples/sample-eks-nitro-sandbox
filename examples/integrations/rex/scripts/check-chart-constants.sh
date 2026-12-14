@@ -129,7 +129,8 @@ for s in "$scratch4/cl/skills/terminal-browser" "$scratch4/home/.kiro/skills/ter
 done
 [[ "$(cat "$scratch4/home/.kiro/skills/rex/SKILL.md" 2>/dev/null)" == 'rex skill' ]] || fail "the Rex skill is not in Kiro CLI's skills folder"
 grep -q 'sha256sum -c' "$df" && grep -q '^ARG TB_SHA256_AMD64=[0-9a-f]\{64\}$' "$df" && grep -q '^ARG TB_SHA256_ARM64=[0-9a-f]\{64\}$' "$df" &&
-  grep -q 'terminal-browser-linux-\$a.tar.gz' "$df" && grep -q '^ENV TERMINAL_BROWSER_NO_TELEMETRY=1$' "$df" ||
+  grep -q 'terminal-browser-linux-\$a.tar.gz' "$df" && grep -q '^ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1$' "$df" &&
+  grep -q 'TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|' "$ep" ||
   fail "the Dockerfile does not install a pinned, checked terminal-browser with telemetry off"
 ! grep -q 'terminal-browser.sh/install"\|install | *bash' "$df" || fail "the Dockerfile runs terminal-browser's installer script"
 grep -q 'pw-mcp.sh /opt/rex/pw-mcp' "$df" && grep -q 'rex-browser.sh /opt/rex/' "$df" && grep -q '^/opt/rex/rex-browser.sh$' "$ep" ||

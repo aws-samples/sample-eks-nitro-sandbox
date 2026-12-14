@@ -142,7 +142,13 @@ RUN case "$TARGETARCH" in amd64) a=x64 s=$TB_SHA256_AMD64 ;; arm64) a=arm64 s=$T
     chmod -R a+rX /opt/terminal-browser; \
     if ldd /opt/terminal-browser/electron/pixel | grep 'not found'; then exit 1; fi; \
     test "$(terminal-browser --version)" = "terminal-browser v${TB_VERSION}"
-ENV TERMINAL_BROWSER_NO_TELEMETRY=1
+# Chromium's own sandbox needs unprivileged user namespaces or a root-owned setuid helper. The pod has
+# neither: the sandbox's guest kernel allows no user namespaces, and the container may not gain
+# privileges (allowPrivilegeEscalation: false), so Electron aborts at start. ELECTRON_DISABLE_SANDBOX
+# starts it without that inner sandbox, as Playwright starts its Chromium by default; the boundary is
+# the pod's Nitro sandbox. It is in the image, not set per command, because terminal-browser starts the
+# browser in a new Rex pane, which gets the server's environment, not the caller's.
+ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1
 
 # Kiro CLI, pinned, checked against the SHA-256 in its release manifest. It signs in with the
 # developer's own Kiro account, not through Amazon Bedrock.
