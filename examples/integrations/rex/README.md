@@ -88,6 +88,13 @@ everywhere.
   developers in one namespace are two releases, each with its own volume and files.
 - **One image for every developer.** Every developer's pod runs the same image as the user `rex`
   (uid 1000), with `HOME=/home/rex`, so every SSH login is `rex@...`.
+- **Every login and pane opens in `/workspace`.** `HOME` is local to the pod and empty on each
+  start, while `/workspace` is on S3 Files and is where Claude Code's folder trust is recorded, so
+  a login shell that starts in `HOME` moves to `/workspace`
+  ([`image/profile.sh`](image/profile.sh)). Rex runs a pane's command through that login shell, so
+  `rex new` and `rex new -- claude` open there too, and `claude` opens without the trust question.
+  A pane given another folder (`rex new --cwd DIR`) stays in it. Asking for `--cwd ~` also lands in
+  `/workspace`, because a shell cannot tell that from the default.
 - **The toolchain is one file.** [`image/mise.toml`](image/mise.toml) pins every language and
   build tool, and Claude Code, Codex, OpenCode, Pi and Oh My Pi. The Dockerfile pins the rest:
   Rex, Kiro CLI, the Docker CLI and Buildx. The image is tagged by a hash of the files in `image/`.
