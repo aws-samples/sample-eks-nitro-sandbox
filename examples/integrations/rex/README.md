@@ -899,11 +899,21 @@ What you provide:
 **Step 1: Install the add-on, if your cluster does not have it.** First check, since another
 workload may have one: `aws eks list-addons --cluster-name <CLUSTER_NAME>` lists `external-dns`
 when the add-on is there, and `kubectl get deploy -A -l app.kubernetes.io/name=external-dns`
-finds an install that is not the add-on. Without either, `expose.sh` stops with the commands. This
-block is from a separate run, made before the add-on was installed:
+finds an install that is not the add-on. Without either, `expose.sh` stops and points to this
+step. This block and the next are from a separate run of the page, the first made before the
+add-on was installed:
 
 ```text
 ERROR: ExternalDNS is not installed on sandbox-demo. This blueprint does not install a shared controller. Install the external-dns add-on once, with the steps on the page (Optional: an address for Rex for iOS), then run this again.
+```
+
+When ExternalDNS is installed some other way, `expose.sh` stops too, and prints that install's
+settings; this blueprint uses only the add-on. Here the other install was a stand-in Deployment
+carrying ExternalDNS's labels and arguments:
+
+```text
+  rex-i322/rexi322-edns-stub: --policy=upsert-only --domain-filter=<DOMAIN> --txt-owner-id=someone-else --source=service
+ERROR: ExternalDNS is installed on sandbox-demo, but not as the EKS add-on external-dns (above: its --policy, --domain-filter and --txt-owner-id). This blueprint uses only the add-on, and does not change or add to another install. Use scripts/connect.sh (kubectl port-forward) instead, or ask the install's owner.
 ```
 
 The add-on gets an EKS Pod Identity role that may change records in your one zone and list
@@ -972,7 +982,9 @@ port 22 only. Run `expose.sh` again with other addresses to replace them.
 SOURCE_RANGES=<IP_1>/32,<IP_2>/32 DOMAIN=<DOMAIN> HOSTED_ZONE_ID=<HOSTED_ZONE_ID> ./scripts/expose.sh
 ```
 
-`<DOMAIN>`, `<TXT_OWNER_ID>`, `<IP_1>`, `<IP_2>` and `<NLB_NAME>` replace the run's values:
+`<DOMAIN>`, `<TXT_OWNER_ID>`, `<IP_1>`, `<IP_2>` and `<NLB_NAME>` replace the run's values. The blocks of
+this section, except Step 3's, and the clean up below come from a second run of the page, after
+a review changed these checks:
 
 ```text
 == 1/3 checks: the zone, ExternalDNS and the name
@@ -985,7 +997,7 @@ SOURCE_RANGES=<IP_1>/32,<IP_2>/32 DOMAIN=<DOMAIN> HOSTED_ZONE_ID=<HOSTED_ZONE_ID
     tcp	22	22	<IP_1>/32
     tcp	22	22	<IP_2>/32
 == 3/3 the record, made by ExternalDNS
-  records for dev1.<DOMAIN>: a-dev1.<DOMAIN>.	TXT dev1.<DOMAIN>.	A
+  records for dev1.<DOMAIN>: a-dev1.<DOMAIN>. TXT, dev1.<DOMAIN>. A
 In Rex for iOS (or Rex for Mac), add the host ssh://rex@dev1.<DOMAIN>
 The name resolves once the load balancer is active. Only <IP_1>/32,<IP_2>/32 can open a connection to port 22; sshd accepts only the developer's key.
 ```
@@ -997,18 +1009,18 @@ script stops before it makes anything when ExternalDNS is set up differently, as
 add-on's defaults (a separate run):
 
 ```text
-ERROR: the external-dns add-on of sandbox-demo has policy=upsert-only, domainFilters=<DOMAIN>, managedRecordTypes=A,AAAA,CNAME, txtOwnerId=<TXT_OWNER_ID>. The public address needs policy=sync, a domain filter that covers <DOMAIN>, managedRecordTypes=A and a txtOwnerId. It is shared by other workloads, so this script does not change it. Ask its owner to update it, or use scripts/connect.sh (kubectl port-forward) instead.
+ERROR: the external-dns add-on of sandbox-demo has policy=upsert-only, domainFilters=<DOMAIN>, managedRecordTypes=A,AAAA,CNAME, txtOwnerId=<TXT_OWNER_ID>. The public address needs policy=sync, a domain filter that covers dev1.<DOMAIN>, managedRecordTypes=A, a txtOwnerId and no other settings that change what it manages. It is shared by other workloads, so this script does not change it. Ask its owner to update it, or use scripts/connect.sh (kubectl port-forward) instead.
 ```
 
 and when `<DEVELOPER>.<DOMAIN>` already exists and is not ExternalDNS's, which ExternalDNS would
 skip without a word at its default log level (a separate run, with a record made by hand):
 
 ```text
-ERROR: dev1.<DOMAIN> already exists in hosted zone <HOSTED_ZONE_ID> and its ownership record does not name ExternalDNS owner <TXT_OWNER_ID>. ExternalDNS would skip it without a message, so no address would be made. Use another DEVELOPER name, or remove the record if it is yours.
+ERROR: dev1.<DOMAIN> already exists in hosted zone <HOSTED_ZONE_ID> and its ownership record does not name ExternalDNS owner <TXT_OWNER_ID> and Service rex-i322/rex-dev1-ssh-public. ExternalDNS would skip it without a message, or it points at another load balancer. Use another DEVELOPER name, or remove the record if it is yours.
 ```
 
 **Step 3: Connect.** In Rex for iOS, add the host `expose.sh` prints, with a developer key.
-Below, the SSH client runs in a pod of the cluster, which reaches the internet from the address
+Below (from the first run of the page), the SSH client runs in a pod of the cluster, which reaches the internet from the address
 `<IP_3>`, and connects to `rex@dev1.<DOMAIN>` through the public name and the load balancer. With
 `SOURCE_RANGES=<IP_3>/32`, a key in the developer's list logs in as `rex` and a key that is not
 in it is refused. With `SOURCE_RANGES` set back to two other addresses, the connection does not
