@@ -10,6 +10,13 @@ require_helm4
 preflight
 rc=0
 domain="$(state_get EXPOSE_DOMAIN_$DEVELOPER)" zone="$(state_get EXPOSE_ZONE_ID_$DEVELOPER)" dns="$(state_get EXPOSE_NLB_DNS_$DEVELOPER)"
+# With no record at all in the state file (another checkout, or a deleted state file), the release's own
+# values say whether it is exposed.
+if ! grep -q "^EXPOSE_DOMAIN_$DEVELOPER=" "$STATE_FILE" 2>/dev/null && [[ "$(ns_label "$NAMESPACE")" == "$SAMPLE" ]] &&
+    release_present "$DEVELOPER"; then
+  vals="$(hm get values "$DEVELOPER" --output json)" || { skip "could not read release $DEVELOPER's values"; exit 1; }
+  [[ "$(jq -r '.expose.enabled // false' <<<"$vals")" != true ]] || domain="$(jq -r '.expose.domain' <<<"$vals")"
+fi
 if [[ -z "$domain" ]]; then echo "  nothing is exposed (expose.sh has not run, or unexpose.sh already ran)"; exit 0; fi
 HOST="$DEVELOPER.$domain"
 
@@ -24,7 +31,8 @@ if [[ "$label" == "$SAMPLE" ]] && release_present "$DEVELOPER"; then
   # The exposure goes back into the state file if the upgrade does not happen, whatever stops it.
   trap 'state_put EXPOSE_DOMAIN_$DEVELOPER "$domain"; state_put EXPOSE_RANGES_$DEVELOPER "$rng"' EXIT
   state_put EXPOSE_DOMAIN_$DEVELOPER ""; state_put EXPOSE_RANGES_$DEVELOPER ""
-  helm_set "$([[ "$mode" == Suspended ]] && echo true || echo false)" ||
+  # The release keeps all its other values (--reuse-values), so this needs no key file and no image.
+  hm_upgrade --reuse-values --set expose.enabled=false --set "suspended=$([[ "$mode" == Suspended ]] && echo true || echo false)" >/dev/null ||
     die "helm could not unset expose on release $DEVELOPER (above)"
   trap - EXIT
   for _ in $(seq 1 60); do kc_present service "$SANDBOX-ssh-public" -n "$NAMESPACE" || break; sleep 5; done
@@ -47,6 +55,9 @@ if [[ -n "$dns" ]]; then
 fi
 
 # ExternalDNS removes the records on its next pass (the add-on's interval is a minute by default).
+if [[ -z "$zone" ]]; then
+  skip "the state file does not say which hosted zone holds $HOST; check that its records are gone"; exit 1
+fi
 for _ in $(seq 1 30); do
   left="$(aws route53 list-resource-record-sets --hosted-zone-id "$zone" \
     --query "ResourceRecordSets[?Name=='$HOST.' || Name=='a-$HOST.' || Name=='aaaa-$HOST.'].[Name,Type]" --output text)" ||

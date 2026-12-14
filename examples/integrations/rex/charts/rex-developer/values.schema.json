@@ -11,15 +11,17 @@
   "properties": {
     "name": {
       "type": "string",
-      "description": "Lower case letters, digits and dashes; starts with a letter, ends with a letter or digit; 1 to 22 characters. Not rex-platform, the platform release's name.",
+      "description": "Lower case letters, digits and dashes; starts with a letter, ends with a letter or digit; 1 to 22 characters. Not rex-platform or gateway, and not ending in -ssh, -ssh-public or -ssh-keys, whose objects would share names with the platform's or another developer's.",
       "pattern": "^[a-z]([a-z0-9-]{0,20}[a-z0-9])?$",
       "not": {
-        "const": "rex-platform"
+        "pattern": "^(rex-platform|gateway)$|-ssh(-public|-keys)?$"
       }
     },
     "image": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]*$",
+      "description": "An image reference: no space, quote or #."
     },
     "s3files": {
       "type": "object",
@@ -118,7 +120,7 @@
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/]+={0,3}( [^\\r\\n]*)?$"
+        "pattern": "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/]+={0,3}( [ -~]*)?$"
       }
     },
     "suspended": {

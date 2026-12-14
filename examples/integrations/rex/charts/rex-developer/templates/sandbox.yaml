@@ -36,7 +36,7 @@ spec:
         # session sockets there. root owns the directory, so changing its mode needs no capability; the
         # leading 0 clears the setgid bit. It runs once, before the other containers, from the same image.
         - name: tmp-sticky
-          image: {{ .Values.image }}
+          image: {{ .Values.image | quote }}
           command: ["chmod", "01777", "/tmp"]
           securityContext:
             runAsUser: 0
@@ -71,7 +71,7 @@ spec:
             - {name: docker-config, mountPath: /root/.docker}
       containers:
         - name: rex
-          image: {{ .Values.image }}
+          image: {{ .Values.image | quote }}
           env:
             # Every coding CLI that can calls the blueprint's AI gateway, inside the cluster, by model name
             # (charts/rex-platform/values.yaml). The pod has no AWS credentials of its own.

@@ -10,6 +10,9 @@ require_helm4
 require_runtimeclass
 require_namespace
 if release_present "$DEVELOPER"; then
+  # A release whose install failed or never finished is not a running developer.
+  [[ "$RELEASE_STATUS" == deployed ]] ||
+    die "release $DEVELOPER is $RELEASE_STATUS, not deployed; run stop.sh, then start.sh"
   echo "  release $DEVELOPER exists; stop.sh uninstalls it, suspend.sh and resume.sh change its pod"; exit 0
 fi
 volume_ok || true   # a volume that is not this blueprint's stops the script here; absent is the normal case

@@ -6,6 +6,10 @@ scripts/check-chart-constants.sh fails when the two differ.
 
 {{/* Cross-field rules the schema cannot express. */}}
 {{- define "rex.validate" -}}
+{{- /* The release is named after the developer, so another developer's or the platform's release cannot be replaced. helm lint has no real release, so it is not checked there. */ -}}
+{{- if and (or .Release.IsInstall .Release.IsUpgrade) (ne .Release.Name .Values.name) -}}
+{{- fail (printf "the release must be named after the developer: release %q, values.name %q" .Release.Name .Values.name) -}}
+{{- end -}}
 {{- if .Values.expose.enabled -}}
 {{- if not .Values.expose.sourceRanges -}}{{- fail "expose.enabled=true needs expose.sourceRanges, such as [203.0.113.10/32]" -}}{{- end -}}
 {{- if not .Values.expose.domain -}}{{- fail "expose.enabled=true needs expose.domain, a zone external-dns manages" -}}{{- end -}}

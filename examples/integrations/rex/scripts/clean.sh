@@ -55,6 +55,14 @@ if [[ "$label" == "$SAMPLE" || "$label" == ABSENT ]]; then
       and .metadata.name == "rex-\($ns)-\(.metadata.annotations["meta.helm.sh/release-name"])") | .metadata.name' <<<"$pvs"); do
     kc delete pv "$pv" --wait=true --timeout=120s || { skip "volume $pv"; rc=1; }
   done
+  # Anything still marked and claimed in this namespace (an older version's volume with no Helm
+  # annotations, or a lookup above that failed) is reported, not deleted, and leaves the clean up incomplete.
+  if left="$(kc get pv -l app.kubernetes.io/part-of="$SAMPLE" -o json | jq -r --arg ns "$NAMESPACE" \
+      '[.items[] | select(.spec.claimRef.namespace == $ns) | .metadata.name] | join(" ")')"; then
+    [[ -z "$left" ]] || { skip "volumes $left carry the mark and a claim in $NAMESPACE but are not a release's; left as they are"; rc=1; }
+  else
+    skip "could not list the volumes again"; rc=1
+  fi
 fi
 
 say "4/7 the Pod Identity association and the role"

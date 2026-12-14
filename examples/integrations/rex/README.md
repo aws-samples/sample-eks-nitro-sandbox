@@ -331,7 +331,9 @@ stays `Released`, still pointing at the old claim, and the new claim never binds
 wait (five minutes for each wait for the pod to go, fifteen for each wait for it to come back and
 be Ready), and exit non-zero when the change does not happen in time. Run a second time, each one changes nothing:
 `stop.sh` says the release is not installed, `start.sh` says the release exists, and `suspend.sh` and
-`resume.sh` say the `Sandbox` is already suspended or already running.
+`resume.sh` say the `Sandbox` is already suspended or already running. A release whose install
+failed or never finished (for example an image that cannot start, past the 15-minute wait) is not
+reported as started: `start.sh` stops and says to run `stop.sh`, then `start.sh`.
 `connect.sh` and `expose.sh` stop while the `Sandbox` is suspended, since there is no pod to reach.
 
 While the pod is stopped or suspended, its compute is not billed. These still are:
@@ -422,7 +424,7 @@ fd = "10.5.2"
 | [`scripts/connect.sh`](scripts/connect.sh) | `kubectl port-forward` to sshd on `127.0.0.1` |
 | [`scripts/expose.sh`](scripts/expose.sh), [`scripts/unexpose.sh`](scripts/unexpose.sh), [`scripts/external-dns.sh`](scripts/external-dns.sh) | Optional: set and unset `expose` on the release, and the ExternalDNS checks |
 | [`scripts/clean.sh`](scripts/clean.sh) | Removes everything the blueprint created |
-| [`scripts/check-chart-constants.sh`](scripts/check-chart-constants.sh) | No cluster: fails when the old user name is used, or when the chart's home directory and the image's `HOME` differ |
+| [`scripts/check-chart-constants.sh`](scripts/check-chart-constants.sh) | No cluster, run by hand before a change goes in: fails when the old user name is used, when the chart's home directory and the image's `HOME` differ or the rendered Sandbox does not mount it, or when the scripts, `deploy/`, `image/` or the charts spell `/home/...` a second time |
 | [`rex-state-on-s3-files.md`](rex-state-on-s3-files.md) | Why Rex's state is copied rather than kept on S3 Files |
 
 ## Configuration
@@ -435,7 +437,7 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 |---|---|---|
 | `CLUSTER_NAME`, `AWS_REGION` | `sandbox-demo`, `us-west-2` | The cluster, as on the home page |
 | `NAMESPACE` | `rex` | The blueprint's namespace: the developers' releases and the gateway |
-| `DEVELOPER` | `dev1` | The developer's name, and the name of their Helm release: the `Sandbox` is `rex-<DEVELOPER>`. Lower case letters, digits and dashes, starting with a letter, 22 characters at most. |
+| `DEVELOPER` | `dev1` | The developer's name, and the name of their Helm release: the `Sandbox` is `rex-<DEVELOPER>`. Lower case letters, digits and dashes, starting with a letter, 22 characters at most; not `rex-platform` or `gateway`, and not ending in `-ssh`, `-ssh-public` or `-ssh-keys`. |
 | `SSH_PUBLIC_KEY_FILE` | `~/.ssh/id_ed25519.pub` | The public keys that may log in, one per line; the private keys stay on your devices |
 | `POD_CPU`, `POD_MEMORY` | `2`, `4Gi` | The pod's size ([Pod size](#pod-size)) |
 | `DEFAULT_MODEL` | `sonnet` | The model Claude Code, Pi, Oh My Pi and OpenCode start on: `opus`, `sonnet` or `haiku` |
@@ -579,8 +581,7 @@ Rex's resume rules in `init.lua` have a mistake.
 
 The scripts read `.env`. The `kubectl` commands below use the default namespace `rex` and the
 default developer `dev1`, whose pod is `rex-dev1`; if you changed `NAMESPACE` or `DEVELOPER`,
-replace them. The output on this page comes from a run that used the namespace `rex-i322`, and
-the blocks show it as that run printed it.
+replace them.
 
 **Step 1: Configure `.env` and run setup.** `setup.sh` checks Helm, the cluster and the shared
 installs, creates the namespace and the S3 Files workspace with the developer's access point,
@@ -628,9 +629,9 @@ helm list -n rex
 
 ```text
 NAME        	NAMESPACE	REVISION	UPDATED                                	STATUS  	CHART              	APP VERSION
-dev1        	rex-i322 	6       	2026-12-14 05:18:46.584860786 +0000 UTC	deployed	rex-developer-0.1.0	1.0.1  
-dev2        	rex-i322 	1       	2026-12-14 05:21:06.731184721 +0000 UTC	deployed	rex-developer-0.1.0	1.0.1  
-rex-platform	rex-i322 	2       	2026-12-14 05:20:51.94403247 +0000 UTC 	deployed	rex-platform-0.1.0 	1.0.1  
+dev1        	rex      	1       	2026-12-14 13:58:09.313456502 +0000 UTC	deployed	rex-developer-0.1.0	1.0.1  
+dev2        	rex      	1       	2026-12-14 14:03:56.743442072 +0000 UTC	deployed	rex-developer-0.1.0	1.0.1  
+rex-platform	rex      	2       	2026-12-14 14:03:40.84905529 +0000 UTC 	deployed	rex-platform-0.1.0 	1.0.1  
 ```
 
 To add a second developer to the same namespace, run `DEVELOPER=dev2 ./scripts/setup.sh` with
@@ -785,9 +786,11 @@ The pod was Ready in under half a minute because the node already had the image.
 ./scripts/suspend.sh
 ```
 
+Abridged:
+
 ```text
-2026-12-14T05:48:42Z Sandbox rex-dev1 set to Suspended
-2026-12-14T05:48:47Z pod rex-dev1 is gone after 8 s; Sandbox kept, claim workspace-rex-dev1 Bound, volume rex-rex-i322-dev1 Bound
+2026-12-14T14:10:46Z Sandbox rex-dev1 set to Suspended
+2026-12-14T14:10:51Z pod rex-dev1 is gone after 11 s; Sandbox kept, claim workspace-rex-dev1 Bound, volume rex-rex-dev1 Bound
 ```
 
 The developer's pod is gone; the `Sandbox`, the claim and the volume stay. To bring it back:
@@ -799,9 +802,9 @@ The developer's pod is gone; the `Sandbox`, the claim and the volume stay. To br
 Abridged (`<NODE>` stands for the node's name):
 
 ```text
-2026-12-14T05:48:55Z Sandbox rex-dev1 set to Running
-2026-12-14T05:49:18Z pod rex-dev1 is Ready 26 s after the Sandbox was set to Running, on node <NODE>
-[rex-pod 05:49:05] restored 11 files (72 KiB) from /workspace/.rex-data
+2026-12-14T14:11:04Z Sandbox rex-dev1 set to Running
+2026-12-14T14:11:29Z pod rex-dev1 is Ready 30 s after the Sandbox was set to Running, on node <NODE>
+[rex-pod 14:11:15] restored 7 files (52 KiB) from /workspace/.rex-data
 ```
 
 `rex ls` lists the same session again.
@@ -897,28 +900,16 @@ What you provide:
 |---|---|
 | `policy: sync` | The add-on's default is `upsert-only`, which leaves the record pointing at a deleted load balancer after `unexpose.sh`. |
 | `domainFilters` covering `<DOMAIN>` | ExternalDNS considers only those zones. |
-| `managedRecordTypes: ["A"]` | The load balancer is IPv4 only. By default ExternalDNS also writes an `AAAA` alias for it. |
+| `managedRecordTypes: ["A"]` | The load balancer is IPv4 only. The add-on's default also manages `AAAA` and `CNAME` records. |
 | a `txtOwnerId` | ExternalDNS marks the records it owns with it, and `expose.sh` reads it for the name check below. |
 
 **Step 1: Install the add-on, if your cluster does not have it.** First check, since another
 workload may have one: `aws eks list-addons --cluster-name <CLUSTER_NAME>` lists `external-dns`
 when the add-on is there, and `kubectl get deploy -A -l app.kubernetes.io/name=external-dns`
-finds an install that is not the add-on. Without either, `expose.sh` stops and points to this
-step. This block and the next are from a separate run of the page, the first made before the
-add-on was installed:
-
-```text
-ERROR: ExternalDNS is not installed on sandbox-demo. This blueprint does not install a shared controller. Install the external-dns add-on once, with the steps on the page (Optional: an address for Rex for iOS), then run this again.
-```
-
-When ExternalDNS is installed some other way, `expose.sh` stops too, and prints that install's
-settings; this blueprint uses only the add-on. Here the other install was a stand-in Deployment
-carrying ExternalDNS's labels and arguments:
-
-```text
-  rex-i322/rexi322-edns-stub: --policy=upsert-only --domain-filter=<DOMAIN> --txt-owner-id=someone-else --source=service
-ERROR: ExternalDNS is installed on sandbox-demo, but not as the EKS add-on external-dns (above: its --policy, --domain-filter and --txt-owner-id). This blueprint uses only the add-on, and does not change or add to another install. Use scripts/connect.sh (kubectl port-forward) instead, or ask the install's owner.
-```
+finds an install that is not the add-on. When the add-on is missing, `expose.sh` stops, points to
+this step and exits non-zero. When ExternalDNS is installed some other way, it stops too, prints
+that install's `--policy`, `--domain-filter` and `--txt-owner-id`, and exits non-zero: this
+blueprint uses only the add-on.
 
 The add-on gets an EKS Pod Identity role that may change records in your one zone and list
 zones and records, and nothing else. It is not `AmazonRoute53FullAccess`, the managed policy the
@@ -946,17 +937,20 @@ add-on's catalog entry recommends. Here is
 ```
 
 Fill in your zone, domain and a unique owner ID, then create the role, its association and the
-add-on (from this folder, with the values of your `.env`):
+add-on (from this folder, with the values of your `.env`). `EDNS_ROLE` is the role's name, the
+one `clean.sh` looks for; its default is `rex-external-dns-<CLUSTER_NAME>`:
 
 ```bash
-sed "s|<HOSTED_ZONE_ID>|$HOSTED_ZONE_ID|" deploy/external-dns-policy.json > ../../../tmp/rex/external-dns-policy.json
+EDNS_ROLE="${EDNS_ROLE:-rex-external-dns-$CLUSTER_NAME}"
+mkdir -p ../../../tmp/rex
+sed "s|<HOSTED_ZONE_ID>|${HOSTED_ZONE_ID##*/}|" deploy/external-dns-policy.json > ../../../tmp/rex/external-dns-policy.json
 sed -e "s|<DOMAIN>|$DOMAIN|" -e "s|<TXT_OWNER_ID>|rex-$CLUSTER_NAME|" deploy/external-dns-config.json > ../../../tmp/rex/external-dns-config.json
-aws iam create-role --role-name "rex-external-dns-$CLUSTER_NAME" --assume-role-policy-document file://deploy/pod-identity-trust.json \
+aws iam create-role --role-name "$EDNS_ROLE" --assume-role-policy-document file://deploy/pod-identity-trust.json \
   --tags Key=ManagedBy,Value=rex Key=auto-delete,Value=no
-aws iam put-role-policy --role-name "rex-external-dns-$CLUSTER_NAME" --policy-name external-dns \
+aws iam put-role-policy --role-name "$EDNS_ROLE" --policy-name external-dns \
   --policy-document file://../../../tmp/rex/external-dns-policy.json
 aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace external-dns \
-  --service-account external-dns --role-arn "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/rex-external-dns-$CLUSTER_NAME" \
+  --service-account external-dns --role-arn "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/$EDNS_ROLE" \
   --tags ManagedBy=rex,auto-delete=no
 aws eks create-addon --cluster-name "$CLUSTER_NAME" --addon-name external-dns --addon-version v0.24.0-eksbuild.2 \
   --configuration-values file://../../../tmp/rex/external-dns-config.json --tags ManagedBy=rex,auto-delete=no
@@ -986,70 +980,32 @@ port 22 only. Run `expose.sh` again with other addresses to replace them.
 SOURCE_RANGES=<IP_1>/32,<IP_2>/32 DOMAIN=<DOMAIN> HOSTED_ZONE_ID=<HOSTED_ZONE_ID> ./scripts/expose.sh
 ```
 
-`<DOMAIN>`, `<TXT_OWNER_ID>`, `<IP_1>`, `<IP_2>` and `<NLB_NAME>` replace the run's values. The blocks of
-this section, except Step 3's, and the clean up below come from a second run of the page, after
-a review changed these checks:
+The last lines (abridged; your zone and addresses in place of `<DOMAIN>`, `<IP_1>` and `<IP_2>`):
 
 ```text
-== 1/3 checks: the zone, ExternalDNS and the name
-  ExternalDNS: the external-dns add-on of sandbox-demo, policy=sync, domainFilters=<DOMAIN>, managedRecordTypes=A, txtOwnerId=<TXT_OWNER_ID> (read, not changed)
-  dev1.<DOMAIN> does not exist in the zone yet
-== 2/3 the Network Load Balancer
-  <NLB_NAME>
-  state: active
-  inbound rules of its security group:
-    tcp	22	22	<IP_1>/32
-    tcp	22	22	<IP_2>/32
 == 3/3 the record, made by ExternalDNS
   records for dev1.<DOMAIN>: a-dev1.<DOMAIN>. TXT, dev1.<DOMAIN>. A
 In Rex for iOS (or Rex for Mac), add the host ssh://rex@dev1.<DOMAIN>
 The name resolves once the load balancer is active. Only <IP_1>/32,<IP_2>/32 can open a connection to port 22; sshd accepts only the developer's key.
 ```
 
-ExternalDNS made two records, the `A` alias and its `TXT` ownership record, `a-dev1.<DOMAIN>`,
-which names this install's owner ID; with `managedRecordTypes: ["A"]` there is no `AAAA`. The
-name answers once the load balancer is active, about two minutes after the Service is made. The
-script stops before it makes anything when ExternalDNS is set up differently, as here with the
-add-on's defaults (a separate run):
+ExternalDNS makes two records, the `A` alias and its `TXT` ownership record, `a-dev1.<DOMAIN>`,
+which names this install's owner ID; with `managedRecordTypes: ["A"]` there is no `AAAA`. The name
+answers once the load balancer is active, about two minutes after the Service is made. Before it
+makes anything, `expose.sh` stops, says why and exits non-zero when the add-on is set up
+differently (for example with its default `policy: upsert-only`), and when `dev1.<DOMAIN>` already
+exists in the zone and its ownership record does not name this install and this Service:
+ExternalDNS would skip such a name without a word at its default log level.
 
-```text
-ERROR: the external-dns add-on of sandbox-demo has policy=upsert-only, domainFilters=<DOMAIN>, managedRecordTypes=A,AAAA,CNAME, txtOwnerId=<TXT_OWNER_ID>. The public address needs policy=sync, a domain filter that covers dev1.<DOMAIN>, managedRecordTypes=A, a txtOwnerId and no other settings that change what it manages. It is shared by other workloads, so this script does not change it. Ask its owner to update it, or use scripts/connect.sh (kubectl port-forward) instead.
-```
-
-and when `<DEVELOPER>.<DOMAIN>` already exists and is not ExternalDNS's, which ExternalDNS would
-skip without a word at its default log level (a separate run, with a record made by hand):
-
-```text
-ERROR: dev1.<DOMAIN> already exists in hosted zone <HOSTED_ZONE_ID> and its ownership record does not name ExternalDNS owner <TXT_OWNER_ID> and Service rex-i322/rex-dev1-ssh-public. ExternalDNS would skip it without a message, or it points at another load balancer. Use another DEVELOPER name, or remove the record if it is yours.
-```
-
-**Step 3: Connect.** In Rex for iOS, add the host `expose.sh` prints, with a developer key.
-Below (from the first run of the page), the SSH client runs in a pod of the cluster, which reaches the internet from the address
-`<IP_3>`, and connects to `rex@dev1.<DOMAIN>` through the public name and the load balancer. With
-`SOURCE_RANGES=<IP_3>/32`, a key in the developer's list logs in as `rex` and a key that is not
-in it is refused. With `SOURCE_RANGES` set back to two other addresses, the connection does not
-open:
-
-```text
-== SOURCE_RANGES=<IP_3>/32, a listed key
-pod egress address: <IP_3>
-ssh rex@<name>.<DOMAIN>: login-as=rex
-== SOURCE_RANGES=<IP_3>/32, a key that is not listed
-pod egress address: <IP_3>
-ssh rex@<name>.<DOMAIN>: rex@dev1.<DOMAIN>: Permission denied (publickey).
-== SOURCE_RANGES=<IP_1>/32,<IP_2>/32, a listed key
-pod egress address: <IP_3>
-ssh rex@<name>.<DOMAIN>: ssh: connect to host dev1.<DOMAIN> port 22: Connection timed out
-```
-
-Rex for iOS and Rex for Mac can be attached to the same Rex server at once, and both see the same
-sessions. In the pod, `rex client ls` lists the clients attached.
+**Step 3: Connect.** In Rex for iOS, add the host `expose.sh` prints, with a developer key. From
+an address in `SOURCE_RANGES`, a key in the developer's list logs in as `rex` and any other key is
+refused; from an address that is not in `SOURCE_RANGES`, the connection does not open.
 
 `unexpose.sh` unsets `expose`, waits for the load balancer to go, and checks the zone until
-ExternalDNS has removed the records:
+ExternalDNS has removed the records. It needs no key file: the release keeps its other values. It
+ends with:
 
 ```text
-  load balancer <NLB_NAME> is gone
   no record for dev1.<DOMAIN> is left in the zone
 ```
 
@@ -1128,30 +1084,16 @@ any volume of the blueprint left over, the AWS side and the developers' files on
 ./scripts/clean.sh
 ```
 
-Abridged:
+It ends with:
 
 ```text
-== 1/7 the optional NLB, and the records ExternalDNS made for it
-  load balancer <NLB_NAME> is gone
-  no record for dev1.<DOMAIN> is left in the zone
-== 2/7 the releases, then anything left with the mark, then the namespace
-release "dev1" uninstalled
-release "dev2" uninstalled
-release "rex-platform" uninstalled
-namespace "rex-i322" deleted
-== 3/7 the developers' volumes
-== 4/7 the Pod Identity association and the role
-  deleted Pod Identity association <ASSOCIATION_ID>
-  deleted role rexi322-bedrock
-== 5/7 the ECR repository
-  deleted ECR repository rexi322
-== 6/7 ExternalDNS, only when this blueprint installed it
-  deleted the external-dns add-on this blueprint installed
-  deleted Pod Identity association <ASSOCIATION_ID>
-  deleted role rexi322-external-dns
-== 7/7 S3 Files: access point, mount targets, file system, security group, role, bucket
 Everything the blueprint created is gone. agent-sandbox and the Amazon EFS CSI driver stay.
 ```
+
+When it could not remove or check something, it says what with a `SKIPPED:` line, ends with
+`Clean up is incomplete: see the SKIPPED lines above.` and exits non-zero. A volume that carries
+the blueprint's mark and a claim in the namespace but belongs to no release is one of those: it
+is reported, not deleted.
 
 agent-sandbox, the Amazon EFS CSI driver, the Gateway API CRDs and agentgateway stay installed,
 because other blueprints share them. To remove agentgateway and the Gateway API CRDs when nothing
@@ -1168,8 +1110,9 @@ the add-on carries the `ManagedBy=rex` tag, as the step above creates it, and no
 cluster still uses it: no Service with its hostname annotations, no Ingress (when the add-on reads
 them) and no `DNSEndpoint`, and the add-on reads no source other than `service`, `ingress` and
 `crd`. Otherwise they stay, and `clean.sh` says so and exits non-zero. It also
-says so when an earlier, interrupted clean up removed the add-on and left its association or role. Removing the add-on removed its CRD `dnsendpoints.externaldns.k8s.io` in this page's run,
-and the add-on's namespace `external-dns` can stay behind. When nothing else uses it:
+says so when an earlier, interrupted clean up removed the add-on and left its association or
+role. Removing the add-on removes its CRD `dnsendpoints.externaldns.k8s.io`, and its namespace
+`external-dns` can stay behind. When nothing else uses it:
 
 ```bash
 kubectl delete namespace external-dns
