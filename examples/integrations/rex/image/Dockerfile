@@ -147,6 +147,7 @@ COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 
 COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh /opt/rex/
 COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
+RUN ln -s claude /opt/rex/shims/kiro-cli
 COPY --chmod=0644 gradle/ /opt/rex/gradle/
 
 # The run-time environment. A program Rex resumes gets the environment of a new terminal, so every

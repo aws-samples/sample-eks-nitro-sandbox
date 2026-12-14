@@ -322,8 +322,13 @@ whoami`. Kiro CLI keeps the sign-in in the `auth_kv` table of
 `/workspace/.home/kiro-cli` on S3 Files, so the sign-in survives a stop and start; without it the
 CLI has no model access. Its conversations are kept by folder, and the Rex rule restarts a pane as
 `kiro-cli chat --resume`. Kiro CLI's session locks use hard links, which S3 Files does not
-support, so `~/.kiro/sessions` is on local disk. Kiro CLI 3.x may ask "Trust this workspace?" the
-first time it opens a folder; the pod does not record that answer for it.
+support, so `~/.kiro/sessions` is on local disk. Kiro CLI 3.x asks "Trust this workspace?" the first
+time it opens a folder, and keeps the answer for that exact folder (a parent or the repository root does
+not cover a subfolder), in `~/.kiro/workspace-roots/<hash of the folder path>/permissions.yaml`. That
+folder is local to the pod, so the pod records the answer itself: `image/rex-trust.sh` writes it at
+every start for `/workspace` and each git repository up to three levels below it, and the `kiro-cli`
+shim on PATH writes it for the folder Kiro CLI is started in, when that is under `/workspace`. Kiro CLI
+then opens straight to its prompt. A folder outside `/workspace` still asks.
 
 ### The Sandbox lifecycle
 
@@ -435,7 +440,7 @@ fd = "10.5.2"
 | [`image/init.lua`](image/init.lua) | Rex's resume rules, which bring each coding CLI back after a stop and start |
 | [`image/entrypoint.sh`](image/entrypoint.sh) | Restores the Rex state, points each CLI at the gateway, starts sshd and Rex, and saves the state on SIGTERM |
 | [`image/ready.sh`](image/ready.sh) | The readiness probe: Rex answers and sshd accepts connections |
-| [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's trust for each project under `/workspace` before it starts, and Codex's at pod start |
+| [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
 | [`image/gradle/`](image/gradle/gradle.properties) | Gradle settings that keep its project cache and build directories under `/cache` |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |

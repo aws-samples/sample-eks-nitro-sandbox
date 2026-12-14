@@ -73,6 +73,21 @@ for p in "$scratch2/ws" "$scratch2/ws/repo"; do
       == "[projects.\"$p\"]|trust_level = \"trusted\"|" ]] ||
     fail "rex-trust.sh does not record Codex trust exactly once for $p"
 done
+# 7. Kiro CLI's workspace trust: the start run writes ~/.kiro/workspace-roots/<first 16 hex of sha256 of the
+# folder>/permissions.yaml for /workspace and each repository, keeps an existing file, and the kiro-cli shim
+# (a link to claude-shim.sh) records the folder it is started in.
+scratch3="$scratch/kiro"; mkdir -p "$scratch3/home" "$scratch3/ws/repo/.git" "$scratch3/ws/repo/sub" "$scratch3/cl"
+sed "s#/workspace\([^-]\|\$\)#$scratch3/ws\1#g" "$DIR/image/rex-trust.sh" >"$scratch3/rex-trust.sh"
+for _ in 1 2; do HOME="$scratch3/home" CLAUDE_CONFIG_DIR="$scratch3/cl" bash "$scratch3/rex-trust.sh" || true; done
+HOME="$scratch3/home" bash "$scratch3/rex-trust.sh" --kiro "$scratch3/ws/repo/sub" || true
+[[ "$(printf %s /workspace | sha256sum | cut -c1-16)" == c52ddf65534b7b46 ]] || fail "sha256sum does not give Kiro's root hash for /workspace"
+for p in "$scratch3/ws" "$scratch3/ws/repo" "$scratch3/ws/repo/sub"; do
+  f="$scratch3/home/.kiro/workspace-roots/$(printf %s "$p" | sha256sum | cut -c1-16)/permissions.yaml"
+  [[ "$(cat "$f" 2>/dev/null)" == $'rules: []\nworkspaceTrusted: true' ]] || fail "rex-trust.sh does not record Kiro CLI trust for $p"
+done
+[[ "$(find "$scratch3/home/.kiro/workspace-roots" -name permissions.yaml | wc -l)" == 3 ]] || fail "rex-trust.sh wrote Kiro CLI trust for another folder"
+grep -q 'ln -s claude /opt/rex/shims/kiro-cli' "$df" && grep -q 'kiro-cli) /opt/rex/rex-trust.sh --kiro' "$DIR/image/claude-shim.sh" ||
+  fail "the kiro-cli shim is not installed or does not record the folder trust"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; kiro-cli installed and kept; Codex trust recorded"
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; kiro-cli installed and kept; Codex and Kiro CLI trust recorded"
 exit $rc
