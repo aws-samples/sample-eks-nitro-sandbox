@@ -23,6 +23,7 @@ Node and cluster preparation the other blueprints treat as a prerequisite.
 
 - [Network policy](examples/isolation/network-policy/README.md): a standard egress NetworkPolicy enforced on a sandboxed pod, side by side with an ordinary pod that is the control.
 - [Sandbox limits](examples/isolation/sandbox-limits/README.md): the per-sandbox DNS query-rate limit and the per-pod outbound connection limit, made visible on your own cluster side by side with an ordinary pod, and how to recognise each one.
+- [Confine an agent with nono](examples/isolation/nono-quickstart/README.md): the official nono image in a sandboxed pod running as a non-root user, with a filesystem grant, a domain allowlist, a refused direct connection and a denied out-of-grant request, each shown from inside the sandbox.
 
 ## Policy
 

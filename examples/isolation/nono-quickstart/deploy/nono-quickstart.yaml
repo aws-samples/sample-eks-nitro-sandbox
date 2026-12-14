@@ -1,0 +1,46 @@
+# One pod that opts into a Nitro sandbox and runs the official nono image as a
+# non-root user. scripts/probe.sh, mounted from a ConfigMap, exercises nono
+# policies from inside the sandbox and prints the results for `kubectl logs`.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nono-quickstart
+spec:
+  runtimeClassName: isolated-sandbox
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+  - name: main
+    image: ghcr.io/nolabs-ai/nono:0.82.0
+    command: ["bash", "/probe/probe.sh"]
+    env:
+    - name: HOME
+      value: /home/agent
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      limits:
+        cpu: "1"
+        memory: 2Gi
+    volumeMounts:
+    - { name: probe, mountPath: /probe }
+    - { name: work, mountPath: /work }
+    - { name: home, mountPath: /home/agent }
+    - { name: tmp, mountPath: /tmp }
+  volumes:
+  - name: probe
+    configMap:
+      name: nono-probe
+  - { name: work, emptyDir: {} }
+  - { name: home, emptyDir: {} }
+  - { name: tmp, emptyDir: {} }

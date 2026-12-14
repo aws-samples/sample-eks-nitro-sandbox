@@ -20,7 +20,8 @@ examples/
 │   └── cilium-bottlerocket/
 ├── isolation/
 │   ├── network-policy/
-│   └── sandbox-limits/
+│   ├── sandbox-limits/
+│   └── nono-quickstart/
 ├── policy/
 │   └── cedar-policy/
 ├── ai-agents/
@@ -114,6 +115,7 @@ for an existing cluster, not creating or managing the cluster itself.
 
 - [network-policy](../examples/isolation/network-policy/README.md) (available now): a standard egress NetworkPolicy enforced on a sandboxed pod, side by side with an ordinary pod. Spec: [#15](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/15).
 - [sandbox-limits](../examples/isolation/sandbox-limits/README.md) (available now): the per-sandbox DNS query-rate limit and the per-pod outbound connection limit, and how to recognise each one when a workload reaches it. Spec: [#16](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/16).
+- [nono-quickstart](../examples/isolation/nono-quickstart/README.md) (available now): the official nono image in a sandboxed pod as a non-root user, with a filesystem grant, a domain allowlist, a refused direct connection and a denied out-of-grant request shown from inside the sandbox. Spec: TODO issue number.
 
 ### Policy (`policy`)
 
