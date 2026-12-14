@@ -1,6 +1,6 @@
 apiVersion: v2
 name: rex-developer
-description: One developer's Rex server - Sandbox, workspace volume on S3 Files, ssh Service and an optional public NLB. One release per developer, into the namespace rex-platform created.
+description: One developer's Rex server - Sandbox, workspace volume on S3 Files, ssh Service and an optional public NLB. One release per developer, installed with helm -n into the blueprint's namespace (the templates set no metadata.namespace).
 type: application
 version: 0.1.0
 appVersion: "1.0.1"

@@ -47,7 +47,7 @@ hm template "$PLATFORM_RELEASE" "$PLATFORM_CHART" --set region="$AWS_REGION" --s
   die "the rex-platform chart did not render its model names (above)"
 # The model names are Helm's after the first run: kubectl warns about the missing last-applied annotation
 # for each, which says nothing about this check, so that warning is dropped and any other line is shown.
-kc apply --dry-run=server -f "$TMP_DIR/models.rendered.yaml" -o json >"$TMP_DIR/models.dry-run.json" 2>"$TMP_DIR/dry-run.err" ||
+kc -n "$NAMESPACE" apply --dry-run=server -f "$TMP_DIR/models.rendered.yaml" -o json >"$TMP_DIR/models.dry-run.json" 2>"$TMP_DIR/dry-run.err" ||
   { cat "$TMP_DIR/dry-run.err" >&2; die "the cluster refused the rex-platform model names in a dry run (above); the role and the gateway are unchanged"; }
 grep -v 'last-applied-configuration' "$TMP_DIR/dry-run.err" >&2 || true
 gateway_policy "$TMP_DIR/models.dry-run.json" >"$TMP_DIR/bedrock-role-policy.json"
@@ -120,7 +120,7 @@ fi
 # The platform release: the developers' service account, the gateway and its model names. The
 # association exists before the proxy pod starts, so the pod gets the role's credentials from its first
 # start. Helm removes a model name that has left the chart's values.
-hm upgrade --install "$PLATFORM_RELEASE" "$PLATFORM_CHART" --set region="$AWS_REGION" --wait --timeout 10m >"$TMP_DIR/platform-install.out" ||
+hm_install "$PLATFORM_RELEASE" "$PLATFORM_CHART" --set region="$AWS_REGION" --wait --timeout 10m >"$TMP_DIR/platform-install.out" ||
   die "helm could not install $PLATFORM_RELEASE (see $TMP_DIR/platform-install.out)"
 kc -n "$NAMESPACE" wait "gateway/$GATEWAY" --for=condition=Programmed --timeout=300s >/dev/null ||
   die "gateway $GATEWAY is not Programmed after 5 minutes: kubectl -n $NAMESPACE describe gateway $GATEWAY"

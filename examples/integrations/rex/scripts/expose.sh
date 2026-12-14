@@ -56,9 +56,7 @@ prev_zone="$(state_get EXPOSE_ZONE_ID_$DEVELOPER)"
 # those are what the release still has.
 trap 'state_put EXPOSE_DOMAIN_$DEVELOPER "$prev_dom"; state_put EXPOSE_RANGES_$DEVELOPER "$prev_rng"; state_put EXPOSE_ZONE_ID_$DEVELOPER "$prev_zone"' EXIT
 state_put EXPOSE_DOMAIN_$DEVELOPER "$DOMAIN"; state_put EXPOSE_RANGES_$DEVELOPER "$canonical"; state_put EXPOSE_ZONE_ID_$DEVELOPER "${HOSTED_ZONE_ID##*/}"
-write_values false
-hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --force-conflicts >/dev/null ||
-  die "helm could not set expose on release $DEVELOPER (above)"
+helm_set false || die "helm could not set expose on release $DEVELOPER (above)"
 trap - EXIT
 SVC="$SANDBOX-ssh-public"
 for _ in $(seq 1 90); do

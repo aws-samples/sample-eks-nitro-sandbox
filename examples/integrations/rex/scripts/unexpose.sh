@@ -24,8 +24,7 @@ if [[ "$label" == "$SAMPLE" ]] && release_present "$DEVELOPER"; then
   # The exposure goes back into the state file if the upgrade does not happen, whatever stops it.
   trap 'state_put EXPOSE_DOMAIN_$DEVELOPER "$domain"; state_put EXPOSE_RANGES_$DEVELOPER "$rng"' EXIT
   state_put EXPOSE_DOMAIN_$DEVELOPER ""; state_put EXPOSE_RANGES_$DEVELOPER ""
-  write_values "$([[ "$mode" == Suspended ]] && echo true || echo false)"
-  hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --force-conflicts >/dev/null ||
+  helm_set "$([[ "$mode" == Suspended ]] && echo true || echo false)" ||
     die "helm could not unset expose on release $DEVELOPER (above)"
   trap - EXIT
   for _ in $(seq 1 60); do kc_present service "$SANDBOX-ssh-public" -n "$NAMESPACE" || break; sleep 5; done

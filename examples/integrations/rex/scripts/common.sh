@@ -276,8 +276,17 @@ require_helm4() {
     die "Helm $v is too old: this blueprint needs Helm 4 or newer (it relies on server-side apply). Install it, then run this again:
   https://helm.sh/docs/intro/install/"
 }
-# hm <helm args>: helm against this run's context and namespace.
+# hm <helm args>: helm against this run's context and namespace. The charts set no metadata.namespace
+# (the Helm convention), so every object goes where --namespace puts it.
 hm() { helm --kube-context "$KUBE_CONTEXT" --namespace "$NAMESPACE" "$@"; }
+# hm_install <release> <chart> <helm args>: every install, in the blueprint's one form,
+# helm upgrade --install --create-namespace --namespace <ns> <release> <chart>. The scripts create and label
+# the namespace themselves and check the label before any helm call (setup.sh step 2, require_namespace),
+# so --create-namespace never creates it here: it only keeps the command the same everywhere.
+hm_install() {
+  local release="$1" chart="$2"; shift 2
+  helm --kube-context "$KUBE_CONTEXT" upgrade --install --create-namespace --namespace "$NAMESPACE" "$release" "$chart" "$@"
+}
 # release_present <name>: 0 when the Helm release exists in the namespace, 1 when it is confirmed absent.
 release_present() {
   local out
@@ -303,7 +312,7 @@ write_values() {
      s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem}}' >"$VALUES_FILE"
 }
 # helm_set <suspended: true|false>: upgrade the developer's release with its values file and the new
-# suspended value. Nothing else writes the Sandbox's operatingMode: a kubectl patch would take the field
+# suspended value (expose.sh and unexpose.sh use it too, for the expose values). Nothing else writes the Sandbox's operatingMode: a kubectl patch would take the field
 # from Helm, and the next upgrade would stop on a conflict (--force-conflicts is the recovery).
 helm_set() {
   write_values "$1"

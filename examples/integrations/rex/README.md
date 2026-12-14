@@ -67,13 +67,20 @@ account. [`charts/rex-developer`](charts/rex-developer/Chart.yaml) is installed 
 as a release named after the developer: the `Sandbox`, the workspace volume and its claim, the SSH
 keys and the SSH Service. The AWS side (the IAM role, the Pod Identity association, the S3 Files
 file system and each developer's access point) stays in the scripts, which pass its IDs to the
-chart as values.
+chart as values. The templates set no `metadata.namespace`, following the Helm convention: every
+`helm` command the scripts run names the namespace with `-n`, from `NAMESPACE` in `.env`, and the
+objects land there. Every install has one form,
+`helm upgrade --install --create-namespace --namespace <NAMESPACE> <release> <chart>`. The scripts
+still create the namespace themselves, only when it is absent, label it
+`app.kubernetes.io/part-of=rex`, and check that label before any `helm` call, so
+`--create-namespace` never creates a namespace here; it only keeps the command the same
+everywhere.
 
 - **One developer, one sandbox.** Rex, sshd, the developer's shells, the coding CLIs, their
   builds and a privileged Docker daemon run in the pod's own lightweight VM, with its own
   kernel. A container escape from any of them reaches that VM, not the node or another
   developer's pod.
-- **A developer is a Helm release.** `start.sh` runs `helm install <developer>`, and `stop.sh`
+- **A developer is a Helm release.** `start.sh` installs the developer's release, and `stop.sh`
   runs `helm uninstall`, which removes the pod and stops the compute cost. The developer's
   workspace stays on Amazon S3 Files, and the next `start.sh` brings the same Rex sessions back in
   a new pod, with each coding CLI back in its pane. `suspend.sh` and `resume.sh` do the same on a
@@ -166,7 +173,6 @@ apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayParameters
 metadata:
   name: {{ include "rex.gateway" . }}
-  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "rex.labels" $ | nindent 4 }}
 spec:
@@ -184,7 +190,6 @@ apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
   name: {{ include "rex.gateway" . }}
-  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "rex.labels" $ | nindent 4 }}
 spec:
@@ -301,7 +306,7 @@ SIGTERM, and the new pod restores them before Rex starts. They differ in what ha
 
 | | `stop.sh` / `start.sh` | `suspend.sh` / `resume.sh` |
 |---|---|---|
-| Helm | `helm uninstall <developer> --wait`, then `helm install <developer> --wait` | `helm upgrade <developer> --set suspended=true`, then `false` |
+| Helm | `helm uninstall <developer> --wait`, then `helm upgrade --install --create-namespace --namespace <NAMESPACE> <developer> charts/rex-developer --wait` | `helm upgrade <developer> --set suspended=true`, then `false` |
 | The `Sandbox` | deleted, then created again | kept; the chart sets its `spec.operatingMode` to `Suspended` and back to `Running` |
 | The workspace volume and claim | the objects are deleted and created again; the files on S3 Files stay (`Retain`) | kept, `Bound` |
 | The pod | deleted, then created | deleted by the agent-sandbox controller, then created again from the `Sandbox` |
@@ -317,7 +322,7 @@ is taken over by Helm. Nothing but Helm writes `operatingMode`.
 
 The volume is a static `PersistentVolume` in the developer's release, with `Retain` and a
 `claimRef` that names only the claim and the namespace. `helm uninstall` removes the volume object
-with the claim, and `helm install` makes both again; the new claim binds at once and the files
+with the claim, and the next install makes both again; the new claim binds at once and the files
 are there, because they live in the developer's S3 Files access point, which the release does not
 own. The chart does not keep the volume object with `helm.sh/resource-policy: keep`: a kept volume
 stays `Released`, still pointing at the old claim, and the new claim never binds.
@@ -412,7 +417,7 @@ fd = "10.5.2"
 | `deploy/s3f-*.json` | The bucket, file system and synchronization policies for S3 Files |
 | [`scripts/setup.sh`](scripts/setup.sh) | Creates the AWS side, installs `rex-platform` and starts the developer |
 | [`scripts/build-image.sh`](scripts/build-image.sh) | Builds the image from `image/` and pushes it to ECR |
-| [`scripts/stop.sh`](scripts/stop.sh), [`scripts/start.sh`](scripts/start.sh) | `helm uninstall` and `helm install` of the developer's release |
+| [`scripts/stop.sh`](scripts/stop.sh), [`scripts/start.sh`](scripts/start.sh) | `helm uninstall` and `helm upgrade --install` of the developer's release |
 | [`scripts/suspend.sh`](scripts/suspend.sh), [`scripts/resume.sh`](scripts/resume.sh) | `helm upgrade` with `suspended=true` or `false`, for a schedule |
 | [`scripts/connect.sh`](scripts/connect.sh) | `kubectl port-forward` to sshd on `127.0.0.1` |
 | [`scripts/expose.sh`](scripts/expose.sh), [`scripts/unexpose.sh`](scripts/unexpose.sh), [`scripts/external-dns.sh`](scripts/external-dns.sh) | Optional: set and unset `expose` on the release, and the ExternalDNS checks |
@@ -444,7 +449,7 @@ GPT name that the gateway's table serves. The chart's
 [`values.schema.json`](charts/rex-developer/values.schema.json) checks the developer's values
 before Helm creates anything: a name that breaks the rule, a line of the key file that is not one
 public key (a key with options such as `command="..."` is refused too), and an `expose` block
-without its source ranges or domain all stop `helm install` with the field that is wrong. The
+without its source ranges or domain all stop the install with the field that is wrong. The
 values the pod uses go into its `Sandbox`, so a change applies at the next `start.sh`, or at the
 next `suspend.sh` and `resume.sh`.
 
@@ -507,14 +512,13 @@ models:
 ```
 
 The template turns each entry into one `AgentgatewayModel`; here is the one for `opus`, as
-`helm template` renders it in the namespace `rex`:
+`helm template -n rex` renders it (like every template here, it sets no namespace; Helm puts the object in the namespace `-n` names):
 
 ```yaml
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
   name: opus
-  namespace: rex
   labels:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: rex
@@ -758,8 +762,8 @@ release "dev1" uninstalled
 [rex-pod 05:48:17] machine-id f013e69c4ac943f990388b5481884686, host key SHA256:sL2xuKW5FEpzRnXvB/pANNE9ADVNYpVWWXuFGqZ5x/w
 ```
 
-`helm uninstall` removed the release's objects, the volume object included, and `helm install`
-made them again; the files came back from S3 Files. The new pod has the same machine ID and SSH
+`helm uninstall` removed the release's objects, the volume object included, and
+`helm upgrade --install` made them again; the files came back from S3 Files. The new pod has the same machine ID and SSH
 host key as the first one (Step 1), and its Rex server has the same session, with its program started
 again in its folder:
 
@@ -1106,7 +1110,7 @@ files as they are, so a path the earlier image wrote into a file keeps the earli
 directory. That a saved Rex session with such paths resumes under the new one has not been tried.
 
 Labelling the earlier objects so that Helm adopts them in place also works, but it is not
-recommended: the first `helm install` stops on conflicts with the earlier `kubectl` field owners
+recommended: the first `helm upgrade --install` stops on conflicts with the earlier `kubectl` field owners
 until it is run with `--force-conflicts`, and the `Sandbox` keeps the earlier mount of the home
 directory and its `volumeClaimTemplates`. The name rule is also stricter: a developer name must
 start with a letter. A developer named, for example, `1dev` needs a new name; with the earlier

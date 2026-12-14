@@ -4,7 +4,6 @@ apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
   name: {{ .name }}
-  namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "rex.labels" $ | nindent 4 }}
     rex/name: {{ .label }}

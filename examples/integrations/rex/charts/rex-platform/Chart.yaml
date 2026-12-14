@@ -1,6 +1,6 @@
 apiVersion: v2
 name: rex-platform
-description: The shared parts of the Rex blueprint - AI gateway, model names and the developers service account. Kubernetes objects only; the namespace, the IAM role, the Pod Identity association and S3 Files stay in scripts/setup.sh.
+description: The shared parts of the Rex blueprint - AI gateway, model names and the developers service account, installed with helm -n into the blueprint's namespace (the templates set no metadata.namespace). Kubernetes objects only; the namespace, the IAM role, the Pod Identity association and S3 Files stay in scripts/setup.sh.
 type: application
 version: 0.1.0
 appVersion: "1.0.1"
