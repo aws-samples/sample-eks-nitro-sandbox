@@ -20,7 +20,10 @@ merge() {
   mkdir -p "$(dirname "$f")" || return 0
   [[ -s "$f" ]] || echo '{}' >"$f"
   jq -e type "$f" >/dev/null 2>&1 || { log "$f is not JSON; left as it is"; return 0; }
-  jq --arg cmd "$PW" "$@" "$f" >"$f.rex-browser.$$" && mv "$f.rex-browser.$$" "$f" || rm -f "$f.rex-browser.$$"
+  local tmp; tmp="$(mktemp "$f.XXXXXX")" || return 0
+  # The temporary file takes the original's mode, so a 0600 settings file stays 0600 after the rename.
+  chmod --reference="$f" "$tmp" 2>/dev/null
+  jq --arg cmd "$PW" "$@" "$f" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
 }
 
 # --- Playwright MCP -----------------------------------------------------------------------------

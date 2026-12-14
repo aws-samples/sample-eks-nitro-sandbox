@@ -132,7 +132,7 @@ RUN npm install --prefix /opt/playwright-mcp --no-audit --no-fund "@playwright/m
 # shell for Playwright and this for the pane. The release tarball is checked against its SHA-256 and
 # unpacked under /opt; the installer script is not used. libgtk-3-0 is the one system library its
 # Electron binary needs that the image lacks (the ldd check stops the build if another is missing).
-# Telemetry and crash reports are off.
+# Telemetry is off. Crash-report upload was not tested.
 RUN case "$TARGETARCH" in amd64) a=x64 s=$TB_SHA256_AMD64 ;; arm64) a=arm64 s=$TB_SHA256_ARM64 ;; esac; \
     apt-get update; apt-get install -y --no-install-recommends libgtk-3-0; rm -rf /var/lib/apt/lists/*; \
     curl -fsSL -o /tmp/tb.tgz "https://terminal-browser.sh/install/dl/stable/v${TB_VERSION}/terminal-browser-linux-$a.tar.gz"; \

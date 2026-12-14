@@ -350,7 +350,12 @@ Every coding CLI can drive a browser two ways, and the pod sets both up at every
   unprivileged user namespaces or a root-owned setuid helper, and the pod has neither: the sandbox's
   guest kernel allows no user namespaces, and the `rex` container may not gain privileges. The image
   sets `ELECTRON_DISABLE_SANDBOX=1`, so terminal-browser's Chromium starts without that inner sandbox,
-  as Playwright's does by default. The boundary around both browsers is the pod's Nitro sandbox.
+  as Playwright's does by default. With the inner sandbox off, a page that compromised the browser would
+  run as the `rex` user and could read what that user can read: the workspace, the SSH keys and the
+  coding CLIs' configuration. The variable is set for every process in the pod, not only the browser.
+  The pod's Nitro sandbox keeps a compromised browser off the node and away from other pods. Browse
+  only sites you trust, as you trust what the agents run. The Playwright MCP server is pinned, and its
+  own npm dependencies resolve when the image is built.
 
 What each CLI gets:
 
@@ -545,11 +550,9 @@ The developer's pod asks for 2 CPU and 8Gi by default (`POD_CPU` and `POD_MEMORY
 memory limit equal to the request. With five CLIs working at once, each building its own project (Go,
 Python with pytest, Rust with cargo, Java with Maven, and Node.js with npm), the pod used about 1.7
 cores on average and peaked near 4 cores, so at 2 CPU builds that overlap take longer. Its processes
-stayed under about 2 GiB of memory with all five. The rest of the default is for the browsers
-([Browser tools](#browser-tools-for-the-coding-clis)): terminal-browser with one page open takes
-about 700 MB and a headless Playwright page a few hundred MB, and the Rex server, its page cache and
-the agents' own memory already take about 3.5 GiB of a 4Gi pod, so a browser open beside the agents
-does not fit in 4Gi. A developer who runs one or two CLIs and no
+stayed under about 2 GiB of memory with all five. The rest of the default is room for the browsers
+([Browser tools](#browser-tools-for-the-coding-clis)) beside the agents, which a 4Gi pod does not leave.
+The 8Gi request needs a larger node than a 4Gi one and costs more while the pod runs. A developer who runs one or two CLIs and no
 browser can set `POD_MEMORY=4Gi`. A larger JVM or Rust build uses more than the default leaves.
 
 A sandbox is sized when it boots and cannot be resized in place, and the node reserves the pod's

@@ -95,7 +95,10 @@ grep -q 'ln -s claude /opt/rex/shims/kiro-cli' "$df" && grep -q 'kiro-cli) /opt/
 # in each CLI's folder. Then the Dockerfile and entrypoint wiring.
 scratch4="$scratch/browser"; keep="$scratch4/keep"
 mkdir -p "$scratch4/home/.codex" "$scratch4/home/.config/opencode" "$scratch4/home/.kiro/settings" "$scratch4/home/.pi/agent" \
-  "$scratch4/home/.agents/skills/rex" "$scratch4/cl" "$keep/omp/agent" "$scratch4/tb/skills/default/terminal-browser"
+  "$scratch4/home/.agents/skills/rex" "$scratch4/cl" "$keep/omp/agent" "$scratch4/tb/skills/default/terminal-browser" "$scratch4/nobin"
+# A stub terminal-browser first on PATH, so the run does not depend on one installed on this machine; it does
+# nothing, so the skill folders below come from rex-browser.sh's own copies.
+printf '#!/bin/sh\nexit 0\n' >"$scratch4/nobin/terminal-browser"; chmod +x "$scratch4/nobin/terminal-browser"
 echo 'rex skill' >"$scratch4/home/.agents/skills/rex/SKILL.md"
 echo 'tb skill' >"$scratch4/tb/skills/default/terminal-browser/SKILL.md"
 printf '{"theme":"dark","mcpServers":{"other":{"command":"x"}}}\n' >"$scratch4/cl/.claude.json"
@@ -110,13 +113,15 @@ state4() { (cd "$scratch4" && find home cl keep -type f ! -name '*.lock' -print0
 run_browser; first="$(state4)"; run_browser
 [[ "$(state4)" == "$first" ]] || fail "rex-browser.sh changed something on its second run"
 pwcmd=/opt/rex/pw-mcp
-[[ "$(jq -r '.mcpServers.playwright.command, .mcpServers.other.command, .theme' "$scratch4/cl/.claude.json" | tr '\n' ' ')" == "$pwcmd x dark " ]] ||
-  fail "Claude Code's .claude.json lost a setting or has no playwright server"
-[[ "$(jq -r '.mcp.playwright.command[0], .model' "$scratch4/home/.config/opencode/opencode.json" | tr '\n' ' ')" == "$pwcmd m " ]] ||
-  fail "OpenCode's opencode.json lost a setting or has no playwright server"
-[[ "$(jq -r '.mcpServers.playwright.command' "$scratch4/home/.pi/agent/mcp.json")" == "$pwcmd" ]] || fail "Pi has no playwright server"
-[[ "$(jq -r '.mcpServers.playwright.command' "$keep/omp/agent/mcp.json")" == /mine ]] || fail "an existing playwright entry in Oh My Pi's mcp.json was replaced"
-[[ "$(jq -r '.mcpServers.playwright.command' "$scratch4/home/.kiro/settings/mcp.json")" == "$pwcmd" ]] || fail "Kiro CLI has no playwright server"
+# Each file's whole playwright entry, not only its command, and the settings beside it.
+entry_is() { jq -e --arg c "$pwcmd" "$2" "$1" >/dev/null 2>&1; } # entry_is <file> <jq test>
+entry_is "$scratch4/cl/.claude.json" '.mcpServers.playwright == {type: "stdio", command: $c, args: [], env: {}} and .mcpServers.other == {command: "x"} and .theme == "dark"' ||
+  fail "Claude Code's .claude.json lost a setting or its playwright entry is not the expected one"
+entry_is "$scratch4/home/.config/opencode/opencode.json" '.mcp.playwright == {type: "local", command: [$c], enabled: true} and .model == "m"' ||
+  fail "OpenCode's opencode.json lost a setting or its playwright entry is not the expected one"
+entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' || fail "Pi's playwright entry is not the expected one"
+entry_is "$keep/omp/agent/mcp.json" '.mcpServers.playwright == {command: "/mine"}' || fail "an existing playwright entry in Oh My Pi's mcp.json was changed"
+entry_is "$scratch4/home/.kiro/settings/mcp.json" '.mcpServers.playwright == {command: $c, args: [], env: {}}' || fail "Kiro CLI's playwright entry is not the expected one"
 # A second pass with settings the developer changed: an own playwright entry and a file that is not JSON stay.
 jq '.mcpServers.playwright.command = "/mine"' "$scratch4/cl/.claude.json" >"$scratch4/cl/new" && mv "$scratch4/cl/new" "$scratch4/cl/.claude.json"
 printf 'not json\n' >"$scratch4/home/.kiro/settings/mcp.json"
@@ -127,6 +132,11 @@ run_browser
 for s in "$scratch4/cl/skills/terminal-browser" "$scratch4/home/.kiro/skills/terminal-browser" "$scratch4/home/.agents/skills/terminal-browser"; do
   [[ "$(cat "$s/SKILL.md" 2>/dev/null)" == 'tb skill' ]] || fail "the terminal-browser skill is missing in $s"
 done
+# A settings file keeps its mode: a 0600 file with no playwright entry is merged and stays 0600.
+jq 'del(.mcpServers.playwright)' "$scratch4/home/.pi/agent/mcp.json" >"$scratch4/pi.new" && cat "$scratch4/pi.new" >"$scratch4/home/.pi/agent/mcp.json"
+chmod 600 "$scratch4/home/.pi/agent/mcp.json"; run_browser
+[[ "$(stat -c %a "$scratch4/home/.pi/agent/mcp.json")" == 600 ]] && entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' ||
+  fail "rex-browser.sh changed the mode of a 0600 mcp.json, or did not merge into it"
 [[ "$(cat "$scratch4/home/.kiro/skills/rex/SKILL.md" 2>/dev/null)" == 'rex skill' ]] || fail "the Rex skill is not in Kiro CLI's skills folder"
 grep -q 'sha256sum -c' "$df" && grep -q '^ARG TB_SHA256_AMD64=[0-9a-f]\{64\}$' "$df" && grep -q '^ARG TB_SHA256_ARM64=[0-9a-f]\{64\}$' "$df" &&
   grep -q 'terminal-browser-linux-\$a.tar.gz' "$df" && grep -q '^ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1$' "$df" &&
