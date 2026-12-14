@@ -94,7 +94,7 @@ external_dns_down() {
       [[ "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/edns-role.json")" != "$SAMPLE" ]] || left+=("role $EDNS_ROLE")
     fi
     if [[ ${#left[@]} -gt 0 ]]; then
-      skip "the external-dns add-on is gone, but this blueprint's $(printf '%s and ' "${left[@]}" | sed 's/ and $//') remain (an interrupted clean up); remove them by hand when nothing else uses them"
+      skip "the external-dns add-on is gone, but this blueprint's $(printf '%s and ' "${left[@]}" | sed 's/ and $//') still exist (an interrupted clean up); remove them by hand when nothing else uses them"
       return 1
     fi
     echo "  no external-dns add-on"; return 0
@@ -108,7 +108,7 @@ external_dns_down() {
     { skip "could not read the external-dns add-on's configuration; it stays"; return 1; }
   [[ "$cfg" != None && -n "$cfg" ]] || cfg='{}'
   jq -e '((.sources // ["service","ingress"]) - ["service","ingress","crd"]) == []' <<<"$cfg" >/dev/null 2>&1 ||
-    { skip "the external-dns add-on reads sources this clean up does not check for users; it stays, with its association and role"; return 1; }
+    { skip "the external-dns add-on's configuration is not JSON with sources this clean up can check for users (service, ingress, crd); it stays, with its association and role"; return 1; }
   svcs="$(kc get services -A -o json | jq -r '[.items[] | select((.metadata.annotations // {}) | has("external-dns.alpha.kubernetes.io/hostname") or has("external-dns.alpha.kubernetes.io/internal-hostname"))
     | "service \(.metadata.namespace)/\(.metadata.name)"] | join(" ")')" || { skip "could not list the Services that use ExternalDNS; the add-on stays"; return 1; }
   if jq -e '(.sources // ["service","ingress"]) | index("ingress")' <<<"$cfg" >/dev/null; then
