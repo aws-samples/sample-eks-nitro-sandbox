@@ -4,6 +4,8 @@
 # SOURCE_RANGES can reach, annotated with the host name. The external-dns add-on (a shared install this
 # script reads and never changes) makes the record. unexpose.sh removes it again.
 #   SOURCE_RANGES   required, comma-separated IPv4 addresses as /32, such as 203.0.113.10/32 (your public address)
+#                   find it with: curl -s https://checkip.amazonaws.com (from the network the SSH client uses), add /32;
+#                   it can change between networks, so rerun this script with the new address
 #   DOMAIN          required, a public hosted zone you own, delegated at your registrar
 #   HOSTED_ZONE_ID  required, the id of that zone
 set -euo pipefail
