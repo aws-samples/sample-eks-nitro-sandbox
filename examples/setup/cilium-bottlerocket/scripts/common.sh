@@ -55,6 +55,20 @@ if [[ -f "$CB_LOCAL_CONFIG" ]]; then
   # shellcheck source=/dev/null
   source "$CB_LOCAL_CONFIG"
 fi
+# The architecture: amd64 (x86_64, the default) or arm64 (Graviton). It is validated here, once,
+# and every script that sources this file stops on another value before it makes a call. The
+# instance type defaults follow it, and a type of the other architecture is refused.
+: "${NODE_ARCH=amd64}"   # an empty value is not the default: it stops below
+case "$NODE_ARCH" in
+  amd64) : "${SYSTEM_INSTANCE_TYPE:=m8i.xlarge}"; : "${SANDBOX_INSTANCE_TYPE:=m8i.xlarge}"; : "${BUILD_INSTANCE_TYPE:=m8i.4xlarge}"
+         EC2_ARCH=x86_64; BR_ARCH=x86_64; BR_SSM_ARCH=x86_64; AL2023_SSM_ARCH=x86_64 ;;
+  arm64) : "${SYSTEM_INSTANCE_TYPE:=m8g.xlarge}"; : "${SANDBOX_INSTANCE_TYPE:=m8g.xlarge}"; : "${BUILD_INSTANCE_TYPE:=m8g.4xlarge}"
+         EC2_ARCH=arm64; BR_ARCH=aarch64; BR_SSM_ARCH=arm64; AL2023_SSM_ARCH=arm64 ;;
+  *) die E_NODE_ARCH "NODE_ARCH must be amd64 or arm64, got '$NODE_ARCH'" ;;
+esac
+# The architecture of an instance type is not guessed from its name here (a name rule rejected the
+# real Graviton family i8ge): setup.sh asks EC2 for it, for all three types, before it creates anything.
+export NODE_ARCH EC2_ARCH BR_ARCH BR_SSM_ARCH AL2023_SSM_ARCH
 export AWS_ACCOUNT_ID AWS_REGION CLUSTER_NAME AVAILABILITY_ZONES SYSTEM_INSTANCE_TYPE \
   SANDBOX_INSTANCE_TYPE BUILD_INSTANCE_TYPE BUILD_WORK_VOLUME_GIB AMI_WAIT_SECONDS SANDBOX_SLOTS \
   SYSTEM_DATA_VOLUME_GIB SANDBOX_DATA_VOLUME_GIB SYSTEM_AMI_ID REUSE_SANDBOX_AMI_ID \
@@ -64,8 +78,8 @@ export AWS_ACCOUNT_ID AWS_REGION CLUSTER_NAME AVAILABILITY_ZONES SYSTEM_INSTANCE
 KUBERNETES_VERSION=1.36
 BOTTLEROCKET_RELEASE=v1.70.0
 BOTTLEROCKET_VERSION=1.70.0
-SYSTEM_AMI_NAME=bottlerocket-aws-k8s-1.36-x86_64-v1.70.0-59b0684a
-SYSTEM_AMI_SSM_PARAMETER=/aws/service/bottlerocket/aws-k8s-1.36/x86_64/1.70.0/image_id
+SYSTEM_AMI_NAME=bottlerocket-aws-k8s-1.36-$BR_ARCH-v1.70.0-59b0684a
+SYSTEM_AMI_SSM_PARAMETER=/aws/service/bottlerocket/aws-k8s-1.36/$BR_SSM_ARCH/1.70.0/image_id
 SANDBOX_VARIANT=aws-k8s-1.36-nitro-sandbox
 EKSCTL_MIN_VERSION=0.230.0
 HELM_VERSION=v3.19.0
@@ -219,7 +233,7 @@ derive_names() {
   export OPERATOR_ROLE_NAME SYSTEM_LT_NAME SANDBOX_LT_NAME SYSTEM_NODEGROUP SANDBOX_NODEGROUP \
     BUILDER_NAME BUILDER_ROLE_NAME BUILDER_PROFILE_NAME BUILDER_SG_NAME AMI_NAME KUBE_CONTEXT
 }
-RUN_RECORD_KEYS="RUN_ID CLUSTER_NAME AWS_REGION"
+RUN_RECORD_KEYS="RUN_ID CLUSTER_NAME AWS_REGION NODE_ARCH"
 # reserve_run: a new RUN_ID and its own folder. mkdir without -p fails when the folder exists.
 reserve_run() {
   RUN_ID="$(new_run_id)" || exit 1
@@ -256,6 +270,8 @@ check_run_record() {
   for k in $RUN_RECORD_KEYS; do
     rc=0; got="$(state_get "$k")" || rc=$?
     ((rc == 0)) || die E_RUN_RECORD "could not read the record of run $RUN_ID at $RUN_STATE_FILE"
+    # A run recorded before NODE_ARCH existed was an amd64 run.
+    [[ "$k" == NODE_ARCH && -z "$got" ]] && got=amd64
     [[ "$got" == "${!k}" ]] || die E_RUN_RECORD "run $RUN_ID's record has $k=$got, but this run has $k=${!k}; refusing"
   done
 }

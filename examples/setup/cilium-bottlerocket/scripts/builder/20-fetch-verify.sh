@@ -15,7 +15,7 @@ git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$ref" "$url" 
 log "bottlerocket $ref commit=$commit tag_object=$tag_object"
 
 # Twoliter's version and digest in the clone must be the pinned ones.
-for k in TWOLITER_VERSION TWOLITER_SHA256_X86_64; do
+for k in TWOLITER_VERSION "$TWOLITER_KEY"; do
   want=$(tool_lock "$k")
   [ "$(grep -cxF "$k = \"$want\"" "$CLONE/Makefile.toml")" = 1 ] || die "E_TWOLITER: Makefile.toml does not set $k = $want"
 done

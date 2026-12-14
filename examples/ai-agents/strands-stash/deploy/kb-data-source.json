@@ -1,0 +1,14 @@
+{
+  "type": "MANAGED_KNOWLEDGE_BASE_CONNECTOR",
+  "managedKnowledgeBaseConnectorConfiguration": {
+    "connectorParameters": {
+      "type": "S3",
+      "version": "1",
+      "connectionConfiguration": {
+        "bucketName": "<KB_BUCKET>",
+        "bucketOwnerAccountId": "<ACCOUNT_ID>"
+      },
+      "filterConfiguration": {"inclusionPrefixes": ["runbooks/"]}
+    }
+  }
+}

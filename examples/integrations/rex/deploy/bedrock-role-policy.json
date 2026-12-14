@@ -1,0 +1,41 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeTheMappedClaudeInferenceProfiles",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
+      "Resource": ["<PROFILE_ARNS>"]
+    },
+    {
+      "Sid": "TheirFoundationModelsThroughThoseProfilesOnly",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
+      "Resource": ["<FOUNDATION_MODEL_ARNS>"],
+      "Condition": {
+        "StringEquals": {
+          "bedrock:InferenceProfileArn": ["<PROFILE_ARNS>"]
+        }
+      }
+    },
+    {
+      "Sid": "TheMappedGptModelsOnBedrockMantle",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock-mantle:CreateInference"
+      ],
+      "Resource": "arn:aws:bedrock-mantle:<AWS_REGION>:<ACCOUNT_ID>:project/*",
+      "Condition": {
+        "StringEquals": {
+          "bedrock-mantle:Model": ["<GPT_MODEL_IDS>"]
+        }
+      }
+    }
+  ]
+}

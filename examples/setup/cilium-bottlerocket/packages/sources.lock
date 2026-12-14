@@ -3,7 +3,11 @@
 # build. No flag skips a check.
 #
 # One block per input. A block ends at a blank line. Lines are key=value.
-# Required in every block: id, kind, ref, source, status.
+# Required in every block: id, kind, ref, arch, source, status.
+# arch= is amd64 or arm64 (the values of NODE_ARCH), or all for an input that both architectures use.
+# A block is read only when its arch= is NODE_ARCH or all, so two blocks can share one id, one per
+# architecture. A block with no arch=, an unknown value, a repeated key or a repeated id for one
+# architecture is refused. The publishers' own spellings (x86_64, aarch64) stay in URLs and file names.
 # Kinds:
 #   git-tag         a git tag; the clone must be at commit= and the tag object at tag_object=
 #   signed-archive  an archive whose downloaded SHA256SUM has an ECDSA P-384 signature
@@ -20,6 +24,7 @@
 id=bottlerocket-source
 kind=git-tag
 ref=v1.70.0
+arch=all
 source=https://github.com/bottlerocket-os/bottlerocket.git
 commit=59b0684a040705cebc4af1658f5e16a0c528e73f
 tag_object=1b2e28daa7a1bcbe03169255d05fde4e5d6ba3d8
@@ -31,7 +36,7 @@ status=available
 id=runtime-release
 kind=signed-archive
 ref=0.1.4274.0
-arch=x86_64
+arch=amd64
 file=nitro-sandboxes-runtime.tar.gz
 source=https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/x86_64/nitro-sandboxes-runtime.tar.gz
 sha256=abc1d0032014f763715c2829ef1a104d768c3e0a76fa91cd2668d87678db3c57
@@ -47,13 +52,46 @@ verify=The downloaded SHA256SUM has a good ECDSA P-384 signature (SHA256SUM.sig)
   line for the archive equals sha256=. Pinned to the version, never latest.
 status=available
 
+id=runtime-release
+kind=signed-archive
+ref=0.1.4274.0
+arch=arm64
+file=nitro-sandboxes-runtime.tar.gz
+source=https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/nitro-sandboxes-runtime.tar.gz
+sha256=b1b5d62260b0a56ab6c8d04a3fd92d97a44e74781f56d87bf6eec26d013c7907
+sha512=a95b29266ae6af58640183e982b15bc73e15f613d5de730c5de664c74c3a4b3c8011f4157fd3d39ecf0c9751e015c55fc562884b7d7acc90f2eea4cf64fb7414
+manifest=https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/SHA256SUM
+manifest_sha256=5619221756c14cf90444bbabe9fa6546ac6b849f585dbbcbb59ebcf207cf7920
+signature=https://d1uvmbvklg8rt.cloudfront.net/0.1.4274.0/aarch64/SHA256SUM.sig
+public_key=nitro-sandboxes-runtime-v1.pub
+public_key_sha256=8b61298c0cb361b352063eb4ae8c89d38270d6f8e96131ef93f238aba6137256
+install=none
+verify=The downloaded SHA256SUM has a good ECDSA P-384 signature (SHA256SUM.sig) from the key
+  that the Amazon EKS User Guide page "Download and verify the runtime binaries" prints. Its
+  line for the archive equals sha256=. Pinned to the version, never latest.
+status=available
+
 id=runtime-shim
 kind=archive-member
 archive=runtime-release
 ref=0.1.4274.0
+arch=amd64
 member=containerd-shim-nitro-sandbox-v2
 source=member of runtime-release
 sha256=fe86bb80bdd69443135300105ce20bc2d1e6f24ef97591f9a5da7ab56a3c67c3
+install=/usr/bin/containerd-shim-nitro-sandbox-v2 0755
+verify=Its line in the signed SHA256SUM equals sha256=. The same binary is the CRI proxy. The
+  Bottlerocket SELinux policy labels /usr/bin/containerd* as runtime_exec_t.
+status=available
+
+id=runtime-shim
+kind=archive-member
+archive=runtime-release
+ref=0.1.4274.0
+arch=arm64
+member=containerd-shim-nitro-sandbox-v2
+source=member of runtime-release
+sha256=1350961e87657f6519d91e581d8cf3f8e09f58b673a9608cca61c930ac084df9
 install=/usr/bin/containerd-shim-nitro-sandbox-v2 0755
 verify=Its line in the signed SHA256SUM equals sha256=. The same binary is the CRI proxy. The
   Bottlerocket SELinux policy labels /usr/bin/containerd* as runtime_exec_t.
@@ -63,9 +101,22 @@ id=runtime-shim-logger
 kind=archive-member
 archive=runtime-release
 ref=0.1.4274.0
+arch=amd64
 member=nitro-sandbox-shim-logger-wrapper
 source=member of runtime-release
 sha256=b5b1da0ac44387576b343682a52bccd4784a9a08f23ce97ab5a5672d67c51768
+install=/usr/bin/nitro-sandbox-shim-logger-wrapper 0755
+verify=Its line in the signed SHA256SUM equals sha256=.
+status=available
+
+id=runtime-shim-logger
+kind=archive-member
+archive=runtime-release
+ref=0.1.4274.0
+arch=arm64
+member=nitro-sandbox-shim-logger-wrapper
+source=member of runtime-release
+sha256=028c4d0ad2b7ee51040eef9b82a44a0acbb73a3216068a2fc398b68814af24d9
 install=/usr/bin/nitro-sandbox-shim-logger-wrapper 0755
 verify=Its line in the signed SHA256SUM equals sha256=.
 status=available
@@ -84,6 +135,20 @@ verify=The guest image pair of the Amazon EKS User Guide page "Create and update
   Sandbox AMI". The sidecar and the file both equal sha256= (full download, 2026-11-20).
 status=available
 
+id=guest-image-eif
+kind=sidecar-file
+ref=1.36.5/2026-11-06
+arch=arm64
+file=nitro-sandbox-guest.eif
+source=https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest.eif
+sidecar=https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest.eif.sha256
+sha256=ce4cf5a276c2378e8d5111f7b7eab29a3e3d129d8e5be720ef34915d375be3fe
+sha512=7576eed8385d3c5a379870152e8b6e8fc6f3b794b4649dc065da6e82fe548ff6cad10e33df717dcf97972f47959160bebe92ed95e2704929ae2cc86c2e0bf11c
+install=/usr/share/nitro-sandbox/latest.eif 0644
+verify=The guest image pair of the Amazon EKS User Guide page "Create and update a Nitro
+  Sandbox AMI". The sidecar and the file both equal sha256= (full download, 2026-12-10).
+status=available
+
 id=guest-image-disk
 kind=sidecar-file
 ref=1.36.5/2026-11-06
@@ -97,9 +162,23 @@ install=/usr/share/nitro-sandbox/latest-disk.img 0644
 verify=The disk of the same release as the EIF (2 GiB). rootfs.ext4 is a symlink to it.
 status=available
 
+id=guest-image-disk
+kind=sidecar-file
+ref=1.36.5/2026-11-06
+arch=arm64
+file=nitro-sandbox-guest-disk.img
+source=https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest-disk.img
+sidecar=https://amazon-eks.s3.us-west-2.amazonaws.com/1.36.5/2026-11-06/nitro-sandbox-guest/linux/arm64/nitro-sandbox-guest-disk.img.sha256
+sha256=1ba6fe4ca9448df99fc528c56b40fa48291bb88ac5a35dbf1a984b90bf86f9a2
+sha512=56ef5b396e803d211e21f1900889fd2b8dd7b5593090ce8fa6e16380dcf7aabf4fe5617a98217f5cd19c24a10ead48db6cab4036a1280fde22e5af4ccd64e085
+install=/usr/share/nitro-sandbox/latest-disk.img 0644
+verify=The disk of the same release as the EIF (2 GiB). rootfs.ext4 is a symlink to it.
+status=available
+
 id=firecracker-release
 kind=sidecar-file
 ref=v1.18.0
+arch=amd64
 file=firecracker-v1.18.0-x86_64.tgz
 source=https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz
 sidecar=https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz.sha256.txt
@@ -109,13 +188,39 @@ install=none
 verify=The release .sha256.txt and the file both equal sha256=.
 status=available
 
+id=firecracker-release
+kind=sidecar-file
+ref=v1.18.0
+arch=arm64
+file=firecracker-v1.18.0-aarch64.tgz
+source=https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-aarch64.tgz
+sidecar=https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-aarch64.tgz.sha256.txt
+sha256=2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2
+sha512=28e97ff632596588f2de90b8f8114838055f99ec6c321d8456469a5db61020efb4c1632e4534fa4cd7cf2b562d043ac146e851f33b853d804d76bfc6ea253668
+install=none
+verify=The release .sha256.txt and the file both equal sha256=.
+status=available
+
 id=firecracker
 kind=archive-member
 archive=firecracker-release
 ref=v1.18.0
+arch=amd64
 member=release-v1.18.0-x86_64/firecracker-v1.18.0-x86_64
 source=member of firecracker-release
 sha256=b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba
+install=/usr/bin/firecracker 0755
+verify=The value that the SHA256SUMS file inside the release archive lists for this member.
+status=available
+
+id=firecracker
+kind=archive-member
+archive=firecracker-release
+ref=v1.18.0
+arch=arm64
+member=release-v1.18.0-aarch64/firecracker-v1.18.0-aarch64
+source=member of firecracker-release
+sha256=6f9e08df0a0072e3e7086c51ff434c034d705845e349175a01beb3f9cc025ce3
 install=/usr/bin/firecracker 0755
 verify=The value that the SHA256SUMS file inside the release archive lists for this member.
 status=available
@@ -124,9 +229,22 @@ id=jailer
 kind=archive-member
 archive=firecracker-release
 ref=v1.18.0
+arch=amd64
 member=release-v1.18.0-x86_64/jailer-v1.18.0-x86_64
 source=member of firecracker-release
 sha256=ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460
+install=/usr/bin/jailer 0755
+verify=The value that the SHA256SUMS file inside the release archive lists for this member.
+status=available
+
+id=jailer
+kind=archive-member
+archive=firecracker-release
+ref=v1.18.0
+arch=arm64
+member=release-v1.18.0-aarch64/jailer-v1.18.0-aarch64
+source=member of firecracker-release
+sha256=7ea8f46abdc6f1d1a0b58ce89ce6ca38be8a292a43d7e61cf88275318263c540
 install=/usr/bin/jailer 0755
 verify=The value that the SHA256SUMS file inside the release archive lists for this member.
 status=available

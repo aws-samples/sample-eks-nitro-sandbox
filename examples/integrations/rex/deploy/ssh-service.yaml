@@ -1,0 +1,15 @@
+# sshd in the developer's pod, inside the cluster only. scripts/connect.sh reaches it with
+# kubectl port-forward on 127.0.0.1 of the reader's machine.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rex-<DEVELOPER>-ssh
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: rex
+spec:
+  type: ClusterIP
+  selector:
+    rex/developer: <DEVELOPER>
+  ports:
+    - {name: ssh, port: 2222, targetPort: 2222, protocol: TCP}

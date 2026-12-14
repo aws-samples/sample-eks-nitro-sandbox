@@ -1,0 +1,32 @@
+version = 1
+mount_point = "/stash/ops"
+
+# A local MCP server whose results are large. Stash starts it and runs its own copy.
+[sources.ticketing]
+kind = "mcp"
+description = "Incident tickets and the incident archive"
+command = "python"
+args = ["/opt/sample/src/ticketing_server.py"]
+env = { PYTHONPATH = "/opt/sample/src", TICKETING_CALL_LOG = "/stash/results/calls.log" }
+
+# A small plugin that serves a folder of runbooks.
+[sources.runbooks]
+kind = "plugin"
+description = "Runbooks for the root causes of incidents"
+plugin = "runbooks"
+command = ["python", "/opt/sample/src/runbooks_plugin.py"]
+settings = { root = "/opt/sample/runbooks" }
+
+# Amazon Bedrock AgentCore Memory, read with the pod's Pod Identity credentials.
+# Each turn is written back as events of the actor "ops-agent".
+[sources.memory]
+kind = "agentcore-memory"
+description = "Facts and summaries from earlier sessions"
+arn = "<MEMORY_ARN>"
+auth = { sigv4 = {} }
+namespaces = ["/actor/ops-agent/*"]
+write.trajectory.actor = "ops-agent"
+
+# Notes the agent saves in local/memories/.
+[extraction]
+enabled = true

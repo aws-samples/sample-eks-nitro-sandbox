@@ -6,9 +6,10 @@ live cluster, so the offline tests can give it a fixture.
 
 import base64
 import ipaddress
+import os
 import re
 
-from cb_base import (CRI_PROXY_ENDPOINT, SANDBOX_VARIANT, Reject, Unknown, ciliumnode_enis, eni_state, in_eni,
+from cb_base import (ARCH_NAMES, CRI_PROXY_ENDPOINT, SANDBOX_VARIANT, Reject, Unknown, ciliumnode_enis, eni_state, in_eni,
                      int_setting, networkd_states, read_input, read_json, require, rule_source)
 
 OS_IMAGE = {
@@ -36,6 +37,33 @@ def cmd_check_os_image(args):
     got = info.get("osImage")
     require(got == OS_IMAGE[args.group], f"{args.group} node OS image is {got!r}, want {OS_IMAGE[args.group]!r}")
     print(f"{args.group} node: {got}, kubelet {info.get('kubeletVersion')}, kernel {info.get('kernelVersion')}")
+
+
+def node_arch():
+    arch = os.environ.get("NODE_ARCH") or "amd64"
+    require(arch in ARCH_NAMES, f"NODE_ARCH must be amd64 or arm64, got {arch!r}")
+    return arch
+
+
+def cmd_check_node_arch(args):
+    """The node reports NODE_ARCH twice: the kubernetes.io/arch label and nodeInfo.architecture."""
+    want = node_arch()
+    node = read_json(args.file)
+    label = node.get("metadata", {}).get("labels", {}).get("kubernetes.io/arch")
+    info = node.get("status", {}).get("nodeInfo", {})
+    require(label == want and info.get("architecture") == want,
+            f"{args.group} node: label kubernetes.io/arch={label!r}, nodeInfo.architecture={info.get('architecture')!r}, "
+            f"want {want!r} (NODE_ARCH)")
+    print(f"{args.group} node: kubernetes.io/arch={label}, kernel {info.get('kernelVersion')}")
+
+
+def cmd_check_machine(args):
+    """`uname -m` captures (files) of the sandbox pod's own guest kernel and of the node's kernel (an ordinary pod)
+    is the machine of NODE_ARCH: x86_64 or aarch64."""
+    want = ARCH_NAMES[node_arch()][1]
+    got = {"guest": read_input(args.guest).strip(), "node": read_input(args.host).strip()}
+    require(all(v == want for v in got.values()), f"uname -m: guest {got['guest']!r}, node {got['node']!r}, want {want!r} (NODE_ARCH)")
+    print(f"uname -m: guest {got['guest']}, node {got['node']}")
 
 
 def cmd_check_btf(args):

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Delete everything setup.sh created for the cedar-policy sample.
 #
-#   ./scripts/clean.sh                   # delete the pod and namespace, and the tmp files
+#   ./scripts/clean.sh                   # delete the pods, the replicas and the namespace, and the tmp files
 #   ./scripts/clean.sh --keep-namespace  # delete the pod and the tmp files, keep the namespace
 #
 # This sample creates no AWS resources, so there is nothing to delete in the
@@ -74,6 +74,9 @@ case "$ns_state" in
     echo "Deleting pod $NAMESPACE/$POD_NAME..."
     kc delete pod "$POD_NAME" -n "$NAMESPACE" --ignore-not-found --wait=true --timeout=5m \
       || note_fail "could not delete pod $POD_NAME"
+    echo "Deleting the replicas workload from scripts/replicas.sh, if any..."
+    kc delete deployment,statefulset cedar-replicas -n "$NAMESPACE" --ignore-not-found \
+      --wait=true --timeout=5m || note_fail "could not delete the cedar-replicas workload"
     if [[ "$keep_namespace" == true ]]; then
       echo "Kept the $NAMESPACE namespace."
     else
@@ -98,7 +101,8 @@ rm -f \
   "$TMP_DIR/policy.b64" "$TMP_DIR/policy.raw" "$TMP_DIR/policy.json" \
   "$TMP_DIR/policy.yaml" "$TMP_DIR/rendered-pod.json" \
   "$TMP_DIR/rendered-namespace.json" \
-  "$TMP_DIR/genpolicy.log"
+  "$TMP_DIR/genpolicy.log" \
+  "$TMP_DIR"/replicas-*
 
 if [[ "$failed" == 0 ]]; then
   echo "Clean up complete."

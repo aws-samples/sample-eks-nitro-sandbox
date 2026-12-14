@@ -31,11 +31,19 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 rc=0
 fail() { printf 'FAIL: %s\n' "$*" >&2; rc=1; }
 AFTER_REBOOT=0
-for a in "$@"; do
-  case "$a" in
+# check_host_arch <dpkg architecture>: 0 when it is NODE_ARCH's, else FAIL (amd64 or arm64 are NODE_ARCH's values).
+check_host_arch() {
+  [ "$1" = "$NODE_ARCH" ] && echo "ok: this host is $1, NODE_ARCH=$NODE_ARCH" \
+    || fail "this host is $1 but NODE_ARCH=$NODE_ARCH: the runtime, the guest image and Firecracker pinned for $NODE_ARCH would not run here"
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
     --after-reboot) AFTER_REBOOT=1 ;;
-    *) die "unknown argument: $a (supported: --after-reboot)" ;;
+    # Clusterless tests only: run just the architecture check against a stated architecture.
+    --check-host-arch) [ $# -ge 2 ] || die "--check-host-arch needs an architecture"; check_host_arch "$2"; exit "$rc" ;;
+    *) die "unknown argument: $1 (supported: --after-reboot)" ;;
   esac
+  shift
 done
 
 . /etc/os-release 2>/dev/null || true
@@ -47,6 +55,9 @@ log "preflight on $(uname -r), ${PRETTY_NAME:-unknown-os}"
 grep -q '^version = 2$' /usr/local/share/eks/containerd-config.toml 2>/dev/null \
   || fail "containerd template is not 'version = 2'"
 snap list kubelet-eks >/dev/null 2>&1 || fail "kubelet-eks snap missing"
+
+# --- 1b. The host's architecture is NODE_ARCH's: the lock blocks, the runtime and the AMI follow it ----
+check_host_arch "$(dpkg --print-architecture 2>/dev/null || echo unknown)"
 
 # --- 2. Instance identity (informational; recorded in the run evidence by setup.sh) -------
 # The IMDSv2 session token is a credential: it reaches curl as a config read from standard input

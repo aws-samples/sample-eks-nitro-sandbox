@@ -14,7 +14,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
-require_run_id
+require_recorded_run   # the run's record, its AWS account included, before the namespace is created
 require_kube_context   # KUBE_CONTEXT is set and is cluster CLUSTER_NAME, before the namespace is read or created
 ERR=$(mktemp); trap 'rm -f "$ERR"' EXIT
 [[ "$NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || die "NAMESPACE '$NAMESPACE' is not a valid namespace name"

@@ -1,0 +1,5 @@
+.env
+scripts/
+deploy/
+images/
+README.md

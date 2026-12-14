@@ -418,7 +418,7 @@ the endpoint `aws eks describe-cluster` reports for `CLUSTER_NAME`, and stops if
 | `WORKSPACE_NAMESPACE` | `coder-workspaces` | The namespace Coder creates workspaces in |
 | `KUBE_CONTEXT` | the current context | The cluster the scripts talk to |
 | `CLUSTER_NAME`, `AWS_REGION` | `sandbox-demo`, `us-west-2` | The EKS cluster and its Region |
-| `BEDROCK_MODEL_ID` | `us.anthropic.claude-sonnet-5-5` | The inference profile Claude Code uses, and the only one the Pod Identity role may invoke |
+| `BEDROCK_MODEL_ID` | `us.anthropic.claude-sonnet-5-5` | The inference profile Claude Code uses, and the only one the Pod Identity role may invoke. Inference profile IDs belong to a set of Regions (the `us.` prefix), so in another Region set the ID of a profile that `aws bedrock list-inference-profiles --region <Region>` returns |
 | `DEVELOPER_COUNT` | `2` | How many developer users (`dev1` to `devN`) setup creates, besides `admin` |
 | `LOCAL_DIR` | `tmp/coder` under the repository root | Where setup writes passwords, generated files and its state: the folder is mode 700 and every file setup writes in it is mode 600; the repository's `tmp/` is git-ignored |
 
@@ -454,13 +454,13 @@ cp .env.example .env    # optional: set KUBE_CONTEXT, and anything else you want
 <summary>Setup's output</summary>
 
 ```text
-cluster sandbox-demo in us-west-2, kube context <KUBE_CONTEXT> (current)
+cluster sandbox-demo in us-west-2, kube context <KUBE_CONTEXT>
 namespaces: coder (Coder, Keycloak, PostgreSQL) and coder-workspaces (workspaces)
 
 == 1/13 Checks, namespaces, secrets, PostgreSQL and the Keycloak Service ==
 cluster sandbox-demo: EKS Auto Mode, load balancing on, VPC <VPC_ID_1>; the kube context points at it
 private subnets for the ALB, each tagged kubernetes.io/role/internal-elb: <SUBNET_ID_3>, <SUBNET_ID_2>, <SUBNET_ID_1>
-checks passed: nothing that exists is outside the blueprint, and no install is present
+checks passed: nothing that exists is outside the blueprint
 no default class fits; created storageclass/coder-gp3
 created namespace coder, labelled app.kubernetes.io/part-of=coder
 created namespace coder-workspaces, labelled app.kubernetes.io/part-of=coder
@@ -482,8 +482,8 @@ ingressclass.networking.k8s.io/coder-alb created
 ingress.networking.k8s.io/coder created
 waiting for EKS Auto Mode to create the ALB (up to 10 minutes)
 security groups on the ALB:
-  <SECURITY_GROUP_ID_4>: no inbound rule
   <SECURITY_GROUP_ID_1>: no inbound rule
+  <SECURITY_GROUP_ID_4>: no inbound rule
 ALB <ALB_DNS_NAME_1> is internal and active; nothing can reach it yet
 
 == 3/13 The CloudFront VPC origin and distribution ==
@@ -499,8 +499,8 @@ deployment "keycloak" successfully rolled out
 
 == 5/13 Open the ALB to CloudFront's VPC origins only ==
 security groups on the ALB:
-  <SECURITY_GROUP_ID_4>: no inbound rule
   <SECURITY_GROUP_ID_1>: inbound TCP 80 from <SECURITY_GROUP_ID_2> (CloudFront-VPCOrigins-Service-SG) only
+  <SECURITY_GROUP_ID_4>: no inbound rule
 https://dXXXX.cloudfront.net/auth/realms/coder/.well-known/openid-configuration answers 200
 
 == 6/13 The workspace namespace: ServiceAccount, provisioner Role, IAM role, Pod Identity ==
@@ -536,9 +536,6 @@ Digest: sha256:2cb0a1331803b4d2eb26bed07f1e3dacdb682d74f3a59016a102e6fd05d6e404
 DESCRIPTION: Install complete
 
 == 8/13 Create the Coder owner from inside the cluster ==
-Attempting to authenticate with argument URL: 'http://127.0.0.1:8080'
-  Your Coder deployment hasn't been set up!
-Welcome to Coder, bootstrap! You're authenticated.Get started by creating a template: coder templates init
 A new user has been created!
 Share the instructions below to get them started.
 —————————————————————————————————————————————————
@@ -552,12 +549,15 @@ Login is authenticated through the configured OIDC provider.
 
 Create a workspace  coder create!
 Successfully deleted bootstrap.
+Attempting to authenticate with argument URL: 'http://127.0.0.1:8080'
+  Your Coder deployment hasn't been set up!
+Welcome to Coder, bootstrap! You're authenticated.Get started by creating a template: coder templates init
 ID:             <UUID_1>
 Username:       admin
 Full name:      Coder admin
 Email:          admin@example.com
 Status:         active
-Created At:     Nov 19 20:47:44
+Created At:     Dec  8 23:38:43
 
 Roles:          Owner
 
@@ -578,7 +578,7 @@ ingress.networking.k8s.io/coder configured
 https://dXXXX.cloudfront.net/healthz answers 200
 
 == 11/13 Anonymous requests through https://dXXXX.cloudfront.net, before any user exists in the coder realm ==
-GET http://dXXXX.cloudfront.net/    301 https://dXXXX.cloudfront.net/
+GET http://dXXXX.cloudfront.net/     301 https://dXXXX.cloudfront.net/
 GET /api/v2/users/me                         401
 POST /api/v2/users/first                     409
 GET /api/v2/users/authmethods                {"password":false,"oidc":true}
@@ -611,14 +611,29 @@ Tear it down:   ./scripts/cleanup.sh
 
 Setup prints thirteen step headers in the order of the previous section, then the Coder and
 Keycloak addresses, where it wrote the passwords, and the next commands. The rest of this
-page uses the distribution's name, which setup keeps in its state file, and the names from
-`.env`. Set them in each shell you use, with your own values if you changed them:
+page uses the distribution's name and the names from `.env`, which setup keeps in its state
+file. Read them in each shell you use. The `kubectl` function makes the commands below use the
+context setup used (`KUBE_CONTEXT`), not whichever context is current:
 
 ```bash
-export DOMAIN=$(sed -n 's/^DOMAIN=//p' ../../../tmp/coder/state.env)
-export NAMESPACE=coder WORKSPACE_NAMESPACE=coder-workspaces CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2
+unset KUBE_CONTEXT
+set -a; . ../../../tmp/coder/state.env; set +a
+kubectl() { command kubectl ${KUBE_CONTEXT:+--context "$KUBE_CONTEXT"} "$@"; }
 echo "https://$DOMAIN"
 ```
+
+The paths in the last lines of setup's output are relative to the repository root. From this
+folder, the `coder templates push` command in Step 3 is the same command.
+
+**If setup stops part way,** run `./scripts/setup.sh` again. Before Coder is installed, each
+step finds what the earlier run made and reuses it. A Coder install that did not finish is
+uninstalled and installed again. Once Coder's owner exists, setup records that in its state
+file, and a new run continues at step 9 without touching the ALB, the distribution or the
+Keycloak realm; a Keycloak user that exists keeps its password in `users.txt`. Two cases need
+`./scripts/cleanup.sh` first: setup stopped while it was making Coder's owner (a bootstrap
+user may remain in Coder), or Coder is installed from a run that predates the state file.
+Steps that run `kubectl exec` on a pod wait up to 5 minutes, and say so, when the pod's node
+is so new that its kubelet certificate has not been issued yet.
 
 ```text
 https://dXXXX.cloudfront.net
@@ -1624,7 +1639,7 @@ The blueprint runs one of everything. To grow it:
 ## Clean up
 
 Run the clean up from this folder. It reads the same `.env` and the state setup kept in
-`tmp/coder/state.env`:
+`tmp/coder/state.env`, and deletes that file when it finishes without a failure:
 
 ```bash
 ./scripts/cleanup.sh
@@ -1693,6 +1708,10 @@ clean up complete. The generated passwords and users.txt are still in tmp/coder;
 ```
 
 </details>
+
+Run it with the same `.env` as setup. The blueprint's security group, VPC origin, distribution
+and IAM role are named for the cluster, so a cluster holds one install, and the clean up finds
+them by name and by the `ManagedBy=coder` tag whatever `NAMESPACE` says.
 
 It deletes every workspace's Deployment and home claim, the Coder release, Keycloak,
 PostgreSQL and its claim, and with the claims their EBS volumes, the Ingress and with it the

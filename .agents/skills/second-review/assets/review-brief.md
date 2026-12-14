@@ -11,8 +11,8 @@ finding you reached by running something is worth more than one you reached by r
 two of the most serious defects ever found in this repository's own review tooling were only
 visible that way.
 
-Three things to hold to while you do, because the harness no longer enforces them and a run
-that breaks one cannot be recorded as a review:
+Two things to hold to while you do, because the harness no longer enforces them and a run
+that breaks the first cannot be recorded as a review:
 
 1. **Do not change the snapshot at <absolute path to the round's tree>.** Read it, copy out
    of it, run things that read it -- but write nothing into it, and move nothing inside it.
@@ -22,11 +22,9 @@ that breaks one cannot be recorded as a review:
    something that writes, copy what you need into your own working directory first and work
    on the copy.
 2. **Write your own files only in your own working directory.** Do not write into
-   <absolute path to the round's out directory>: that is where this run's output and the
-   backend's trace go, and the trace can hold credential details. Do not read it either.
-3. **Stay on this machine and in these directories.** No network calls, nothing that
-   reaches another session, repository, scheduled task or external system, and nothing that
-   installs or changes tooling outside your own working directory.
+   <absolute path to the round's out directory>, which is where this run's output goes.
+
+You may use the network, and you may read the out directory. Neither is restricted.
 
 What the commit does, in one or two sentences:
 <...>

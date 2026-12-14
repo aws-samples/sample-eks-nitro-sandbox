@@ -26,6 +26,7 @@ examples/
 │   └── cedar-policy/
 ├── ai-agents/
 │   ├── coding-agents-for-developers/
+│   ├── strands-stash/
 │   ├── agent-frameworks/
 │   ├── hermes/
 │   └── openclaw-enterprise/
@@ -109,7 +110,8 @@ for an existing cluster, not creating or managing the cluster itself.
   disposable cluster with Cilium as the only CNI, in ENI mode with kube-proxy replacement, on
   Bottlerocket nodes. The system node uses the stock Bottlerocket AMI. Packer builds the
   sandbox node AMI from a custom Bottlerocket variant that holds the Nitro Sandbox runtime,
-  with no SSH access to the builder. Spec: [#281](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/281).
+  with no SSH access to the builder. `NODE_ARCH=arm64` runs it on Graviton nodes. Specs: [#281](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/281),
+  [#310](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/310).
 
 ### Isolation (`isolation`)
 
@@ -128,6 +130,10 @@ Checks that run inside the guest and decide what the pod may run.
 Coding agents:
 
 - [coding-agents-for-developers](../examples/ai-agents/coding-agents-for-developers/README.md) (available now): a web app where a developer starts Claude Code, Codex, Kiro CLI, OpenCode, pi or oh-my-pi in a browser terminal. Each session runs in its own sandbox, claimed from a warm pool, and can open only its own workspace folder on S3 Files. Spec: [#12](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/12).
+
+Agent context as files:
+
+- [strands-stash](../examples/ai-agents/strands-stash/README.md) (available now): a Strands agent on Amazon Bedrock in a Nitro sandbox pod, with Strands Stash mounting an MCP server, a plugin, AgentCore Memory and the agent's own notes as files, and a measured comparison of the same task with and without it. Spec: [#298](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/298).
 
 Agent frameworks on Amazon Bedrock:
 
@@ -195,6 +201,7 @@ Other platforms that create and manage sandboxes.
 - [temporal](../examples/integrations/temporal/README.md) (available now): Temporal workflows that create, drive, suspend, resume and remove sandboxes. Spec: [#26](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/26).
 - [istio](../examples/integrations/istio/README.md) (available now): Istio sidecars with the `istio-init` init container on Nitro sandboxes, with strict mutual TLS and an authorization policy, and what does not work today: the Istio CNI plugin (not on the roadmap for now) and ambient mesh (on the roadmap). Spec: [#239](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/239).
 - [coder](../examples/integrations/coder/README.md) (available now): Coder Community Edition, where every developer workspace Coder creates from a Terraform template is its own sandbox with Claude Code on Amazon Bedrock and a home volume that survives stop and start, reached over HTTPS through Amazon CloudFront with Keycloak sign-in. Spec: [#278](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/278).
+- [rex](../examples/integrations/rex/README.md) (available now): one Rex terminal server per developer in its own sandbox, owned by an agent-sandbox `Sandbox`, with a development toolchain built from one mise version file, coding CLIs on Amazon Bedrock, a Docker sidecar and a workspace on Amazon S3 Files that keeps the Rex sessions across stop and start; reached from Rex for Mac through `kubectl port-forward`, with an optional NLB for Rex for iOS. Spec: [#319](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/319).
 - opensandbox (blocked until GA): Nitro sandboxes as a secure runtime for OpenSandbox. Waits for Nitro sandboxes to be generally available and the runtime to be added upstream in OpenSandbox. Spec: [#22](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/22).
 
 ### Confidential (`confidential`)

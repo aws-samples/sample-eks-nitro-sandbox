@@ -1,0 +1,49 @@
+# The blueprint's own AI gateway: one agentgateway proxy in the blueprint's namespace, from the shared
+# agentgateway controller (GatewayClass `agentgateway`). The coding CLIs in the developer's pod call it
+# by its in-cluster name; the proxy is the only workload that calls Amazon Bedrock, with the role that
+# EKS Pod Identity gives its service account. Its Service is ClusterIP: nothing outside the cluster
+# reaches it. deploy/models.yaml attaches the model names to the `http` listener.
+#
+# scripts/setup.sh renders the <...> values.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: rex-gateway
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: rex
+spec:
+  # Claude Code sends anthropic-beta values that Bedrock rejects with 400; `default` makes the proxy
+  # pass on only the ones Bedrock accepts.
+  env:
+    - name: AGENTGATEWAY_BEDROCK_ANTHROPIC_BETA_HEADERS
+      value: "default"
+  # The controller's default Service type is LoadBalancer. This gateway is for the pods in the cluster.
+  service:
+    spec:
+      type: ClusterIP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: rex-gateway   # the generated Deployment, Service and ServiceAccount take this name
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: rex
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: rex-gateway
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: agentgateway.dev
+            kind: AgentgatewayModel

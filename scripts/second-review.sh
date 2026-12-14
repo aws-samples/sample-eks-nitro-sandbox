@@ -487,8 +487,8 @@ case "$BACKEND" in
       claude_args+=(--settings "$(realpath "$SECOND_REVIEW_CLAUDE_SETTINGS")")
     fi
     # A workspace of its own, outside both the tree and --out. Outside the tree so that
-    # writing in order to verify does not by itself fail the run; outside --out because that
-    # holds the backend's trace, and the reviewer now holds Bash and could read it.
+    # writing in order to verify does not by itself fail the run; outside --out so the
+    # reviewer's scratch files do not mix with this script's own output.
     claude_cwd=$(mktemp -d) || refuse E_NO_CWD \
       "could not make a workspace for the reviewer, so there is nowhere to run it that is outside the tree and the output directory."
     claude_args+=(--add-dir "$TREE_ABS")

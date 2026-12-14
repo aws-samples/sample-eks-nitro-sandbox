@@ -39,8 +39,9 @@ The AWS account must have these items:
   `us-west-2`. `setup.sh` examines this quota before it creates a resource. For the NAT
   gateway, it compares all the NAT gateways in the Region with the quota for one zone.
   Because of this, the check can stop a run when the zone has quota.
-- EC2 capacity for one `m8i.4xlarge` builder and two `m8i.xlarge` nodes. The sandbox node
-  uses Nitro Enclaves.
+- EC2 capacity for one `m8i.4xlarge` builder and two `m8i.xlarge` nodes. With `NODE_ARCH=arm64`
+  (see [Architecture: x86_64 and arm64](#architecture-x86_64-and-arm64)) it is one `m8g.4xlarge`
+  builder and two `m8g.xlarge` Graviton nodes. The sandbox node uses Nitro Enclaves.
 
 One run with the default settings and no pause costs about USD 2 at list prices. The
 blueprint creates every resource that costs money, and [Cost](#cost) gives the details.
@@ -99,8 +100,8 @@ This folder uses these releases:
 | Packer plugin for Amazon ([releases](https://github.com/hashicorp/packer-plugin-amazon/releases)) | 1.8.4 |
 | rustup, Rust toolchain and cargo-make, on the builder | rustup 1.29.3, Rust 1.100.0 and cargo-make 0.37.24 |
 | Docker buildx, the BuildKit client, on the builder ([releases](https://github.com/docker/buildx/releases)) | v0.39.1 |
-| Builder AMI | Amazon Linux 2023 x86_64, from the public SSM parameter `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64`. Each run records the AMI ID. |
-| System node AMI | The stock Bottlerocket `aws-k8s-1.36` v1.70.0 AMI, from the public SSM parameter `/aws/service/bottlerocket/aws-k8s-1.36/x86_64/1.70.0/image_id`. `setup.sh` records the AMI ID. |
+| Builder AMI | Amazon Linux 2023, from the public SSM parameter `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64` (`NODE_ARCH=amd64`) or `...-arm64` (`NODE_ARCH=arm64`). Each run records the AMI ID. |
+| System node AMI | The stock Bottlerocket `aws-k8s-1.36` v1.70.0 AMI, from the public SSM parameter `/aws/service/bottlerocket/aws-k8s-1.36/x86_64/1.70.0/image_id` (`NODE_ARCH=amd64`) or `/aws/service/bottlerocket/aws-k8s-1.36/arm64/1.70.0/image_id` (`NODE_ARCH=arm64`). `setup.sh` records the AMI ID. |
 
 Lock files hold the pins. [`packer/tools.lock`](packer/tools.lock) holds the versions and the
 digests of the build tools. [`packages/sources.lock`](packages/sources.lock) holds the
@@ -127,7 +128,7 @@ The files:
 | [`packer/tools.lock`](packer/tools.lock) | The versions and digests of Packer, the plugin, Twoliter, the BuildKit client and the Rust tools |
 | [`variant/`](variant/) | The variant `aws-k8s-1.36-nitro-sandbox` and the `nitro-sandbox` package, which the build adds to the Bottlerocket clone |
 | [`variant/register-variant.py`](variant/register-variant.py) | Makes the variant from `aws-k8s-1.36` in the clone, and stops when an edit does not apply |
-| [`packages/sources.lock`](packages/sources.lock) | The Bottlerocket source, the runtime, the guest image pair and Firecracker, each with its digest |
+| [`packages/sources.lock`](packages/sources.lock) | The Bottlerocket source, the runtime, the guest image pair and Firecracker, each with its digest, one block for each architecture |
 | [`packages/nitro-sandboxes-runtime-v1.pub`](packages/nitro-sandboxes-runtime-v1.pub) | The public key that verifies the signature of the runtime release |
 | [`packages/lib/runtime_verify.py`](packages/lib/runtime_verify.py) | Verifies the SHA-256 of each input and the signature of the runtime release |
 | [`scripts/10-build-ami-packer.sh`](scripts/10-build-ami-packer.sh) | Verifies the build tools (`check-tools`) and builds the AMI with Packer (`build`) |
@@ -908,7 +909,7 @@ Here are the root device and the registration values, from the same file:
 
   ami_name                = var.ami_name
   ami_description         = "Bottlerocket aws-k8s-1.36-nitro-sandbox (cilium-bottlerocket sample)"
-  ami_architecture        = "x86_64"
+  ami_architecture        = var.ami_architecture   # x86_64 for NODE_ARCH=amd64, arm64 for NODE_ARCH=arm64
   ami_virtualization_type = "hvm"
   ena_support             = true
   sriov_support           = true
@@ -1465,8 +1466,12 @@ cilium status: ENI IPAM, native routing, kube-proxy replacement True, socket LB 
 === 2. the AMIs of the node groups ===
   [PASS] the system node runs the stock Bottlerocket AMI that setup.sh recorded
   [PASS] the sandbox node runs the sandbox AMI of the run
+system node: kubernetes.io/arch=amd64, kernel 6.18.62
+  [PASS] the system node is amd64 (label kubernetes.io/arch and nodeInfo.architecture)
 
 === 3. the sandbox node: runtime, SELinux, networkd, containerd, density ===
+sandbox node: kubernetes.io/arch=amd64, kernel 6.18.62
+  [PASS] the sandbox node is amd64 (label kubernetes.io/arch and nodeInfo.architecture)
 sandbox node: Bottlerocket OS 1.70.0 (aws-k8s-1.36-nitro-sandbox), kubelet v1.36.5-eks-577a51e, kernel 6.18.62
   [PASS] OS image Bottlerocket 1.70.0 (aws-k8s-1.36-nitro-sandbox)
 /sys/kernel/btf/vmlinux: 5178250 bytes
@@ -1514,6 +1519,8 @@ Cilium ENIs as Cilium sets them: eth1 unmanaged, table 11 via <PRIVATE_IP_12>, 1
 sandbox pod  uname -rv: 6.18.56 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 17:34:18 UTC 2026
 ordinary pod uname -rv: 6.18.62 #2 SMP PREEMPT_DYNAMIC Fri Nov 13 22:13:38 UTC 2026
   [PASS] the sandbox pod has its own kernel build
+uname -m: guest x86_64, node x86_64
+  [PASS] uname -m of the sandbox pod and of the node is the machine of amd64
 sandbox pod uptime 199s, ordinary pod (node) uptime 424s
   [PASS] the sandbox pod booted with the pod, after the node
 sandbox pod disks: dm-0 vda vdb vdc
@@ -1600,7 +1607,7 @@ SELinux audit: no AVC denial in the kernel log or the journal
   [PASS] each filler pod is deleted by its exact name, and none is left
   [PASS] the probe pod cb-probe-sandbox-<RUN_ID> is deleted by its exact name, and it is gone
 
-RESULT: the Cilium on Bottlerocket sample (run <RUN_ID>): 66/66 assertions passed.
+RESULT: the Cilium on Bottlerocket sample (run <RUN_ID>): 69/69 assertions passed.
 ```
 
 The fresh run set `RUN_ID=<RUN_ID>` for `test.sh`, as the last lines of `setup.sh` show.
@@ -1650,6 +1657,133 @@ The output has these results:
 A check that `test.sh` cannot complete counts as a failure. `test.sh` exits with a non-zero
 code when a check does not pass. It also exits with a non-zero code when it cannot remove a
 helper pod or a case folder at its exit.
+
+## Architecture: x86_64 and arm64
+
+The blueprint runs on x86_64 nodes by default and on arm64 (Graviton) nodes with one setting,
+`NODE_ARCH`, in `config.local.env`. It has two values, `amd64` (the default) and `arm64`, the
+same name and values as the [AL2023 AMI](../al2023-ami/README.md) and
+[Ubuntu AMI](../ubuntu-ami/README.md) blueprints. `scripts/common.sh` validates it once: any
+other value stops every script with `E_NODE_ARCH` before anything is created.
+
+| Item | `NODE_ARCH=amd64` | `NODE_ARCH=arm64` |
+|---|---|---|
+| Instance types, when you leave them unset | `m8i.xlarge` nodes, `m8i.4xlarge` builder | `m8g.xlarge` nodes, `m8g.4xlarge` builder |
+| System node AMI (SSM parameter) | `.../aws-k8s-1.36/x86_64/1.70.0/image_id` | `.../aws-k8s-1.36/arm64/1.70.0/image_id` |
+| Builder AMI (SSM parameter) | `al2023-ami-kernel-default-x86_64` | `al2023-ami-kernel-default-arm64` |
+| Architecture of the sandbox AMI | `x86_64` | `arm64` |
+| Runtime, guest image and Firecracker | the `arch=amd64` blocks of `packages/sources.lock` | the `arch=arm64` blocks |
+| Build tool digests | the `X86_64` and `AMD64` builder-host keys of `packer/tools.lock` (Twoliter, buildx, rustup) | the `AARCH64` and `ARM64` keys |
+| Package files of the variant | `variant/packages/nitro-sandbox/Cargo.toml` | `Cargo.arm64.toml`, installed as `Cargo.toml` |
+
+The builder has the architecture of the AMI, because Bottlerocket is built natively on it. The
+builder stages read the builder's own architecture and stop when it is not `NODE_ARCH`.
+An instance type of the other architecture stops `setup.sh` with `E_ARCH_TYPE`: it asks EC2 for
+the real architecture of the three types, before it creates anything, and stops when it cannot
+read it. Every block of `packages/sources.lock` names `arch=` (`amd64`, `arm64` or
+`all`), and the lock reader refuses a block with no `arch=`, an unknown value, a repeated key
+or a repeated id for the architecture of the run. The output blocks on the rest of this page
+come from x86_64 runs, except where a block says it is from the arm64 run.
+
+### arm64 run
+
+`NODE_ARCH=arm64` was run end to end in `us-west-2`: a `m7g.4xlarge` builder (see the capacity note
+below), one `m8g.xlarge` system node and one `m8g.xlarge` sandbox node. `test.sh` passed all
+69 assertions, and the x86_64 run with the default settings passed the same 69. The next blocks
+come from that arm64 run. The run was resumed once, after the system node group stayed in
+`CREATING` because EC2 had no `m8g.xlarge` capacity in one zone; the stage that the page shows
+output for (the AMI build, the sandbox node and `test.sh`) ran once, from the first line.
+
+`setup.sh` derives max-pods from the instance type. A `m8g.xlarge` has 4 vCPUs, 4 ENIs and 15
+IPv4 addresses for each ENI, so the ENI formula gives 4 x (15 - 1) + 2 = 58, below the ceiling of
+110. A `m8i.xlarge` has 30 addresses for each ENI, so its formula gives 118 and the ceiling of
+110 applies:
+
+```text
+system AMI <SYSTEM_AMI_ID>: bottlerocket-aws-k8s-1.36-aarch64-v1.70.0-59b0684a, owner alias amazon
+max-pods of the system node: 58 (m8g.xlarge, 4 vCPUs: ENI formula 58, ceiling 110)
+max-pods of the sandbox node: 58 (m8g.xlarge, 4 vCPUs: ENI formula 58, ceiling 110)
+```
+
+The builder verifies the arm64 inputs of `packages/sources.lock` the way it verifies the x86_64
+ones: the signature of the signed `SHA256SUM` of the runtime release, each file's SHA-256 and
+SHA-512, the sidecar of each file, and each member of the two archives (`runtime_verify.py`).
+The same values are installed on the image, and `verify-root` reads them back from the written
+root volume:
+
+```text
+runtime-verify runtime-release 0.1.4274.0 sha256=b1b5d62260b0a56ab6c8d04a3fd92d97a44e74781f56d87bf6eec26d013c7907 ok
+runtime-verify guest-image-eif 1.36.5/2026-11-06 sha256=ce4cf5a276c2378e8d5111f7b7eab29a3e3d129d8e5be720ef34915d375be3fe ok
+runtime-verify guest-image-disk 1.36.5/2026-11-06 sha256=1ba6fe4ca9448df99fc528c56b40fa48291bb88ac5a35dbf1a984b90bf86f9a2 ok
+runtime-verify firecracker-release v1.18.0 sha256=2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2 ok
+runtime-verify runtime-shim 0.1.4274.0 sha256=1350961e87657f6519d91e581d8cf3f8e09f58b673a9608cca61c930ac084df9 ok
+runtime-verify runtime-shim-logger 0.1.4274.0 sha256=028c4d0ad2b7ee51040eef9b82a44a0acbb73a3216068a2fc398b68814af24d9 ok
+runtime-verify firecracker v1.18.0 sha256=6f9e08df0a0072e3e7086c51ff434c034d705845e349175a01beb3f9cc025ce3 ok
+runtime-verify jailer v1.18.0 sha256=7ea8f46abdc6f1d1a0b58ce89ce6ca38be8a292a43d7e61cf88275318263c540 ok
+runtime-verify all inputs verified
+register-variant arch=arm64
+partition-use ROOT-A bytes_used=435601408 bytes_total=1929379840 percent=22
+sandbox AMI <SANDBOX_AMI_ID>: arm64, hvm, ENA, SR-IOV simple, IMDSv2, uefi-preferred with no UEFI data, /dev/xvda and /dev/xvdb gp3, two tagged snapshots, SandboxSlots=20
+```
+
+The nodes and the pods of the arm64 run:
+
+```text
+NAME     STATUS   ROLES    AGE   VERSION               INTERNAL-IP     EXTERNAL-IP   OS-IMAGE                                              KERNEL-VERSION    CONTAINER-RUNTIME
+<NODE>   Ready    <none>   37m   v1.36.5-eks-577a51e   <PRIVATE_IP_1>  <none>        Bottlerocket OS 1.70.0 (aws-k8s-1.36)                 6.18.62 (arm64)   containerd://2.3.7+bottlerocket
+<NODE>   Ready    <none>   11m   v1.36.5-eks-577a51e   <PRIVATE_IP_2>  <none>        Bottlerocket OS 1.70.0 (aws-k8s-1.36-nitro-sandbox)   6.18.62 (arm64)   containerd://2.3.7+bottlerocket
+```
+
+The arm64 `test.sh` lines that differ from the x86_64 ones are the architecture, the kernel
+driver and the slot pool:
+
+```text
+system node: kubernetes.io/arch=arm64, kernel 6.18.62
+  [PASS] the system node is arm64 (label kubernetes.io/arch and nodeInfo.architecture)
+sandbox node: kubernetes.io/arch=arm64, kernel 6.18.62
+  [PASS] the sandbox node is arm64 (label kubernetes.io/arch and nodeInfo.architecture)
+/sys/kernel/btf/vmlinux: 5219208 bytes
+  [PASS] /sys/kernel/btf/vmlinux is present
+kernel command line has nitro_enclaves.mempool=95%-1G; driver: nitro_enclaves: CMA pool: 13886 MiB reserved in 16 region(s), 13886 MiB requested
+  [PASS] the nitro_enclaves driver reserved its CMA pool (its own kernel log line)
+slots: SANDBOX_SLOTS=20, pcie_slots_total=20, driver pcie_slots=20, node capacity eks.amazonaws.com/nitro-sandbox=20, max_pcie_devices=32, runtime: advertising 20 (target=20)
+  [PASS] the slot pool: SANDBOX_SLOTS=20 is not above pcie_slots_total, and equals the driver's pcie_slots and the node's eks.amazonaws.com/nitro-sandbox capacity
+max-pods: derived 58 (ENI formula 58, ceiling 110) equals node capacity pods (58)
+  [PASS] the node's capacity pods equals the max-pods derived from m8g.xlarge (58: ENI formula 58, ceiling 110)
+sandbox pod  uname -rv: 6.18.56 #1 SMP Tue Oct 27 17:44:05 UTC 2026
+ordinary pod uname -rv: 6.18.62 #2 SMP Fri Nov 13 22:17:07 UTC 2026
+  [PASS] the sandbox pod has its own kernel build
+uname -m: guest aarch64, node aarch64
+  [PASS] uname -m of the sandbox pod and of the node is the machine of arm64
+sandbox pod disks: dm-0 vda vdb vdc
+ordinary pod disks: dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 nvme0n1 nvme1n1 zram0
+  [PASS] the sandbox pod sees virtio vd* disks, the ordinary pod the nvme disks of the instance
+  [PASS] the network-isolated sandbox pod has only loopback, no route and no DNS
+RESULT: the Cilium on Bottlerocket sample (run <RUN_ID>): 69/69 assertions passed.
+```
+
+In the arm64 guest, `/sys/class/dmi/id/product_name` does not exist, so the `product_name` line
+of the x86_64 run has no counterpart here. The `test.sh` assertions do not read it.
+
+### What the arm64 run settled
+
+| Question | Result of the arm64 run |
+|---|---|
+| Does the Bottlerocket aarch64 kernel of v1.70.0 carry the Nitro Enclaves driver, and does it honor `nitro_enclaves.mempool=95%-1G`? | Yes. The driver reserved a 13,886 MiB CMA pool in 16 regions, and the sandbox pod ran in its own guest kernel. |
+| Does the `aws-k8s-1.36-nitro-sandbox` variant build for aarch64? | Yes, with `BUILDSYS_ARCH=aarch64` on an arm64 builder. Building it on an x86_64 builder was not tried and is not planned. |
+| How many sandbox slots does `m8g.xlarge` give? | `pcie_slots_total=20`, the same as `m8i.xlarge`, so `SANDBOX_SLOTS=20` is the default for both. |
+| Do the arm64 runtime inputs match their pins? | Yes: the lock values were computed from the downloaded files, which matched the publishers' checksums, and `runtime_verify.py` verified them (signature included). |
+| Do the Cilium 1.20.5 images and the pinned `busybox` image run on arm64? | Yes. The Cilium operator and agents, and all five pods of `deploy/`, were Ready or Running on the arm64 nodes. |
+| What does the Amazon EKS User Guide say about arm64? | Its *Isolated and confidential pods limitations* page names Graviton only for the SMT limit. This page claims only what the run above shows: `m8g.xlarge` nodes ran the sandbox pod. It does not list other supported types. |
+
+**Capacity.** The default builder type for arm64 is `m8g.4xlarge`. In this run EC2 had no
+`m8g.4xlarge` capacity in two zones (`InsufficientInstanceCapacity`), so the run used a
+`m7g.4xlarge` builder (`BUILD_INSTANCE_TYPE`). The builder only builds the image. The successful run used `m7g.4xlarge`;
+other arm64 builder families were not tested. Put another zone first in
+`AVAILABILITY_ZONES` when a zone reports it.
+
+**Not covered.** `runtimeClassName: confidential-sandbox`, mixed-architecture clusters and
+building the arm64 image on an x86_64 builder.
 
 ## IAM matrix
 
@@ -1742,8 +1876,11 @@ compare the policy ARNs.
   the network-isolated sandbox pod, and the Pod Identity role of the Cilium operator.
 - **A change to the mempool parameter needs a new AMI.** The parameter is in the build-time
   kernel parameters of the variant, not in the user data.
-- **The blueprint builds and tests x86_64 only.** It does not cover aarch64 nodes or
-  `runtimeClassName: confidential-sandbox`.
+- **The blueprint is tested on both architectures, and not with `confidential-sandbox`.**
+  The default x86_64 run (`m8i`) and the `NODE_ARCH=arm64` run (`m8g`, with an `m7g.4xlarge`
+  builder) each passed all 69 assertions of `test.sh`, as [Architecture](#architecture-x86_64-and-arm64)
+  shows. Mixed-architecture clusters, an arm64 image built on an x86_64 builder, and
+  `runtimeClassName: confidential-sandbox` are not covered.
 - **The blueprint uses a dedicated cluster.** The blueprint creates the cluster and deletes
   it at the end. It reuses no shared installation.
 
@@ -1757,8 +1894,8 @@ is an estimate:
   one NAT gateway and one public IPv4 address.
 - The EBS volumes and snapshots add less than USD 0.10 when `clean.sh` runs on the same day.
 
-In the fresh run, `setup.sh` took 43 min 4 s. `test.sh` took 6 min 10 s, and 66 of 66
-assertions passed. `clean.sh` took 16 min 15 s. The resources of the run cost USD 1.19:
+In the earlier x86_64 run that this table measured, `setup.sh` took 43 min 4 s. `test.sh` took 6 min 10 s, and 66 of 66
+assertions passed (`test.sh` has 69 assertions now, as [Architecture](#architecture-x86_64-and-arm64) shows). `clean.sh` took 16 min 15 s. The resources of the run cost USD 1.19:
 
 ```text
 | Item | Time (UTC) | Hours | USD |
@@ -1781,6 +1918,29 @@ The cost calculation uses these `us-west-2` on-demand list prices in USD:
 - Public IPv4 address: 0.005 for each hour.
 - `m8i.xlarge`: 0.21168 for each hour. `m8i.4xlarge`: 0.84672 for each hour.
 - gp3 volumes: 0.08 for each GiB-month. Snapshots: 0.05 for each GB-month.
+
+The arm64 run used the Graviton types below. The default builder type is `m8g.4xlarge`; this run used `m7g.4xlarge` (see
+[Architecture](#architecture-x86_64-and-arm64)). The table has the resources of that run. The
+run waited about 50 minutes for `m8g.xlarge` capacity in one zone before it went on, so the EKS
+control plane and the NAT gateway have more hours than a run with no wait. The NAT data was not
+measured in this run. The run's `clean.sh` ended with "nothing left behind".
+
+```text
+| Item | Time (UTC) | Hours | USD |
+|---|---|---|---|
+| EKS control plane | 02:20:12 to 04:24:35 | 2.07 | 0.21 |
+| NAT gateway (hours) | the same | 2.07 | 0.09 |
+| Public IPv4 address | the same | 2.07 | 0.01 |
+| system node m8g.xlarge with 32 GiB gp3 | 03:12:07 to 03:59:38 | 0.79 | 0.14 |
+| sandbox node m8g.xlarge with 84 GiB gp3 | 03:38:07 to 03:56:15 | 0.30 | 0.05 |
+| builder m7g.4xlarge with 202 GiB gp3 | 03:17:15 to 03:29:55 | 0.21 | 0.14 |
+| AMI snapshots, at most 22 GB, and the gp3 volumes | to 04:24:35 | | 0.01 |
+| **Total, without NAT data** | | | **0.65** |
+```
+
+The arm64 prices are the `us-west-2` on-demand list prices that the AWS Price List API gave on
+the day of the run, in USD for each hour: `m8g.xlarge` 0.17952, `m8g.4xlarge` 0.71808 and
+`m7g.4xlarge` 0.6528.
 
 The script logs give the time ranges in the table. Each range can be a few minutes longer
 than the time that the resource existed. CloudWatch gives the NAT data.
