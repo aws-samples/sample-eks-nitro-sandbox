@@ -105,8 +105,11 @@ printf '{"theme":"dark","mcpServers":{"other":{"command":"x"}}}\n' >"$scratch4/c
 printf '{"model":"m"}\n' >"$scratch4/home/.config/opencode/opencode.json"
 printf '{"mcpServers":{"playwright":{"command":"/mine"}}}\n' >"$keep/omp/agent/mcp.json"
 printf 'model = "m"\n' >"$scratch4/home/.codex/config.toml"
+# Oh My Pi's overlay as the entrypoint writes it, which rex-browser.sh extends.
+omp_overlay="$scratch4/home/.config/omp/gateway.yml"; mkdir -p "$(dirname "$omp_overlay")"
+printf 'modelRoles:\n  default: gateway/sonnet\nupdate:\n  auto: false\n' >"$omp_overlay"
 run_browser() {
-  HOME="$scratch4/home" CLAUDE_CONFIG_DIR="$scratch4/cl" KEEP="$keep" TB="$scratch4/tb" PATH="$scratch4/nobin:$PATH" \
+  HOME="$scratch4/home" CLAUDE_CONFIG_DIR="$scratch4/cl" KEEP="$keep" TB="$scratch4/tb" PATH="$scratch4/nobin:$PATH" PI_CONFIG_FILES="$omp_overlay" \
     bash "$DIR/image/rex-browser.sh" >/dev/null 2>&1 || fail "rex-browser.sh exited non-zero"
 }
 state4() { (cd "$scratch4" && find home cl keep -type f ! -name '*.lock' -print0 | sort -z | xargs -0 sha256sum); }
@@ -121,6 +124,13 @@ entry_is "$scratch4/home/.config/opencode/opencode.json" '.mcp.playwright == {ty
   fail "OpenCode's opencode.json lost a setting or its playwright entry is not the expected one"
 entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' || fail "Pi's playwright entry is not the expected one"
 entry_is "$keep/omp/agent/mcp.json" '.mcpServers.playwright == {command: "/mine"}' || fail "an existing playwright entry in Oh My Pi's mcp.json was changed"
+# omp skips a server named playwright while its own browser tool is on, so the overlay turns that tool off:
+# the whole overlay, so the entrypoint's settings stay and the block is there once.
+[[ "$(cat "$omp_overlay")" == $'modelRoles:\n  default: gateway/sonnet\nupdate:\n  auto: false\nbrowser:\n  enabled: false   # omp skips the Playwright MCP server while its own browser tool is on' ]] ||
+  fail "Oh My Pi's overlay does not turn its own browser tool off exactly once, or lost a setting"
+# The entrypoint writes the overlay afresh, so it must do that before it runs rex-browser.sh.
+ow="$(grep -n '^cat >"\$PI_CONFIG_FILES" <<YAML$' "$ep" | cut -d: -f1)"; rb="$(grep -n '^/opt/rex/rex-browser.sh$' "$ep" | cut -d: -f1)"
+[[ -n "$ow" && -n "$rb" && "$ow" -lt "$rb" ]] || fail "the entrypoint does not write Oh My Pi's overlay before it runs rex-browser.sh"
 entry_is "$scratch4/home/.kiro/settings/mcp.json" '.mcpServers.playwright == {command: $c, args: [], env: {}}' || fail "Kiro CLI's playwright entry is not the expected one"
 # A second pass with settings the developer changed: an own playwright entry and a file that is not JSON stay.
 jq '.mcpServers.playwright.command = "/mine"' "$scratch4/cl/.claude.json" >"$scratch4/cl/new" && mv "$scratch4/cl/new" "$scratch4/cl/.claude.json"

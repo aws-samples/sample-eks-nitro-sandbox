@@ -365,17 +365,21 @@ What each CLI gets:
 | Codex | `[mcp_servers.playwright]` in `config.toml` | `terminal-browser setup` | local, written at every start |
 | OpenCode | `mcp.playwright` in `opencode.json` | `terminal-browser setup` (`~/.agents/skills`) | local, written at every start |
 | Pi | `mcpServers.playwright` in `~/.pi/agent/mcp.json` | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/pi`, kept on S3 Files |
-| Oh My Pi | `mcpServers.playwright` in its `mcp.json` | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/omp/agent`, kept on S3 Files |
+| Oh My Pi | `mcpServers.playwright` in its `mcp.json`, and `browser.enabled: false` in the pod's overlay | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/omp/agent`, kept on S3 Files; the overlay is local, written at every start |
 | Kiro CLI | `mcpServers.playwright` in `~/.kiro/settings/mcp.json` | copied to `~/.kiro/skills` | local, written at every start |
 
 The files on S3 Files hold the developer's own settings, so the pod adds the `playwright` entry only
 when there is none, leaves any other setting alone, and leaves a file that is not valid JSON as it is.
 The Rex skill is also copied to Kiro CLI's skills folder, because `rex skill setup` has no Kiro CLI
 target. Oh My Pi reads the shared `~/.agents/skills` folder, where the Rex skill already is.
+Oh My Pi has a browser tool of its own, and while that tool is on it skips any MCP server named
+`playwright` ([its MCP documentation](https://github.com/can1357/oh-my-pi/blob/v19.5.0/docs/mcp-config.md)).
+The pod turns its own tool off in the overlay it writes at every start (`PI_CONFIG_FILES`), so Oh My
+Pi uses the same Playwright server as the other CLIs.
 Each CLI reads its MCP configuration when it starts, so a session that was open before the pod
 started needs a new session. To see the server: `claude mcp list`, `codex mcp list`, `opencode mcp
-list`, `pi mcp list` and `kiro-cli mcp list` print it (Claude Code only from a folder it trusts); Oh
-My Pi has no list command.
+list`, `pi mcp list` and `kiro-cli mcp list` print it (Claude Code only from a folder it trusts); in
+Oh My Pi, type `/mcp list` (`omp mcp list` is not a command: omp reads it as a prompt).
 
 terminal-browser adds no hook to any CLI, so nothing needs approving in Codex. (If `rex skill setup`
 is run for Codex, Codex asks for approval of the Rex hook it adds: type `/hooks` in Codex.)

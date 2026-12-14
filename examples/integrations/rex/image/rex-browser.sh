@@ -44,6 +44,14 @@ merge "$HOME/.config/opencode/opencode.json" '.mcp.playwright //= {type: "local"
 merge "$HOME/.pi/agent/mcp.json" '.mcpServers.playwright //= {command: $cmd}'
 merge "$KEEP/omp/agent/mcp.json" '.mcpServers.playwright //= {type: "stdio", command: $cmd, args: []}'
 merge "$HOME/.kiro/settings/mcp.json" '.mcpServers.playwright //= {command: $cmd, args: [], env: {}}'
+# Oh My Pi skips an MCP server named playwright while its own browser tool is on (`browser.enabled`, on by
+# default; its docs: mcp-config.md, "A browser MCP server is configured but never loads"). The pod turns
+# that tool off in omp's overlay (PI_CONFIG_FILES, which the entrypoint writes afresh at every start), so
+# omp uses the same Playwright server as the other CLIs. The developer's own config.yml is not touched.
+if [[ -n "${PI_CONFIG_FILES:-}" ]] && mkdir -p "$(dirname "$PI_CONFIG_FILES")"; then
+  grep -qx 'browser:' "$PI_CONFIG_FILES" 2>/dev/null ||
+    printf 'browser:\n  enabled: false   # omp skips the Playwright MCP server while its own browser tool is on\n' >>"$PI_CONFIG_FILES"
+fi
 
 # --- skills -------------------------------------------------------------------------------------
 # copy_skill <from> <to>: the folder's files over the destination's, so an upgraded image refreshes them.
