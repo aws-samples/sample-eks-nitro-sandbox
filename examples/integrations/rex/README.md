@@ -437,7 +437,7 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `CODEX_MODEL` | `gpt-5.6-terra` | The model Codex starts on: a GPT name the gateway serves |
 | `AWS_PROFILE`, `KUBE_CONTEXT` | unset | The AWS CLI profile and `kubectl` context the scripts use |
 | `SOURCE_RANGES`, `DOMAIN`, `HOSTED_ZONE_ID` | unset | Optional: who may reach the load balancer, and the zone its name goes in ([Optional: an address for Rex for iOS](#optional-an-address-for-rex-for-ios)) |
-| `S3F_BUCKET`, `S3F_ROLE`, `S3F_SG_NAME`, `ROLE_NAME`, `REPOSITORY`, `EDNS_ROLE` | `rex-s3f`, `rex-s3f-sync`, `rex-s3f-nfs`, `rex-bedrock`, `rex`, `rex-external-dns` | The names of the AWS resources the blueprint creates |
+| `S3F_BUCKET`, `S3F_ROLE`, `S3F_SG_NAME`, `ROLE_NAME`, `REPOSITORY`, `EDNS_ROLE` | `rex-s3f`, `rex-s3f-sync`, `rex-s3f-nfs`, `rex-bedrock`, `rex`, `rex-external-dns-<CLUSTER_NAME>` | The names of the AWS resources the blueprint creates |
 
 `setup.sh` and `start.sh` stop if `DEFAULT_MODEL` is not a Claude name or `CODEX_MODEL` is not a
 GPT name that the gateway's table serves. The chart's
@@ -884,7 +884,8 @@ What you provide:
   delegated resolves nowhere.
 - **ExternalDNS on the cluster**, as the EKS community add-on `external-dns`. Other workloads may
   share it, so this blueprint never installs or changes it: `expose.sh` checks it and stops when
-  it is missing or set up differently.
+  it is missing or set up differently, and when ExternalDNS is installed some other way (a Helm
+  chart, for example), which this blueprint does not use.
 
 `expose.sh` needs the install to have:
 
@@ -936,12 +937,12 @@ add-on (from this folder, with the values of your `.env`):
 ```bash
 sed "s|<HOSTED_ZONE_ID>|$HOSTED_ZONE_ID|" deploy/external-dns-policy.json > ../../../tmp/rex/external-dns-policy.json
 sed -e "s|<DOMAIN>|$DOMAIN|" -e "s|<TXT_OWNER_ID>|rex-$CLUSTER_NAME|" deploy/external-dns-config.json > ../../../tmp/rex/external-dns-config.json
-aws iam create-role --role-name rex-external-dns --assume-role-policy-document file://deploy/pod-identity-trust.json \
+aws iam create-role --role-name "rex-external-dns-$CLUSTER_NAME" --assume-role-policy-document file://deploy/pod-identity-trust.json \
   --tags Key=ManagedBy,Value=rex Key=auto-delete,Value=no
-aws iam put-role-policy --role-name rex-external-dns --policy-name external-dns \
+aws iam put-role-policy --role-name "rex-external-dns-$CLUSTER_NAME" --policy-name external-dns \
   --policy-document file://../../../tmp/rex/external-dns-policy.json
 aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace external-dns \
-  --service-account external-dns --role-arn "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/rex-external-dns" \
+  --service-account external-dns --role-arn "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/rex-external-dns-$CLUSTER_NAME" \
   --tags ManagedBy=rex,auto-delete=no
 aws eks create-addon --cluster-name "$CLUSTER_NAME" --addon-name external-dns --addon-version v0.24.0-eksbuild.2 \
   --configuration-values file://../../../tmp/rex/external-dns-config.json --tags ManagedBy=rex,auto-delete=no

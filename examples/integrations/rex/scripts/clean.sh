@@ -45,10 +45,16 @@ esac
 say "3/7 the developers' volumes"
 # PersistentVolumes are cluster-scoped: a uninstall removes them, and one left over (an interrupted
 # run) is deleted here, by its exact name, only when it carries the mark and its claim is in this namespace.
-pvs="$(kc get pv -l app.kubernetes.io/part-of="$SAMPLE" -o json)" || { skip "could not list the volumes"; pvs='{"items":[]}'; rc=1; }
-for pv in $(jq -r --arg ns "$NAMESPACE" '.items[] | select(.spec.claimRef.namespace == $ns) | .metadata.name' <<<"$pvs"); do
-  kc delete pv "$pv" --wait=true --timeout=120s || { skip "volume $pv"; rc=1; }
-done
+# Only a volume that carries the mark, belongs to a Helm release in this namespace, has the name the
+# developer chart gives it, and is claimed in this namespace. Skipped when the namespace is someone else's.
+if [[ "$label" == "$SAMPLE" || "$label" == ABSENT ]]; then
+  pvs="$(kc get pv -l app.kubernetes.io/part-of="$SAMPLE" -o json)" || { skip "could not list the volumes"; pvs='{"items":[]}'; rc=1; }
+  for pv in $(jq -r --arg ns "$NAMESPACE" '.items[] | select(.spec.claimRef.namespace == $ns
+      and .metadata.annotations["meta.helm.sh/release-namespace"] == $ns
+      and .metadata.name == "rex-\($ns)-\(.metadata.annotations["meta.helm.sh/release-name"])") | .metadata.name' <<<"$pvs"); do
+    kc delete pv "$pv" --wait=true --timeout=120s || { skip "volume $pv"; rc=1; }
+  done
+fi
 
 say "4/7 the Pod Identity association and the role"
 # An association is deleted only when it carries the mark and points at this blueprint's role. When the

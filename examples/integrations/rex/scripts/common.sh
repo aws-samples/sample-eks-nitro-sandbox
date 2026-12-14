@@ -13,15 +13,22 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 skip() { printf 'SKIPPED: %s\n' "$*" >&2; }
 
 load_env() {
+  # A DEVELOPER given on the command line (DEVELOPER=dev2 ./scripts/setup.sh, or clean.sh for each exposed
+  # developer) wins over the one in .env.
+  local caller_developer="${DEVELOPER:-}"
   [[ -f "$SAMPLE_DIR/.env" ]] && { set -a; source "$SAMPLE_DIR/.env"; set +a; }
+  [[ -z "$caller_developer" ]] || DEVELOPER="$caller_developer"
   : "${CLUSTER_NAME:=sandbox-demo}" "${AWS_REGION:=us-west-2}" "${NAMESPACE:=rex}" "${DEVELOPER:=dev1}"
   : "${DEFAULT_MODEL:=sonnet}" "${CODEX_MODEL:=gpt-5.6-terra}"
   : "${POD_CPU:=2}" "${POD_MEMORY:=4Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
-  : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}"
+  : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}" "${EDNS_ROLE:=rex-external-dns-$CLUSTER_NAME}"
   [[ -z "${MODEL_ID:-}" ]] ||
     die "MODEL_ID is no longer used: the gateway maps model names (charts/rex-platform/values.yaml); set DEFAULT_MODEL to opus, sonnet or haiku"
-  [[ "$DEVELOPER" =~ ^[a-z0-9]([a-z0-9-]{0,20}[a-z0-9])?$ ]] ||
-    die "DEVELOPER '$DEVELOPER' must be lower case letters, digits and dashes, 22 characters at most"
+  # The same rule as the developer chart's schema, so a bad name stops before anything is created.
+  [[ "$DEVELOPER" =~ ^[a-z]([a-z0-9-]{0,20}[a-z0-9])?$ ]] ||
+    die "DEVELOPER '$DEVELOPER' must be lower case letters, digits and dashes, start with a letter, 22 characters at most"
+  # The platform's release has this name in the same namespace; a developer release of that name would replace it.
+  [[ "$DEVELOPER" != rex-platform ]] || die "DEVELOPER may not be rex-platform, the name of the platform's release"
   # These values are written into the pod's manifest (and from there into sshd's configuration), so
   # each is held to the characters its kind of value uses.
   [[ "$NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "NAMESPACE '$NAMESPACE' is not a Kubernetes namespace name"

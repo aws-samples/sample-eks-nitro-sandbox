@@ -20,7 +20,8 @@ if [[ "$label" == "$SAMPLE" ]] && release_present "$DEVELOPER"; then
     { skip "could not read Service $SANDBOX-ssh-public"; exit 1; }
   dns="${cur:-$dns}"
   state_put EXPOSE_DOMAIN_$DEVELOPER ""; state_put EXPOSE_RANGES_$DEVELOPER ""
-  write_values "$([[ "$(sandbox_mode)" == Suspended ]] && echo true || echo false)"
+  mode="$(sandbox_mode)"
+  write_values "$([[ "$mode" == Suspended ]] && echo true || echo false)"
   hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --force-conflicts >/dev/null
   for _ in $(seq 1 60); do kc_present service "$SANDBOX-ssh-public" -n "$NAMESPACE" || break; sleep 5; done
   kc_present service "$SANDBOX-ssh-public" -n "$NAMESPACE" && { skip "Service $SANDBOX-ssh-public is still there"; rc=1; }
@@ -33,7 +34,7 @@ fi
 
 if [[ -n "$dns" ]]; then
   for _ in $(seq 1 60); do
-    n="$(aws elbv2 describe-load-balancers --query "length(LoadBalancers[?DNSName=='$dns'])" --output text)" ||
+    n="$(aws elbv2 describe-load-balancers --output json | jq --arg d "$dns" '[.LoadBalancers[] | select(.DNSName == $d)] | length')" ||
       { skip "could not list the load balancers"; rc=1; break; }
     [[ "$n" == 0 ]] && { echo "  load balancer $dns is gone"; break; }
     sleep 10

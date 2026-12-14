@@ -34,7 +34,8 @@ HOST="$DEVELOPER.$DOMAIN"
 preflight
 require_namespace
 release_present "$DEVELOPER" || die "release $DEVELOPER is not installed; run start.sh first"
-[[ "$(sandbox_mode)" != Suspended ]] ||
+mode="$(sandbox_mode)"
+[[ "$mode" != Suspended ]] ||
   die "Sandbox $SANDBOX is suspended and has no pod for the load balancer to reach; run resume.sh first"
 
 say "1/3 checks: the zone, ExternalDNS and the name"
@@ -43,14 +44,16 @@ zone="$(aws route53 get-hosted-zone --id "$HOSTED_ZONE_ID" --query '[HostedZone.
 read -r zname private <<<"$zone"
 [[ "$private" == False && "${zname%.}" == "$DOMAIN" ]] ||
   die "hosted zone $HOSTED_ZONE_ID is '${zname%.}' (private: $private); it must be the public zone of $DOMAIN"
-external_dns_check "$DOMAIN"
+external_dns_check "$HOST"
 # A name this release already exposed passes; any other existing name must be owned by this ExternalDNS.
-dns_name_check "${HOSTED_ZONE_ID##*/}" "$HOST" "$EDNS_OWNER"
+dns_name_check "${HOSTED_ZONE_ID##*/}" "$HOST" "$EDNS_OWNER" "$NAMESPACE/$SANDBOX-ssh-public"
 
 say "2/3 the Network Load Balancer"
 state_put EXPOSE_DOMAIN_$DEVELOPER "$DOMAIN"; state_put EXPOSE_RANGES_$DEVELOPER "$canonical"; state_put EXPOSE_ZONE_ID_$DEVELOPER "${HOSTED_ZONE_ID##*/}"
-write_values "$([[ "$(sandbox_mode)" == Suspended ]] && echo true || echo false)"
-hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --force-conflicts >/dev/null
+write_values false
+# A failed upgrade takes the values back out of the state file, so suspend.sh and resume.sh do not keep trying them.
+hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --force-conflicts >/dev/null ||
+  { state_put EXPOSE_DOMAIN_$DEVELOPER ""; state_put EXPOSE_RANGES_$DEVELOPER ""; die "helm could not set expose on release $DEVELOPER (above)"; }
 SVC="$SANDBOX-ssh-public"
 for _ in $(seq 1 90); do
   NLB_DNS="$(kc -n "$NAMESPACE" get service "$SVC" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
@@ -75,14 +78,17 @@ for sg in $(jq -r '.SecurityGroups[]?' <<<"$lb"); do
 done
 
 say "3/3 the record, made by ExternalDNS"
+# The record is done when its alias points at this Service's own load balancer.
+want="$(tr '[:upper:]' '[:lower:]' <<<"${NLB_DNS%.}")"
 for _ in $(seq 1 60); do
-  types="$(aws route53 list-resource-record-sets --hosted-zone-id "${HOSTED_ZONE_ID##*/}" \
-    --query "ResourceRecordSets[?contains(Name, '$HOST.')].[Name,Type]" --output text | sort | paste -sd' ' -)" ||
+  recs="$(aws route53 list-resource-record-sets --hosted-zone-id "${HOSTED_ZONE_ID##*/}" --output json)" ||
     die "could not read the records of hosted zone $HOSTED_ZONE_ID"
-  [[ -n "$types" ]] && break; sleep 10
+  alias="$(jq -r --arg n "$HOST." '[.ResourceRecordSets[] | select(.Name == $n and .Type == "A") | .AliasTarget.DNSName // ""][0] // ""
+    | ascii_downcase | rtrimstr(".") | ltrimstr("dualstack.")' <<<"$recs")"
+  [[ "$alias" == "$want" ]] && break; sleep 10
 done
-[[ -n "$types" ]] || die "ExternalDNS made no record for $HOST after 10 minutes; see its log: kubectl -n $EDNS_NAMESPACE logs deploy/external-dns"
-echo "  records for $HOST: $types"
+[[ "$alias" == "$want" ]] || die "after 10 minutes the record for $HOST does not point at $NLB_DNS; see the ExternalDNS log: kubectl -n $EDNS_NAMESPACE logs deploy/external-dns"
+echo "  records for $HOST: $(jq -r --arg n "$HOST." --arg t "a-$HOST." '[.ResourceRecordSets[] | select(.Name == $n or .Name == $t) | "\(.Name) \(.Type)"] | join(", ")' <<<"$recs")"
 echo
 echo "In Rex for iOS (or Rex for Mac), add the host ssh://rex@$HOST"
 echo "The name resolves once the load balancer is active. Only $canonical can open a connection to port 22; sshd accepts only the developer's key."

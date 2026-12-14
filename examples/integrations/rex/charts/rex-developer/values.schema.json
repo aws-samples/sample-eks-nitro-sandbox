@@ -11,8 +11,11 @@
   "properties": {
     "name": {
       "type": "string",
-      "description": "Lower case letters, digits and dashes; starts with a letter, ends with a letter or digit; 1 to 22 characters.",
-      "pattern": "^[a-z]([a-z0-9-]{0,20}[a-z0-9])?$"
+      "description": "Lower case letters, digits and dashes; starts with a letter, ends with a letter or digit; 1 to 22 characters. Not rex-platform, the platform release's name.",
+      "pattern": "^[a-z]([a-z0-9-]{0,20}[a-z0-9])?$",
+      "not": {
+        "const": "rex-platform"
+      }
     },
     "image": {
       "type": "string",
