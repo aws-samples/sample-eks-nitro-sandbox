@@ -46,7 +46,7 @@ For this blueprint you also need:
   Opus, Sonnet and Haiku 5.5 through their US inference profiles, and the OpenAI GPT models on
   Bedrock's OpenAI-compatible endpoint (Bedrock Mantle).
 
-A run costs the developer's pod while it runs (2 CPU and 4Gi by default), the gateway's proxy
+A run costs the developer's pod while it runs (2 CPU and 8Gi by default), the gateway's proxy
 pod, which keeps running while the developer's pod is stopped or suspended, the S3 bucket's
 storage and requests, the image in Amazon ECR, and the Bedrock tokens the CLIs use. The optional
 step adds one Network Load Balancer while it exists, and uses a public hosted zone you own (a
@@ -330,6 +330,50 @@ every start for `/workspace` and each git repository up to three levels below it
 shim on PATH writes it for the folder Kiro CLI is started in, when that is under `/workspace`. Kiro CLI
 then opens straight to its prompt. A folder outside `/workspace` still asks.
 
+### Browser tools for the coding CLIs
+
+Every coding CLI can drive a browser two ways, and the pod sets both up at every start
+([`image/rex-browser.sh`](image/rex-browser.sh)):
+
+- **Playwright, headless.** The CLI starts the [Playwright MCP server](https://github.com/microsoft/playwright-mcp)
+  through `/opt/rex/pw-mcp` and gets tools to navigate, read and click a page. The server uses the
+  headless Chromium that is already in the image under `/opt/ms-playwright`. `@playwright/mcp` looks for a
+  full Chromium build unless it is given a path, so `pw-mcp` passes the headless shell's path.
+- **[terminal-browser](https://github.com/zenbu-labs/terminal-browser), in a pane.** `terminal-browser open
+  <url> --split right` shows a page in a new Rex pane beside the CLI, and `terminal-browser action --
+  <command>` clicks, fills and evaluates in it, with a visible mark in the pane while the agent acts.
+  It is an Electron app that carries its own Chromium and draws with the kitty graphics protocol. Playwright
+  drives Chromium builds, not an Electron app, so the image keeps both browsers: the headless shell
+  (about 300 MB) for Playwright and terminal-browser's own (about 330 MB). Its release tarball is pinned
+  and checked against its SHA-256 and unpacked under `/opt/terminal-browser`; the installer script is not
+  used. Telemetry is off (`TERMINAL_BROWSER_NO_TELEMETRY=1`).
+
+What each CLI gets:
+
+| CLI | Playwright MCP server | terminal-browser skill | Where it lives |
+|---|---|---|---|
+| Claude Code | `mcpServers.playwright` in `.claude.json` | `skills/terminal-browser` in its config folder | `/workspace/.home/claude`, kept on S3 Files |
+| Codex | `[mcp_servers.playwright]` in `config.toml` | `terminal-browser setup` | local, written at every start |
+| OpenCode | `mcp.playwright` in `opencode.json` | `terminal-browser setup` (`~/.agents/skills`) | local, written at every start |
+| Pi | `mcpServers.playwright` in `~/.pi/agent/mcp.json` | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/pi`, kept on S3 Files |
+| Oh My Pi | `mcpServers.playwright` in its `mcp.json` | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/omp/agent`, kept on S3 Files |
+| Kiro CLI | `mcpServers.playwright` in `~/.kiro/settings/mcp.json` | copied to `~/.kiro/skills` | local, written at every start |
+
+The files on S3 Files hold the developer's own settings, so the pod adds the `playwright` entry only
+when there is none, leaves any other setting alone, and leaves a file that is not valid JSON as it is.
+The Rex skill is also copied to Kiro CLI's skills folder, because `rex skill setup` has no Kiro CLI
+target. Oh My Pi reads the shared `~/.agents/skills` folder, where the Rex skill already is.
+Each CLI reads its MCP configuration when it starts, so a session that was open before the pod
+started needs a new session. To see the server: `claude mcp list`, `codex mcp list`, `opencode mcp
+list`, `pi mcp list` and `kiro-cli mcp list` print it (Claude Code only from a folder it trusts); Oh
+My Pi has no list command.
+
+terminal-browser adds no hook to any CLI, so nothing needs approving in Codex. (If `rex skill setup`
+is run for Codex, Codex asks for approval of the Rex hook it adds: type `/hooks` in Codex.)
+
+A browser needs memory: the default pod size ([Pod size](#pod-size)) leaves room for one browser beside the
+agents. Playwright runs `--isolated`, so each CLI session has its own temporary profile.
+
 ### The Sandbox lifecycle
 
 A developer's pod can be stopped, or suspended, and brought back. Both keep the workspace and
@@ -398,6 +442,8 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | Docker Engine, sidecar (`docker:dind`) | 29.9.2 |
 | Docker CLI and Buildx, in the image | 29.9.2, 0.39.1 |
 | Kiro CLI | 3.10.2 |
+| [terminal-browser](https://github.com/zenbu-labs/terminal-browser) | 0.19.0 |
+| [@playwright/mcp](https://www.npmjs.com/package/@playwright/mcp) | 0.0.87 |
 | [Gateway API](https://gateway-api.sigs.k8s.io/) CRDs | v1.7.0 (on the cluster, reused as it is) |
 | [agentgateway](https://agentgateway.dev/) CRDs and controller | v1.8.1 (on the cluster, reused as it is) |
 | Base image | `debian:bookworm-slim` |
@@ -441,6 +487,7 @@ fd = "10.5.2"
 | [`image/entrypoint.sh`](image/entrypoint.sh) | Restores the Rex state, points each CLI at the gateway, starts sshd and Rex, and saves the state on SIGTERM |
 | [`image/ready.sh`](image/ready.sh) | The readiness probe: Rex answers and sshd accepts connections |
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
+| [`image/rex-browser.sh`](image/rex-browser.sh), [`image/pw-mcp.sh`](image/pw-mcp.sh) | At pod start, add the Playwright MCP server and the terminal-browser skill to each coding CLI's configuration; `pw-mcp` is the command that starts the server |
 | [`image/gradle/`](image/gradle/gradle.properties) | Gradle settings that keep its project cache and build directories under `/cache` |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |
@@ -472,7 +519,7 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `NAMESPACE` | `rex` | The blueprint's namespace: the developers' releases and the gateway |
 | `DEVELOPER` | `dev1` | The developer's name, and the name of their Helm release: the `Sandbox` is `rex-<DEVELOPER>`. Lower case letters, digits and dashes, starting with a letter, 22 characters at most; not `rex-platform` or `gateway`, and not ending in `-ssh`, `-ssh-public` or `-ssh-keys`. |
 | `SSH_PUBLIC_KEY_FILE` | `~/.ssh/id_ed25519.pub` | The public keys that may log in, one per line; the private keys stay on your devices |
-| `POD_CPU`, `POD_MEMORY` | `2`, `4Gi` | The pod's size ([Pod size](#pod-size)) |
+| `POD_CPU`, `POD_MEMORY` | `2`, `8Gi` | The pod's size ([Pod size](#pod-size)) |
 | `DEFAULT_MODEL` | `sonnet` | The model Claude Code, Pi, Oh My Pi and OpenCode start on: `opus`, `sonnet` or `haiku` |
 | `CODEX_MODEL` | `gpt-5.6-terra` | The model Codex starts on: a GPT name the gateway serves |
 | `AWS_PROFILE`, `KUBE_CONTEXT` | unset | The AWS CLI profile and `kubectl` context the scripts use |
@@ -490,12 +537,15 @@ next `suspend.sh` and `resume.sh`.
 
 ### Pod size
 
-The developer's pod asks for 2 CPU and 4Gi by default (`POD_CPU` and `POD_MEMORY`), with the
-memory limit equal to the request. That suits a developer who runs one or two coding CLIs at a
-time. With five CLIs working at once, each building its own project (Go, Python with pytest, Rust
-with cargo, Java with Maven, and Node.js with npm), the pod used about 1.7 cores on average and
-peaked near 4 cores, so at 2 CPU builds that overlap take longer. Its processes stayed under about
-2 GiB of memory with all five, so 4Gi leaves headroom; a larger JVM or Rust build uses more.
+The developer's pod asks for 2 CPU and 8Gi by default (`POD_CPU` and `POD_MEMORY`), with the
+memory limit equal to the request. With five CLIs working at once, each building its own project (Go,
+Python with pytest, Rust with cargo, Java with Maven, and Node.js with npm), the pod used about 1.7
+cores on average and peaked near 4 cores, so at 2 CPU builds that overlap take longer. Its processes
+stayed under about 2 GiB of memory with all five. The rest of the default is for the browsers
+([Browser tools](#browser-tools-for-the-coding-clis)): a Chromium takes a few hundred MB per page, and
+the Rex server, its page cache and the agents' own memory already take about 3.5 GiB of a 4Gi pod,
+so one browser open beside the agents does not fit in 4Gi. A developer who runs one or two CLIs and no
+browser can set `POD_MEMORY=4Gi`. A larger JVM or Rust build uses more than the default leaves.
 
 A sandbox is sized when it boots and cannot be resized in place, and the node reserves the pod's
 full memory for the sandbox's lightweight VM when it boots, whether the developer uses it or not.
@@ -503,7 +553,7 @@ Size the pod for what the developer needs. To raise it, set the values in `.env`
 
 ```bash
 POD_CPU=4
-POD_MEMORY=8Gi
+POD_MEMORY=12Gi
 ```
 
 Then restart the pod, which boots a new sandbox at the new size:

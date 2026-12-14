@@ -204,6 +204,8 @@ YAML
 # ~/.agents/skills, which Codex reads too. Codex's own hook is left out: Codex asks the developer to
 # approve a new hook, and its settings are local, so it would ask again in every new pod. Idempotent.
 rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "rex skill setup failed"
+# The browser tools: the Playwright MCP server for each CLI, the terminal-browser skill, and the Rex skill for Kiro CLI.
+/opt/rex/rex-browser.sh
 
 # --- sshd on 2222, key-only, as this user ------------------------------------------------------
 # An SSH shell does not inherit the container's environment, so the variables the tools need are
@@ -232,7 +234,7 @@ rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "re
       continue
     fi
     printf ' %s="%s"' "$name" "$value"
-  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
+  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
   echo
 } >/tmp/sshd_config
 /usr/sbin/sshd -f /tmp/sshd_config -E /tmp/sshd.log || { log "sshd did not start"; cat /tmp/sshd.log; exit 1; }

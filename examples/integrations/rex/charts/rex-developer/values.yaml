@@ -20,7 +20,7 @@ s3files:
 # The pod's size. A sandbox is sized when it boots; changing it replaces the pod.
 pod:
   cpu: "2"
-  memory: 4Gi
+  memory: 8Gi
 
 # The model each CLI starts on, by a name the platform's gateway serves.
 defaultModel: sonnet

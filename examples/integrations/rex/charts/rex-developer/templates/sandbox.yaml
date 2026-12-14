@@ -92,7 +92,7 @@ spec:
             timeoutSeconds: 8
           resources:
             # A sandbox is sized when it boots and cannot be resized in place, so the pod asks up front
-            # for what the developer needs: POD_CPU and POD_MEMORY in .env (2 and 4Gi by default).
+            # for what the developer needs: POD_CPU and POD_MEMORY in .env (2 and 8Gi by default).
             requests: {cpu: {{ .Values.pod.cpu | quote }}, memory: {{ .Values.pod.memory }}}
             limits: {memory: {{ .Values.pod.memory }}}
           volumeMounts:

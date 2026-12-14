@@ -89,5 +89,46 @@ done
 grep -q 'ln -s claude /opt/rex/shims/kiro-cli' "$df" && grep -q 'kiro-cli) /opt/rex/rex-trust.sh --kiro' "$DIR/image/claude-shim.sh" ||
   fail "the kiro-cli shim is not installed or does not record the folder trust"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; kiro-cli installed and kept; Codex and Kiro CLI trust recorded"
+# 8. Browser tools: rex-browser.sh gives each of the six CLIs the Playwright MCP server and the terminal-browser skill
+# on every start. Run it twice on a scratch HOME that already holds settings: the second run changes nothing,
+# existing settings and an existing playwright entry stay, a file that is not JSON stays, and the skills land
+# in each CLI's folder. Then the Dockerfile and entrypoint wiring.
+scratch4="$scratch/browser"; keep="$scratch4/keep"
+mkdir -p "$scratch4/home/.codex" "$scratch4/home/.config/opencode" "$scratch4/home/.kiro/settings" "$scratch4/home/.pi/agent" \
+  "$scratch4/home/.agents/skills/rex" "$scratch4/cl" "$keep/omp/agent" "$scratch4/tb/skills/default/terminal-browser"
+echo 'rex skill' >"$scratch4/home/.agents/skills/rex/SKILL.md"
+echo 'tb skill' >"$scratch4/tb/skills/default/terminal-browser/SKILL.md"
+printf '{"theme":"dark","mcpServers":{"other":{"command":"x"}}}\n' >"$scratch4/cl/.claude.json"
+printf '{"model":"m"}\n' >"$scratch4/home/.config/opencode/opencode.json"
+printf '{"mcpServers":{"playwright":{"command":"/mine"}}}\n' >"$keep/omp/agent/mcp.json"
+printf 'not json\n' >"$scratch4/home/.kiro/settings/mcp.json"
+printf 'model = "m"\n' >"$scratch4/home/.codex/config.toml"
+run_browser() {
+  HOME="$scratch4/home" CLAUDE_CONFIG_DIR="$scratch4/cl" KEEP="$keep" TB="$scratch4/tb" PATH="$scratch4/nobin:$PATH" \
+    bash "$DIR/image/rex-browser.sh" >/dev/null 2>&1 || fail "rex-browser.sh exited non-zero"
+}
+state4() { (cd "$scratch4" && find home cl keep -type f ! -name '*.lock' -print0 | sort -z | xargs -0 sha256sum); }
+run_browser; first="$(state4)"; run_browser
+[[ "$(state4)" == "$first" ]] || fail "rex-browser.sh changed something on its second run"
+pwcmd=/opt/rex/pw-mcp
+[[ "$(jq -r '.mcpServers.playwright.command, .mcpServers.other.command, .theme' "$scratch4/cl/.claude.json" | tr '\n' ' ')" == "$pwcmd x dark " ]] ||
+  fail "Claude Code's .claude.json lost a setting or has no playwright server"
+[[ "$(jq -r '.mcp.playwright.command[0], .model' "$scratch4/home/.config/opencode/opencode.json" | tr '\n' ' ')" == "$pwcmd m " ]] ||
+  fail "OpenCode's opencode.json lost a setting or has no playwright server"
+[[ "$(jq -r '.mcpServers.playwright.command' "$scratch4/home/.pi/agent/mcp.json")" == "$pwcmd" ]] || fail "Pi has no playwright server"
+[[ "$(jq -r '.mcpServers.playwright.command' "$keep/omp/agent/mcp.json")" == /mine ]] || fail "an existing playwright entry in Oh My Pi's mcp.json was replaced"
+[[ "$(cat "$scratch4/home/.kiro/settings/mcp.json")" == 'not json' ]] || fail "a Kiro CLI mcp.json that is not JSON was changed"
+[[ "$(grep -cxF '[mcp_servers.playwright]' "$scratch4/home/.codex/config.toml")" == 1 ]] || fail "Codex's config.toml does not hold the playwright table exactly once"
+for s in "$scratch4/cl/skills/terminal-browser" "$scratch4/home/.kiro/skills/terminal-browser" "$scratch4/home/.agents/skills/terminal-browser"; do
+  [[ "$(cat "$s/SKILL.md" 2>/dev/null)" == 'tb skill' ]] || fail "the terminal-browser skill is missing in $s"
+done
+[[ "$(cat "$scratch4/home/.kiro/skills/rex/SKILL.md" 2>/dev/null)" == 'rex skill' ]] || fail "the Rex skill is not in Kiro CLI's skills folder"
+grep -q 'sha256sum -c' "$df" && grep -q '^ARG TB_SHA256_AMD64=[0-9a-f]\{64\}$' "$df" && grep -q '^ARG TB_SHA256_ARM64=[0-9a-f]\{64\}$' "$df" &&
+  grep -q 'terminal-browser-linux-\$a.tar.gz' "$df" && grep -q '^ENV TERMINAL_BROWSER_NO_TELEMETRY=1$' "$df" ||
+  fail "the Dockerfile does not install a pinned, checked terminal-browser with telemetry off"
+! grep -q 'terminal-browser.sh/install"\|install | *bash' "$df" || fail "the Dockerfile runs terminal-browser's installer script"
+grep -q 'pw-mcp.sh /opt/rex/pw-mcp' "$df" && grep -q 'rex-browser.sh /opt/rex/' "$df" && grep -q '^/opt/rex/rex-browser.sh$' "$ep" ||
+  fail "the Dockerfile or the entrypoint does not install or run the browser tools' start-up config"
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; browser tools wired for six CLIs"
 exit $rc
