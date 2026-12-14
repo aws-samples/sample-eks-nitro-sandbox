@@ -132,11 +132,14 @@ run_browser
 for s in "$scratch4/cl/skills/terminal-browser" "$scratch4/home/.kiro/skills/terminal-browser" "$scratch4/home/.agents/skills/terminal-browser"; do
   [[ "$(cat "$s/SKILL.md" 2>/dev/null)" == 'tb skill' ]] || fail "the terminal-browser skill is missing in $s"
 done
-# A settings file keeps its mode: a 0600 file with no playwright entry is merged and stays 0600.
+# A settings file keeps its mode: a 0640 file with no playwright entry is merged and stays 0640 (mktemp makes 0600).
 jq 'del(.mcpServers.playwright)' "$scratch4/home/.pi/agent/mcp.json" >"$scratch4/pi.new" && cat "$scratch4/pi.new" >"$scratch4/home/.pi/agent/mcp.json"
-chmod 600 "$scratch4/home/.pi/agent/mcp.json"; run_browser
-[[ "$(stat -c %a "$scratch4/home/.pi/agent/mcp.json")" == 600 ]] && entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' ||
-  fail "rex-browser.sh changed the mode of a 0600 mcp.json, or did not merge into it"
+chmod 640 "$scratch4/home/.pi/agent/mcp.json"
+jq 'del(.mcpServers.playwright)' "$keep/omp/agent/mcp.json" >"$scratch4/omp.new" && cat "$scratch4/omp.new" >"$keep/omp/agent/mcp.json"
+run_browser
+entry_is "$keep/omp/agent/mcp.json" '.mcpServers.playwright == {type: "stdio", command: $c, args: []}' || fail "Oh My Pi's playwright entry is not the expected one"
+[[ "$(stat -c %a "$scratch4/home/.pi/agent/mcp.json")" == 640 ]] && entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' ||
+  fail "rex-browser.sh changed the mode of a 0640 mcp.json, or did not merge into it"
 [[ "$(cat "$scratch4/home/.kiro/skills/rex/SKILL.md" 2>/dev/null)" == 'rex skill' ]] || fail "the Rex skill is not in Kiro CLI's skills folder"
 grep -q 'sha256sum -c' "$df" && grep -q '^ARG TB_SHA256_AMD64=[0-9a-f]\{64\}$' "$df" && grep -q '^ARG TB_SHA256_ARM64=[0-9a-f]\{64\}$' "$df" &&
   grep -q 'terminal-browser-linux-\$a.tar.gz' "$df" && grep -q '^ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1$' "$df" &&
