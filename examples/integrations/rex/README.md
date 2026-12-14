@@ -629,9 +629,9 @@ helm list -n rex
 
 ```text
 NAME        	NAMESPACE	REVISION	UPDATED                                	STATUS  	CHART              	APP VERSION
-dev1        	rex      	1       	2026-12-14 13:58:09.313456502 +0000 UTC	deployed	rex-developer-0.1.0	1.0.1  
-dev2        	rex      	1       	2026-12-14 14:03:56.743442072 +0000 UTC	deployed	rex-developer-0.1.0	1.0.1  
-rex-platform	rex      	2       	2026-12-14 14:03:40.84905529 +0000 UTC 	deployed	rex-platform-0.1.0 	1.0.1  
+dev1        	rex      	1       	2026-12-14 13:58:09.313456502 +0000 UTC	deployed	rex-developer-0.1.0	1.0.1
+dev2        	rex      	1       	2026-12-14 14:03:56.743442072 +0000 UTC	deployed	rex-developer-0.1.0	1.0.1
+rex-platform	rex      	2       	2026-12-14 14:03:40.84905529 +0000 UTC 	deployed	rex-platform-0.1.0 	1.0.1
 ```
 
 To add a second developer to the same namespace, run `DEVELOPER=dev2 ./scripts/setup.sh` with
@@ -890,9 +890,11 @@ What you provide:
   domain delegated to that zone's four name servers at your registrar. A zone that is not
   delegated resolves nowhere.
 - **ExternalDNS on the cluster**, as the EKS community add-on `external-dns`. Other workloads may
-  share it, so this blueprint never installs or changes it: `expose.sh` checks it and stops when
-  it is missing or set up differently, and when ExternalDNS is installed some other way (a Helm
-  chart, for example), which this blueprint does not use.
+  share it, so the blueprint installs it only through Step 1, which you run, and reuses an
+  existing install unchanged. `expose.sh` checks it and stops when it is missing or set up
+  differently, and when ExternalDNS is installed some other way (a Helm chart, for example),
+  which this blueprint does not use. `clean.sh` removes only an add-on tagged `ManagedBy=rex`
+  that no Service, Ingress or DNSEndpoint uses.
 
 `expose.sh` needs the install to have:
 
@@ -940,13 +942,26 @@ Fill in your zone, domain and a unique owner ID, then create the role, its assoc
 add-on (from this folder, with the values of your `.env`). `EDNS_ROLE` is the role's name, the
 one `clean.sh` looks for; its default is `rex-external-dns-<CLUSTER_NAME>`:
 
+The block stops at the first failure. It leaves an existing role that lacks the `ManagedBy=rex`
+tag, and an existing association, alone. It runs in a subshell, so a stop does not close your
+terminal:
+
 ```bash
+(
+set -euo pipefail
 EDNS_ROLE="${EDNS_ROLE:-rex-external-dns-$CLUSTER_NAME}"
 mkdir -p ../../../tmp/rex
 sed "s|<HOSTED_ZONE_ID>|${HOSTED_ZONE_ID##*/}|" deploy/external-dns-policy.json > ../../../tmp/rex/external-dns-policy.json
 sed -e "s|<DOMAIN>|$DOMAIN|" -e "s|<TXT_OWNER_ID>|rex-$CLUSTER_NAME|" deploy/external-dns-config.json > ../../../tmp/rex/external-dns-config.json
-aws iam create-role --role-name "$EDNS_ROLE" --assume-role-policy-document file://deploy/pod-identity-trust.json \
-  --tags Key=ManagedBy,Value=rex Key=auto-delete,Value=no
+if MARK="$(aws iam get-role --role-name "$EDNS_ROLE" --query "Role.Tags[?Key=='ManagedBy'].Value | [0]" --output text 2>/dev/null)"; then
+  [ "$MARK" = rex ] || { echo "Role $EDNS_ROLE exists and is not tagged ManagedBy=rex; set EDNS_ROLE to another name." >&2; exit 1; }
+else
+  aws iam create-role --role-name "$EDNS_ROLE" --assume-role-policy-document file://deploy/pod-identity-trust.json \
+    --tags Key=ManagedBy,Value=rex Key=auto-delete,Value=no
+fi
+ASSOC="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace external-dns \
+  --service-account external-dns --query 'associations[0].associationId' --output text)"
+[ "$ASSOC" = None ] || { echo "A Pod Identity association already exists for external-dns: $ASSOC." >&2; exit 1; }
 aws iam put-role-policy --role-name "$EDNS_ROLE" --policy-name external-dns \
   --policy-document file://../../../tmp/rex/external-dns-policy.json
 aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace external-dns \
@@ -955,6 +970,7 @@ aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespa
 aws eks create-addon --cluster-name "$CLUSTER_NAME" --addon-name external-dns --addon-version v0.24.0-eksbuild.2 \
   --configuration-values file://../../../tmp/rex/external-dns-config.json --tags ManagedBy=rex,auto-delete=no
 aws eks wait addon-active --cluster-name "$CLUSTER_NAME" --addon-name external-dns
+)
 ```
 
 [`deploy/external-dns-config.json`](deploy/external-dns-config.json) holds the settings above:
