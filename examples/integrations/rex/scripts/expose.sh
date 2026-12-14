@@ -49,12 +49,15 @@ external_dns_check "$HOST"
 dns_name_check "${HOSTED_ZONE_ID##*/}" "$HOST" "$EDNS_OWNER" "$NAMESPACE/$SANDBOX-ssh-public"
 
 say "2/3 the Network Load Balancer"
-prev_dom="$(state_get EXPOSE_DOMAIN_$DEVELOPER)" prev_rng="$(state_get EXPOSE_RANGES_$DEVELOPER)"
+prev_dom="$(state_get EXPOSE_DOMAIN_$DEVELOPER)"
+prev_rng="$(state_get EXPOSE_RANGES_$DEVELOPER)"
+prev_zone="$(state_get EXPOSE_ZONE_ID_$DEVELOPER)"
 state_put EXPOSE_DOMAIN_$DEVELOPER "$DOMAIN"; state_put EXPOSE_RANGES_$DEVELOPER "$canonical"; state_put EXPOSE_ZONE_ID_$DEVELOPER "${HOSTED_ZONE_ID##*/}"
 write_values false
 # A failed upgrade puts the earlier values back in the state file: those are what the release still has.
 hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --force-conflicts >/dev/null ||
-  { state_put EXPOSE_DOMAIN_$DEVELOPER "$prev_dom"; state_put EXPOSE_RANGES_$DEVELOPER "$prev_rng"; die "helm could not set expose on release $DEVELOPER (above)"; }
+  { state_put EXPOSE_DOMAIN_$DEVELOPER "$prev_dom"; state_put EXPOSE_RANGES_$DEVELOPER "$prev_rng"
+    state_put EXPOSE_ZONE_ID_$DEVELOPER "$prev_zone"; die "helm could not set expose on release $DEVELOPER (above)"; }
 SVC="$SANDBOX-ssh-public"
 for _ in $(seq 1 90); do
   NLB_DNS="$(kc -n "$NAMESPACE" get service "$SVC" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"

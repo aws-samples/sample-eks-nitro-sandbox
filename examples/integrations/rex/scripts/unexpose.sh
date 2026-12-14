@@ -20,9 +20,14 @@ if [[ "$label" == "$SAMPLE" ]] && release_present "$DEVELOPER"; then
     { skip "could not read Service $SANDBOX-ssh-public"; exit 1; }
   dns="${cur:-$dns}"
   mode="$(sandbox_mode)"
+  rng="$(state_get EXPOSE_RANGES_$DEVELOPER)"
+  # The exposure goes back into the state file if the upgrade does not happen, whatever stops it.
+  trap 'state_put EXPOSE_DOMAIN_$DEVELOPER "$domain"; state_put EXPOSE_RANGES_$DEVELOPER "$rng"' EXIT
   state_put EXPOSE_DOMAIN_$DEVELOPER ""; state_put EXPOSE_RANGES_$DEVELOPER ""
   write_values "$([[ "$mode" == Suspended ]] && echo true || echo false)"
-  hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --force-conflicts >/dev/null
+  hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --force-conflicts >/dev/null ||
+    die "helm could not unset expose on release $DEVELOPER (above)"
+  trap - EXIT
   for _ in $(seq 1 60); do kc_present service "$SANDBOX-ssh-public" -n "$NAMESPACE" || break; sleep 5; done
   kc_present service "$SANDBOX-ssh-public" -n "$NAMESPACE" && { skip "Service $SANDBOX-ssh-public is still there"; rc=1; }
 elif [[ "$label" == ABSENT ]] || { [[ "$label" == "$SAMPLE" ]] && ! release_present "$DEVELOPER"; }; then

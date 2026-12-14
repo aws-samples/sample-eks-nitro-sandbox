@@ -1161,8 +1161,9 @@ kubectl delete -f https://github.com/kubernetes-sigs/gateway-api/releases/downlo
 
 `clean.sh` removes the external-dns add-on, its Pod Identity association and its role only when
 the add-on carries the `ManagedBy=rex` tag, as the step above creates it, and nothing on the
-cluster still uses it: no Service with its hostname annotations, no Ingress and no `DNSEndpoint`.
-Otherwise they stay, and `clean.sh` says so and exits non-zero. Removing the add-on removed its CRD `dnsendpoints.externaldns.k8s.io` in this page's run,
+cluster still uses it: no Service with its hostname annotations, no Ingress (when the add-on reads
+them) and no `DNSEndpoint`. Otherwise they stay, and `clean.sh` says so and exits non-zero. It also
+says so when an earlier, interrupted clean up removed the add-on and left its association or role. Removing the add-on removed its CRD `dnsendpoints.externaldns.k8s.io` in this page's run,
 and the add-on's namespace `external-dns` can stay behind. When nothing else uses it:
 
 ```bash

@@ -69,7 +69,8 @@ dns_name_check() {
 }
 
 # external_dns_down: removes the add-on, then its Pod Identity association and role, only when the add-on
-# carries the ManagedBy=rex mark and no Service on the cluster still asks it for a name. An add-on without
+# carries the ManagedBy=rex mark, its sources are ones this function can scan, and nothing it reads from
+# (Services with its annotations, Ingresses when it reads them, DNSEndpoints) is left on the cluster. An add-on without
 # the mark is somebody else's and stays, with its association and role. Returns non-zero when something
 # could not be removed or checked.
 external_dns_down() {
@@ -80,25 +81,43 @@ external_dns_down() {
   else
     # An interrupted earlier clean up can leave the association and role after the add-on is gone. They are
     # not deleted here (something else may use them), but the clean up says so instead of reporting gone.
-    local left=""
+    # Only what carries this blueprint's marks counts: another install's association or role is not ours to report.
+    local left=()
     assoc="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$EDNS_NAMESPACE" \
       --service-account external-dns --query 'associations[0].associationId' --output text)" || { skip "could not list the external-dns association"; return 1; }
-    [[ "$assoc" == None ]] || left+=" Pod Identity association $assoc"
-    aws_exists NoSuchEntity iam get-role --role-name "$EDNS_ROLE" >/dev/null && left+=" role $EDNS_ROLE"
-    [[ -z "$left" ]] || { skip "the external-dns add-on is gone but$left remain; remove them by hand when nothing else uses them"; return 1; }
+    if [[ "$assoc" != None ]]; then
+      found="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$assoc" \
+        --query '[association.roleArn, association.tags.ManagedBy]' --output text)" || { skip "could not read association $assoc"; return 1; }
+      [[ "$found" != "arn:aws:iam::$ACCOUNT_ID:role/$EDNS_ROLE"$'\t'"$SAMPLE" ]] || left+=("Pod Identity association $assoc")
+    fi
+    if aws_exists NoSuchEntity iam get-role --role-name "$EDNS_ROLE" --output json >"$TMP_DIR/edns-role.json"; then
+      [[ "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/edns-role.json")" != "$SAMPLE" ]] || left+=("role $EDNS_ROLE")
+    fi
+    if [[ ${#left[@]} -gt 0 ]]; then
+      skip "the external-dns add-on is gone, but this blueprint's $(printf '%s and ' "${left[@]}" | sed 's/ and $//') remain (an interrupted clean up); remove them by hand when nothing else uses them"
+      return 1
+    fi
     echo "  no external-dns add-on"; return 0
   fi
   [[ "$mark" == "$SAMPLE" ]] ||
     { echo "  the external-dns add-on is not marked ManagedBy=$SAMPLE; it stays, with its association and role (the page says how to remove it)"; return 0; }
-  # Anything on the cluster ExternalDNS may be making names for: Services with its annotations, any Ingress,
-  # and DNSEndpoint objects (the CRD goes with the add-on).
-  local svcs ings eps=""
+  # Anything on the cluster ExternalDNS may be making names for. Only the sources scanned here are allowed;
+  # a source such as gateway-httproute keeps the add-on.
+  local cfg svcs ings="" eps=""
+  cfg="$(aws eks describe-addon --cluster-name "$CLUSTER_NAME" --addon-name external-dns --query addon.configurationValues --output text)" ||
+    { skip "could not read the external-dns add-on's configuration; it stays"; return 1; }
+  [[ "$cfg" != None && -n "$cfg" ]] || cfg='{}'
+  jq -e '((.sources // ["service","ingress"]) - ["service","ingress","crd"]) == []' <<<"$cfg" >/dev/null 2>&1 ||
+    { skip "the external-dns add-on reads sources this clean up does not check for users; it stays, with its association and role"; return 1; }
   svcs="$(kc get services -A -o json | jq -r '[.items[] | select((.metadata.annotations // {}) | has("external-dns.alpha.kubernetes.io/hostname") or has("external-dns.alpha.kubernetes.io/internal-hostname"))
     | "service \(.metadata.namespace)/\(.metadata.name)"] | join(" ")')" || { skip "could not list the Services that use ExternalDNS; the add-on stays"; return 1; }
-  ings="$(kc get ingress -A -o json | jq -r '[.items[] | "ingress \(.metadata.namespace)/\(.metadata.name)"] | join(" ")')" ||
-    { skip "could not list the Ingresses; the add-on stays"; return 1; }
+  if jq -e '(.sources // ["service","ingress"]) | index("ingress")' <<<"$cfg" >/dev/null; then
+    ings="$(kc get ingress -A -o json | jq -r '[.items[] | "ingress \(.metadata.namespace)/\(.metadata.name)"] | join(" ")')" ||
+      { skip "could not list the Ingresses; the add-on stays"; return 1; }
+  fi
   if kc_present crd dnsendpoints.externaldns.k8s.io; then
-    eps="$(kc get dnsendpoints -A -o name | tr '\n' ' ')" || { skip "could not list the DNSEndpoints; the add-on stays"; return 1; }
+    eps="$(kc get dnsendpoints.externaldns.k8s.io -A -o json | jq -r '[.items[] | "dnsendpoint \(.metadata.namespace)/\(.metadata.name)"] | join(" ")')" ||
+      { skip "could not list the DNSEndpoints; the add-on stays"; return 1; }
   fi
   users="$svcs${ings:+ $ings}${eps:+ $eps}"; users="${users# }"
   [[ -z "$users" ]] || { skip "the external-dns add-on is still asked for names by $users; it stays, with its association and role"; return 1; }
