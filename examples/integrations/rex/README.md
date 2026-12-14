@@ -1114,7 +1114,26 @@ any volume of the blueprint left over, the AWS side and the developers' files on
 Abridged:
 
 ```text
-@@CLEAN@@
+== 1/7 the optional NLB, and the records ExternalDNS made for it
+  load balancer <NLB_NAME> is gone
+  no record for dev1.<DOMAIN> is left in the zone
+== 2/7 the releases, then anything left with the mark, then the namespace
+release "dev1" uninstalled
+release "dev2" uninstalled
+release "rex-platform" uninstalled
+namespace "rex-i322" deleted
+== 3/7 the developers' volumes
+== 4/7 the Pod Identity association and the role
+  deleted Pod Identity association <ASSOCIATION_ID>
+  deleted role rexi322-bedrock
+== 5/7 the ECR repository
+  deleted ECR repository rexi322
+== 6/7 ExternalDNS, only when this blueprint installed it
+  deleted the external-dns add-on this blueprint installed
+  deleted Pod Identity association <ASSOCIATION_ID>
+  deleted role rexi322-external-dns
+== 7/7 S3 Files: access point, mount targets, file system, security group, role, bucket
+Everything the blueprint created is gone. agent-sandbox and the Amazon EFS CSI driver stay.
 ```
 
 agent-sandbox, the Amazon EFS CSI driver, the Gateway API CRDs and agentgateway stay installed,
@@ -1129,12 +1148,11 @@ kubectl delete -f https://github.com/kubernetes-sigs/gateway-api/releases/downlo
 
 `clean.sh` removes the external-dns add-on, its Pod Identity association and its role only when
 they carry the `ManagedBy=rex` tag, as the step above creates them; an install without the tag
-stays. Removing the add-on leaves its namespace `external-dns` and its cluster-wide CRD
-`dnsendpoints.externaldns.k8s.io`. When nothing else uses them:
+stays. Removing the add-on removed its CRD `dnsendpoints.externaldns.k8s.io` in this page's run,
+and the add-on's namespace `external-dns` can stay behind. When nothing else uses it:
 
 ```bash
 kubectl delete namespace external-dns
-kubectl delete crd dnsendpoints.externaldns.k8s.io
 ```
 
 If this is the last blueprint you ran, follow the

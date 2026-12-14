@@ -15,6 +15,10 @@ HOST="$DEVELOPER.$domain"
 
 label="$(ns_label "$NAMESPACE")" || { skip "could not determine whether namespace $NAMESPACE exists"; exit 1; }
 if [[ "$label" == "$SAMPLE" ]] && release_present "$DEVELOPER"; then
+  # start.sh after a stop makes a new load balancer, so the one to wait for is the Service's own.
+  cur="$(kc -n "$NAMESPACE" get service "$SANDBOX-ssh-public" --ignore-not-found -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')" ||
+    { skip "could not read Service $SANDBOX-ssh-public"; exit 1; }
+  dns="${cur:-$dns}"
   state_put EXPOSE_DOMAIN_$DEVELOPER ""; state_put EXPOSE_RANGES_$DEVELOPER ""
   write_values "$([[ "$(sandbox_mode)" == Suspended ]] && echo true || echo false)"
   hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --force-conflicts >/dev/null
