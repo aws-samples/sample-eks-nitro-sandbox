@@ -52,5 +52,27 @@ for sh in sh bash; do
   [[ "$got" == "$(cd "$scratch/other" && pwd -P)" ]] || fail "$sh: a shell started in another folder was moved to $got"
 done
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace"
+# 5. Kiro CLI stays in the image, with its sign-in kept on S3 Files: the Dockerfile installs it pinned and
+# checked, the entrypoint links its data folder (the sign-in is in data.sqlite3 there) under the
+# developer's settings, and init.lua restarts it as `kiro-cli chat --resume`.
+df="$DIR/image/Dockerfile"; ep="$DIR/image/entrypoint.sh"
+grep -q '^ARG KIRO_CLI_VERSION=' "$df" && grep -q 'sha256sum -c' "$df" && grep -q 'install .*/usr/local/bin/' "$df" &&
+  grep -q 'kiro-cli --version' "$df" || fail "the Dockerfile no longer installs a pinned, checked kiro-cli into /usr/local/bin"
+grep -q '^ARG KIRO_CLI_SHA256_AMD64=[0-9a-f]\{64\}$' "$df" && grep -q '^ARG KIRO_CLI_SHA256_ARM64=[0-9a-f]\{64\}$' "$df" ||
+  fail "the Dockerfile has no SHA-256 for kiro-cli on both architectures"
+grep -q 'link "\$KEEP/kiro-cli" "\$HOME/.local/share/kiro-cli"' "$ep" ||
+  fail "the entrypoint no longer links kiro-cli's data folder to \$KEEP/kiro-cli"
+grep -q '"kiro-cli", "chat", "--resume"' "$DIR/image/init.lua" || fail "init.lua has no rule that resumes kiro-cli"
+# 6. Codex's folder trust: rex-trust.sh at pod start adds one trusted [projects] table per folder.
+scratch2="$scratch/codex"; mkdir -p "$scratch2/home/.codex" "$scratch2/ws/repo/.git" "$scratch2/cl"
+: >"$scratch2/home/.codex/config.toml"
+sed "s#/workspace#$scratch2/ws#g" "$DIR/image/rex-trust.sh" >"$scratch2/rex-trust.sh"
+for _ in 1 2; do HOME="$scratch2/home" CLAUDE_CONFIG_DIR="$scratch2/cl" bash "$scratch2/rex-trust.sh" || true; done
+for p in "$scratch2/ws" "$scratch2/ws/repo"; do
+  [[ "$(grep -xF -A1 "[projects.\"$p\"]" "$scratch2/home/.codex/config.toml" | grep -v '^--$' | tr '\n' '|')" \
+      == "[projects.\"$p\"]|trust_level = \"trusted\"|" ]] ||
+    fail "rex-trust.sh does not record Codex trust exactly once for $p"
+done
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; kiro-cli installed and kept; Codex trust recorded"
 exit $rc

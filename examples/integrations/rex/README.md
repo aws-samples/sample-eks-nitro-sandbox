@@ -289,7 +289,12 @@ Codex sub agents by the long names in the table, such as `gpt-5.6-terra`, `gpt-5
 that the gateway does not map; the gateway answers a request for one of them with 404
 `model_not_found`. On its first start Codex offers to move `gpt-5.6-terra` or `gpt-5.6-luna` to a newer
 model that the gateway does not serve, and the first Enter typed would accept it, so the pod's
-Codex configuration records the offer as seen (`[notice.model_migrations]`).
+Codex configuration records the offer as seen (`[notice.model_migrations]`). Codex opens
+`/workspace` straight to its prompt, but asks "Trust this folder?" in each git repository, and a
+record for `/workspace` does not cover the repositories below it. `image/rex-trust.sh` adds a
+`[projects."<path>"] trust_level = "trusted"` table to Codex's configuration for `/workspace` and
+each repository up to three levels below it at every pod start. A repository you clone later asks
+once; Enter accepts.
 
 **Oh My Pi** keeps its runtime state on local disk. Its daemon makes a hard link in its runtime
 folder, which S3 Files does not support, so the image sets `XDG_STATE_HOME` to
@@ -300,9 +305,25 @@ first keys typed into the pane, so the pod answers it: Oh My Pi reads its own se
 
 **Kiro CLI** cannot use the gateway: Kiro CLI 3.10.2 has a model option and no base URL, endpoint
 or provider option. It uses the models Kiro serves to a Kiro account. It stays in the image for a
-developer who has a Kiro account: its sign-in is kept on S3 Files with the developer's other
-settings, and its requests go to Kiro, not to this account's Bedrock. Without that sign-in it has
-no model access.
+developer who has a Kiro account. Its model access is Kiro's own: its requests go to Kiro, not to
+the gateway or to this account's Bedrock, and the blueprint's gateway, model names and IAM role do
+not cover it. The pod holds no Kiro credential; sign in once from a Rex pane:
+
+```bash
+kiro-cli login --use-device-flow
+```
+
+The command prints a code and a `view.awsapps.com` address, and you open the address in any
+browser (on your phone, for example) and enter the code, so the pod needs no browser. `kiro-cli
+login --help` also offers `--license free` (Builder ID), `--license pro --identity-provider <URL>
+--region <REGION>` (IAM Identity Center) and `--social google|github`. Check it with `kiro-cli
+whoami`. Kiro CLI keeps the sign-in in the `auth_kv` table of
+`~/.local/share/kiro-cli/data.sqlite3`, and the entrypoint links that folder to
+`/workspace/.home/kiro-cli` on S3 Files, so the sign-in survives a stop and start; without it the
+CLI has no model access. Its conversations are kept by folder, and the Rex rule restarts a pane as
+`kiro-cli chat --resume`. Kiro CLI's session locks use hard links, which S3 Files does not
+support, so `~/.kiro/sessions` is on local disk. Kiro CLI 3.x may ask "Trust this workspace?" the
+first time it opens a folder; the pod does not record that answer for it.
 
 ### The Sandbox lifecycle
 
@@ -414,7 +435,7 @@ fd = "10.5.2"
 | [`image/init.lua`](image/init.lua) | Rex's resume rules, which bring each coding CLI back after a stop and start |
 | [`image/entrypoint.sh`](image/entrypoint.sh) | Restores the Rex state, points each CLI at the gateway, starts sshd and Rex, and saves the state on SIGTERM |
 | [`image/ready.sh`](image/ready.sh) | The readiness probe: Rex answers and sshd accepts connections |
-| [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's trust for each project under `/workspace` before it starts |
+| [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's trust for each project under `/workspace` before it starts, and Codex's at pod start |
 | [`image/gradle/`](image/gradle/gradle.properties) | Gradle settings that keep its project cache and build directories under `/cache` |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |
