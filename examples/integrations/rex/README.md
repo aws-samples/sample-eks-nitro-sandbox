@@ -732,11 +732,13 @@ storage overlayfs root /var/lib/docker
 built-in-sandbox
 ```
 
-**Step 6: Stop the pod and start it again.** Start each coding CLI in its own Rex session under
-`/workspace`, from Rex for Mac or with the commands below, and give it a prompt in its pane:
+**Step 6: Stop the pod and start it again.** Start a program in its own Rex session under
+`/workspace`, from Rex for Mac or with the command below, and type into its pane. Here it is a
+shell; a coding CLI goes the same way, and Rex's resume rules bring it back to its conversation
+([The coding CLIs](#the-coding-clis)).
 
 ```bash
-kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'for c in claude pi omp codex opencode; do mkdir -p /workspace/app-$c && rex new agent-$c --cwd /workspace/app-$c -- $c; done'
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'mkdir -p /workspace/app-sh && rex new proof-shell --cwd /workspace/app-sh -- bash'
 ```
 
 Then stop the pod, and start it again:
@@ -750,17 +752,28 @@ Abridged (`<NODE>` stands for the node's name):
 
 ```text
 release "dev1" uninstalled
-  release dev1, its pod and its volume object are gone after 7 s; the files on S3 Files stay
-  pod rex-dev1 Ready 28 s after helm install started, on node <NODE>
-[rex-pod 05:28:27] restored 8 files (56 KiB) from /workspace/.rex-data
-[rex-pod 05:28:27] machine-id f013e69c4ac943f990388b5481884686, host key SHA256:sL2xuKW5FEpzRnXvB/pANNE9ADVNYpVWWXuFGqZ5x/w
+  release dev1, its pod and its volume object are gone after 32 s; the files on S3 Files stay
+  pod rex-dev1 Ready 26 s after helm install started, on node <NODE>
+[rex-pod 05:48:17] restored 11 files (72 KiB) from /workspace/.rex-data
+[rex-pod 05:48:17] machine-id f013e69c4ac943f990388b5481884686, host key SHA256:sL2xuKW5FEpzRnXvB/pANNE9ADVNYpVWWXuFGqZ5x/w
 ```
 
 `helm uninstall` removed the release's objects, the volume object included, and `helm install`
 made them again; the files came back from S3 Files. The new pod has the same machine ID and SSH
-host key as the first one. Its Rex server restores the saved sessions and resumes each CLI, and
-each pane is back in its own conversation. The pod was Ready in under half a minute because the
-node already had the image.
+host key as the first one (Step 1), and its Rex server has the same session, with its program started
+again in its folder:
+
+```bash
+kubectl exec -n rex rex-dev1 -c rex -- bash -lc 'rex ls; rex capture -s proof-shell | grep -v "^$" | tail -4'
+```
+
+```text
+LABEL        ID
+proof-shell  6cbefa
+rex@rex-dev1:/workspace/app-sh$
+```
+
+The pod was Ready in under half a minute because the node already had the image.
 
 **Step 7: Suspend the pod, and resume it.**
 
@@ -769,12 +782,11 @@ node already had the image.
 ```
 
 ```text
-2026-12-14T05:28:54Z Sandbox rex-dev1 set to Suspended
-2026-12-14T05:28:59Z pod rex-dev1 is gone after 8 s; Sandbox kept, claim workspace-rex-dev1 Bound, volume rex-rex-i322-dev1 Bound
+2026-12-14T05:48:42Z Sandbox rex-dev1 set to Suspended
+2026-12-14T05:48:47Z pod rex-dev1 is gone after 8 s; Sandbox kept, claim workspace-rex-dev1 Bound, volume rex-rex-i322-dev1 Bound
 ```
 
-The only pod left for this developer is gone; the `Sandbox`, the claim and the volume stay. To
-bring the developer's pod back:
+The developer's pod is gone; the `Sandbox`, the claim and the volume stay. To bring it back:
 
 ```bash
 ./scripts/resume.sh
@@ -783,21 +795,12 @@ bring the developer's pod back:
 Abridged (`<NODE>` stands for the node's name):
 
 ```text
-2026-12-14T05:29:08Z Sandbox rex-dev1 set to Running
-2026-12-14T05:29:31Z pod rex-dev1 is Ready 26 s after the Sandbox was set to Running, on node <NODE>
-[rex-pod 05:29:18] restored 9 files (60 KiB) from /workspace/.rex-data
+2026-12-14T05:48:55Z Sandbox rex-dev1 set to Running
+2026-12-14T05:49:18Z pod rex-dev1 is Ready 26 s after the Sandbox was set to Running, on node <NODE>
+[rex-pod 05:49:05] restored 11 files (72 KiB) from /workspace/.rex-data
 ```
 
-Each CLI is back in its pane, with the reply it gave before the suspend. Oh My Pi's pane, for
-example, the last lines of `rex capture -s agent-omp` (abridged):
-
-```text
- OTTER-omp
- Restored: nothing was left unfinished.
-```
-
-`Restored: nothing was left unfinished.` means that Oh My Pi's `--restore` found no turn that its
-last process left unfinished.
+`rex ls` lists the same session again.
 
 **To suspend the developer's pod on a schedule**, such as every Friday at 7 PM, and resume it
 every Monday at 7 AM, add two lines to the crontab of the machine that runs the scripts
