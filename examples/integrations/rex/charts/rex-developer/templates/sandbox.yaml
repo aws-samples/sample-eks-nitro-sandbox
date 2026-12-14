@@ -1,32 +1,19 @@
-# One developer's Rex server, as an agent-sandbox Sandbox: one object that owns the pod and the claim
-# of the developer's workspace. Deleting the Sandbox (scripts/stop.sh) deletes the pod and the claim;
-# the volume, and the files on S3 Files, stay. scripts/start.sh creates it again.
-#
-# scripts/setup.sh and scripts/start.sh render the <...> values.
+# One developer's Rex server, as an agent-sandbox Sandbox. It mounts the release's own claim
+# (templates/workspace-pv.yaml). suspended=true sets operatingMode: the controller deletes the pod and
+# keeps the Sandbox, the claim and the volume. Only helm upgrade may change operatingMode.
 apiVersion: agents.x-k8s.io/v1beta1
 kind: Sandbox
 metadata:
-  name: rex-<DEVELOPER>
-  namespace: <NAMESPACE>
+  name: rex-{{ .Values.name }}
+  namespace: {{ .Release.Namespace }}
   labels:
-    app.kubernetes.io/managed-by: rex
-    rex/developer: <DEVELOPER>
+    {{- include "rex.labels" . | nindent 4 }}
 spec:
-  volumeClaimTemplates:
-    - metadata:
-        name: workspace
-      spec:
-        accessModes: [ReadWriteMany]
-        storageClassName: ""
-        volumeName: rex-<NAMESPACE>-<DEVELOPER>
-        resources:
-          requests:
-            storage: 5Gi
+  operatingMode: {{ ternary "Suspended" "Running" .Values.suspended }}
   podTemplate:
     metadata:
       labels:
-        app.kubernetes.io/managed-by: rex
-        rex/developer: <DEVELOPER>
+        {{- include "rex.labels" . | nindent 8 }}
       annotations:
         # A developer's pod runs for hours; Auto Mode's consolidation must not move it.
         karpenter.sh/do-not-disrupt: "true"
@@ -50,7 +37,7 @@ spec:
         # session sockets there. root owns the directory, so changing its mode needs no capability; the
         # leading 0 clears the setgid bit. It runs once, before the other containers, from the same image.
         - name: tmp-sticky
-          image: <IMAGE>
+          image: {{ .Values.image }}
           command: ["chmod", "01777", "/tmp"]
           securityContext:
             runAsUser: 0
@@ -85,14 +72,14 @@ spec:
             - {name: docker-config, mountPath: /root/.docker}
       containers:
         - name: rex
-          image: <IMAGE>
+          image: {{ .Values.image }}
           env:
             # Every coding CLI that can calls the blueprint's AI gateway, inside the cluster, by model name
-            # (deploy/models.yaml). The pod has no AWS credentials of its own.
-            - {name: REX_GATEWAY_URL, value: "<GATEWAY_URL>"}
-            - {name: ANTHROPIC_BASE_URL, value: "<GATEWAY_URL>"}  # Claude Code, Anthropic Messages API
-            - {name: ANTHROPIC_MODEL, value: "<DEFAULT_MODEL>"}   # the session's starting model
-            - {name: CODEX_MODEL, value: "<CODEX_MODEL>"}         # Codex, OpenAI Responses API
+            # (charts/rex-platform/values.yaml). The pod has no AWS credentials of its own.
+            - {name: REX_GATEWAY_URL, value: "http://rex-gateway.{{ .Release.Namespace }}.svc.cluster.local"}
+            - {name: ANTHROPIC_BASE_URL, value: "http://rex-gateway.{{ .Release.Namespace }}.svc.cluster.local"}  # Claude Code, Anthropic Messages API
+            - {name: ANTHROPIC_MODEL, value: {{ .Values.defaultModel | quote }}}   # the session's starting model
+            - {name: CODEX_MODEL, value: {{ .Values.codexModel | quote }}}         # Codex, OpenAI Responses API
           ports:
             - {name: ssh, containerPort: 2222}
           securityContext:
@@ -107,12 +94,12 @@ spec:
           resources:
             # A sandbox is sized when it boots and cannot be resized in place, so the pod asks up front
             # for what the developer needs: POD_CPU and POD_MEMORY in .env (2 and 4Gi by default).
-            requests: {cpu: "<CPU>", memory: <MEMORY>}
-            limits: {memory: <MEMORY>}
+            requests: {cpu: {{ .Values.pod.cpu | quote }}, memory: {{ .Values.pod.memory }}}
+            limits: {memory: {{ .Values.pod.memory }}}
           volumeMounts:
             - {name: workspace, mountPath: /workspace}           # S3 Files
             - {name: data, mountPath: /data}                     # Rex state, machine ID, SSH host key
-            - {name: home, mountPath: /home/rex1}
+            - {name: home, mountPath: {{ include "rex.home" . }}}
             - {name: cache, mountPath: /cache}                   # every runtime's cache
             - {name: tmp, mountPath: /tmp}
             - {name: docker-sock, mountPath: /var/run/docker}
@@ -126,6 +113,9 @@ spec:
         - {name: docker-run, emptyDir: {}}
         - {name: docker-sock, emptyDir: {}}
         - {name: docker-config, emptyDir: {}}
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: workspace-rex-{{ .Values.name }}
         - name: ssh-keys
           configMap:
-            name: rex-<DEVELOPER>-ssh-keys
+            name: rex-{{ .Values.name }}-ssh-keys

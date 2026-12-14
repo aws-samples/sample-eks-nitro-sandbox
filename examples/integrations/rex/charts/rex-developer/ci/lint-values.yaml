@@ -1,0 +1,7 @@
+# Placeholders for helm lint and helm template; not a real deployment.
+sshKeys:
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderPlaceholderPlaceholderPlace dev@example
+image: <ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/rex:<TAG>
+s3files:
+  fileSystemId: fs-0123456789abcdef0
+  accessPointId: fsap-0123456789abcdef0

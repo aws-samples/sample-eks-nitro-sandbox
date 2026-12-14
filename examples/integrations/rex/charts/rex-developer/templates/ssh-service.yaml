@@ -3,13 +3,13 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: rex-<DEVELOPER>-ssh
-  namespace: <NAMESPACE>
+  name: rex-{{ .Values.name }}-ssh
+  namespace: {{ .Release.Namespace }}
   labels:
-    app.kubernetes.io/managed-by: rex
+    {{- include "rex.labels" . | nindent 4 }}
 spec:
   type: ClusterIP
   selector:
-    rex/developer: <DEVELOPER>
+    rex/developer: {{ .Values.name }}
   ports:
     - {name: ssh, port: 2222, targetPort: 2222, protocol: TCP}

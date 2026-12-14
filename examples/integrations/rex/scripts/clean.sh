@@ -1,46 +1,56 @@
 #!/usr/bin/env bash
 # Remove everything setup.sh and expose.sh created, the developer's files on S3 Files included. Touches
 # only what carries the ManagedBy=rex mark, or lives in the namespace that carries the label. Leaves
-# the shared installs (agent-sandbox, the Amazon EFS CSI driver) as they are. Exits non-zero when it
+# the shared installs (agent-sandbox, the Amazon EFS CSI driver, an ExternalDNS that is not marked) as they are. Exits non-zero when it
 # skipped something or could not check it.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/s3files.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/external-dns.sh"
 load_env
+require_helm4
 preflight || exit 1
 rc=0
 
-say "1/6 the optional NLB and Route53 record"
-bash "$SAMPLE_DIR/scripts/unexpose.sh" || rc=1
+say "1/7 the optional NLB, and the records ExternalDNS made for it"
+# Every developer that expose.sh exposed, not only the one in .env.
+for d in $(sed -n 's/^EXPOSE_DOMAIN_\(.*\)=.\{1,\}$/\1/p' "$STATE_FILE" 2>/dev/null | sort -u); do
+  DEVELOPER="$d" bash "$SAMPLE_DIR/scripts/unexpose.sh" || rc=1
+done
 
-say "2/6 the developer's pod and the namespace"
+say "2/7 the releases, then anything left with the mark, then the namespace"
 label="$(ns_label "$NAMESPACE")"
 case "$label" in
   ABSENT) echo "  namespace $NAMESPACE is already gone" ;;
   "$SAMPLE")
-    kc -n "$NAMESPACE" delete sandboxes --all --wait=true --timeout=300s || { skip "the Sandboxes"; rc=1; }
-    # The gateway first, so its controller does not make its Service and Deployment again.
-    if kc_present crd gateways.gateway.networking.k8s.io && kc_present crd agentgatewaymodels.agentgateway.dev; then
-      kc -n "$NAMESPACE" delete agentgatewaymodels.agentgateway.dev,gateways.gateway.networking.k8s.io,agentgatewayparameters.agentgateway.dev \
-        --all --wait=true --timeout=300s >/dev/null && echo "  deleted the gateway and its model names" ||
-        { skip "the gateway in $NAMESPACE"; rc=1; }
-    fi
-    kc -n "$NAMESPACE" delete services,configmaps,serviceaccounts,persistentvolumeclaims --all --wait=true --timeout=300s >/dev/null ||
-      { skip "objects in $NAMESPACE"; rc=1; }
+    # The developers first, then the platform, so the gateway's controller does not make its Service again.
+    rels="$(hm list --output json)" || { skip "could not list the Helm releases of $NAMESPACE"; rels="[]"; rc=1; }
+    for r in $(jq -r '.[] | select(.chart | startswith("rex-developer-")) | .name' <<<"$rels"); do
+      hm uninstall "$r" --wait --timeout 5m || { skip "release $r"; rc=1; }
+    done
+    for r in $(jq -r --arg p "$PLATFORM_RELEASE" '.[] | select(.name == $p and (.chart | startswith("rex-platform-"))) | .name' <<<"$rels"); do
+      hm uninstall "$r" --wait --timeout 5m || { skip "release $r"; rc=1; }
+    done
+    # Whatever carries the mark and no release owns (the NLB expose.sh made, a Sandbox from an older version).
+    for kind in sandboxes.agents.x-k8s.io agentgatewaymodels.agentgateway.dev gateways.gateway.networking.k8s.io \
+        agentgatewayparameters.agentgateway.dev services configmaps serviceaccounts persistentvolumeclaims; do
+      [[ "$kind" != *.* ]] || kc_present crd "$kind" || continue
+      kc -n "$NAMESPACE" delete "$kind" -l app.kubernetes.io/part-of="$SAMPLE" --wait=true --timeout=300s >/dev/null ||
+        { skip "$kind in $NAMESPACE"; rc=1; }
+    done
     kc delete namespace "$NAMESPACE" --wait=true --timeout=300s || { skip "namespace $NAMESPACE"; rc=1; } ;;
-  *) skip "namespace $NAMESPACE is not labelled app.kubernetes.io/managed-by=$SAMPLE"; rc=1 ;;
+  *) skip "namespace $NAMESPACE is not labelled app.kubernetes.io/part-of=$SAMPLE"; rc=1 ;;
 esac
 
-say "3/6 the developer's volume"
-if kc_present pv "$PV"; then
-  if [[ "$(kc get pv "$PV" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')" == "$SAMPLE" ]]; then
-    kc delete pv "$PV" --wait=true --timeout=120s || { skip "volume $PV"; rc=1; }
-  else
-    skip "volume $PV is not marked as this blueprint's"; rc=1
-  fi
-fi
+say "3/7 the developers' volumes"
+# PersistentVolumes are cluster-scoped: a uninstall removes them, and one left over (an interrupted
+# run) is deleted here, by its exact name, only when it carries the mark and its claim is in this namespace.
+pvs="$(kc get pv -l app.kubernetes.io/part-of="$SAMPLE" -o json)" || { skip "could not list the volumes"; pvs='{"items":[]}'; rc=1; }
+for pv in $(jq -r --arg ns "$NAMESPACE" '.items[] | select(.spec.claimRef.namespace == $ns) | .metadata.name' <<<"$pvs"); do
+  kc delete pv "$pv" --wait=true --timeout=120s || { skip "volume $pv"; rc=1; }
+done
 
-say "4/6 the Pod Identity association and the role"
+say "4/7 the Pod Identity association and the role"
 # An association is deleted only when it carries the mark and points at this blueprint's role. When the
 # associations cannot be listed or one is left, the role stays too: it may still be in use.
 keep_role=0 assoc=""
@@ -75,7 +85,7 @@ elif aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json
   fi
 fi
 
-say "5/6 the ECR repository"
+say "5/7 the ECR repository"
 if aws_exists RepositoryNotFoundException ecr describe-repositories --repository-names "$REPOSITORY" \
     --output json >"$TMP_DIR/repo.json"; then
   arn="$(jq -r '.repositories[0].repositoryArn' "$TMP_DIR/repo.json")"
@@ -87,7 +97,10 @@ if aws_exists RepositoryNotFoundException ecr describe-repositories --repository
   fi
 fi
 
-say "6/6 S3 Files: access point, mount targets, file system, security group, role, bucket"
+say "6/7 ExternalDNS, only when this blueprint installed it"
+external_dns_down || rc=1
+
+say "7/7 S3 Files: access point, mount targets, file system, security group, role, bucket"
 s3f_down || rc=1
 [[ $rc == 0 ]] && { rm -f "$STATE_FILE"; echo; echo "Everything the blueprint created is gone. agent-sandbox and the Amazon EFS CSI driver stay."; }
 [[ $rc == 0 ]] || echo "Clean up is incomplete: see the SKIPPED lines above." >&2

@@ -20,8 +20,10 @@ For this blueprint you also need:
 
 - [Rex for Mac](https://www.superlogical.com/rex/docs/installation), and an SSH key pair on your
   Mac (`~/.ssh/id_ed25519` by default). Rex for iOS needs the optional step at the end.
-- Docker with Buildx on the machine that builds the image, and `jq`. The scripts also use the
-  AWS CLI and `kubectl` from the home page.
+- Docker with Buildx on the machine that builds the image, `jq`, and
+  [Helm](https://helm.sh/docs/intro/install/) 4 or newer (this page was run with v4.2.4). The
+  scripts also use the AWS CLI and `kubectl` from the home page. The scripts stop on Helm 3: the
+  lifecycle relies on Helm 4's server-side apply.
 - The agent-sandbox controller, from the
   [warm pool](../../getting-started/warm-pool/README.md) blueprint's step 1.
 - The Amazon EFS CSI driver add-on, 3.5.1 or newer, with a Pod Identity association for its
@@ -47,7 +49,8 @@ For this blueprint you also need:
 A run costs the developer's pod while it runs (2 CPU and 4Gi by default), the gateway's proxy
 pod, which keeps running while the developer's pod is stopped or suspended, the S3 bucket's
 storage and requests, the image in Amazon ECR, and the Bedrock tokens the CLIs use. The optional
-step adds one Network Load Balancer while it exists, and a Route53 hosted zone if it creates one.
+step adds one Network Load Balancer while it exists, and uses a public hosted zone you own (a
+hosted zone costs a small monthly fee).
 
 ## Overview
 
@@ -58,20 +61,33 @@ Nitro sandbox: a pod with `runtimeClassName: isolated-sandbox`, owned by an agen
 `Sandbox`. The pod is a full development environment whose languages, build tools and coding
 CLIs come from one mise version file, with a Docker daemon of its own.
 
+Two Helm charts describe the Kubernetes side. [`charts/rex-platform`](charts/rex-platform/Chart.yaml)
+is installed once per namespace: the AI gateway, its model names and the developers' service
+account. [`charts/rex-developer`](charts/rex-developer/Chart.yaml) is installed once per developer,
+as a release named after the developer: the `Sandbox`, the workspace volume and its claim, the SSH
+keys and the SSH Service. The AWS side (the IAM role, the Pod Identity association, the S3 Files
+file system and each developer's access point) stays in the scripts, which pass its IDs to the
+chart as values.
+
 - **One developer, one sandbox.** Rex, sshd, the developer's shells, the coding CLIs, their
   builds and a privileged Docker daemon run in the pod's own lightweight VM, with its own
   kernel. A container escape from any of them reaches that VM, not the node or another
   developer's pod.
-- **Stop the pod, keep the work.** `stop.sh` deletes the `Sandbox`, which removes the pod and
-  stops the compute cost. The developer's workspace stays on Amazon S3 Files, and `start.sh`
-  brings the same Rex sessions back in a new pod, with each coding CLI back in its pane.
-  `suspend.sh` and `resume.sh` do the same on a schedule without deleting the `Sandbox`.
+- **A developer is a Helm release.** `start.sh` runs `helm install <developer>`, and `stop.sh`
+  runs `helm uninstall`, which removes the pod and stops the compute cost. The developer's
+  workspace stays on Amazon S3 Files, and the next `start.sh` brings the same Rex sessions back in
+  a new pod, with each coding CLI back in its pane. `suspend.sh` and `resume.sh` do the same on a
+  schedule with `helm upgrade --set suspended=true|false`, without removing the release. Two
+  developers in one namespace are two releases, each with its own volume and files.
+- **One image for every developer.** Every developer's pod runs the same image as the user `rex`
+  (uid 1000), with `HOME=/home/rex`, so every SSH login is `rex@...`.
 - **The toolchain is one file.** [`image/mise.toml`](image/mise.toml) pins every language and
   build tool, and Claude Code, Codex, OpenCode, Pi and Oh My Pi. The Dockerfile pins the rest:
   Rex, Kiro CLI, the Docker CLI and Buildx. The image is tagged by a hash of the files in `image/`.
 - **By default, nothing is published.** sshd is a `ClusterIP` Service, and Rex for Mac reaches it
   through `kubectl port-forward` on `127.0.0.1`. Login is by key only. The optional `expose.sh`
-  adds a load balancer for Rex for iOS that only the addresses you name can reach.
+  adds a load balancer for Rex for iOS that only the addresses you name can reach, and a name
+  for it, `<developer>.<DOMAIN>`, in a zone you own, made by ExternalDNS.
 - **The developer's pod has no AWS credentials.** Claude Code, Codex, OpenCode, Pi and Oh My Pi
   ask the blueprint's AI gateway for a model by name, over a `ClusterIP` Service inside the
   cluster. The gateway, an agentgateway proxy in the blueprint's namespace, is the only workload
@@ -89,13 +105,13 @@ disk and the workspace on S3 Files.*
 ### The developer's pod
 
 Each developer has one agent-sandbox `Sandbox`, `rex-<DEVELOPER>`, from
-[`deploy/sandbox.yaml`](deploy/sandbox.yaml). Its pod runs with
+[`charts/rex-developer/templates/sandbox.yaml`](charts/rex-developer/templates/sandbox.yaml). Its pod runs with
 `runtimeClassName: isolated-sandbox`, in a lightweight VM with its own kernel, and has two
 containers:
 
 - **`rex`**: sshd on port 2222, the Rex server, and the developer's shells and coding CLIs, all
-  as the user `rex1` (uid 1000). sshd accepts only the keys in `SSH_PUBLIC_KEY_FILE`, and refuses
-  passwords, keyboard-interactive login and `root`.
+  as the user `rex` (uid 1000). sshd accepts only the keys in `SSH_PUBLIC_KEY_FILE`, one per
+  line, and refuses passwords, keyboard-interactive login and `root`.
 - **`dind`**: a Docker daemon, privileged inside the sandbox, on a Unix socket in a volume the
   `rex` container shares, with no TCP listener. The developer, in the `docker` group, uses it
   with the ordinary `docker` CLI. Its data root is an `emptyDir`, so images and build cache last
@@ -105,9 +121,9 @@ Where the pod keeps what:
 
 | Path | Volume | What is there |
 |---|---|---|
-| `/workspace` | a static Amazon S3 Files volume (`Retain`) | The developer's projects, and under `/workspace/.home` each CLI's settings and session history. It outlives the pod and the `Sandbox`. |
+| `/workspace` | a static Amazon S3 Files volume (`Retain`), one access point per developer | The developer's projects, and under `/workspace/.home` each CLI's settings and session history. It outlives the pod and the Helm release. |
 | `/data` | local `emptyDir` | The live Rex state, the pod's machine ID and SSH host key ([next section](#rex-state-on-local-disk-saved-at-shutdown)). |
-| `/home/rex1` (`HOME`) | local `emptyDir` | Generated configuration, with links into `/workspace/.home` for what must persist. |
+| `/home/rex` (`HOME`) | local `emptyDir` | Generated configuration, with links into `/workspace/.home` for what must persist. |
 | `/cache`, `/tmp` | local `emptyDir` | The runtimes' caches and temporary directories: Go, `uv` and pip, Maven, Gradle, Cargo, npm, mise. |
 
 Playwright's browser is installed in the image, under `/opt/ms-playwright`. The cache variables are set in the image and kept for login shells by
@@ -140,18 +156,19 @@ explains why.
 The coding CLIs do not call Amazon Bedrock themselves. Each one asks the blueprint's AI gateway
 for a model by name, at `http://rex-gateway.<NAMESPACE>.svc.cluster.local`, and the gateway calls
 Bedrock. The gateway is an [agentgateway](https://agentgateway.dev/) proxy that the shared
-agentgateway controller runs for the `Gateway` in [`deploy/gateway.yaml`](deploy/gateway.yaml),
-on the Kubernetes Gateway API. The controller names its Deployment, Service and service account
+agentgateway controller runs for the `Gateway` in
+[`charts/rex-platform/templates/gateway.yaml`](charts/rex-platform/templates/gateway.yaml), on the
+Kubernetes Gateway API. The controller names its Deployment, Service and service account
 `rex-gateway`, after the `Gateway`:
 
 ```yaml
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayParameters
 metadata:
-  name: rex-gateway
-  namespace: <NAMESPACE>
+  name: {{ include "rex.gateway" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
-    app.kubernetes.io/managed-by: rex
+    {{- include "rex.labels" $ | nindent 4 }}
 spec:
   # Claude Code sends anthropic-beta values that Bedrock rejects with 400; `default` makes the proxy
   # pass on only the ones Bedrock accepts.
@@ -166,17 +183,17 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
-  name: rex-gateway   # the generated Deployment, Service and ServiceAccount take this name
-  namespace: <NAMESPACE>
+  name: {{ include "rex.gateway" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
-    app.kubernetes.io/managed-by: rex
+    {{- include "rex.labels" $ | nindent 4 }}
 spec:
   gatewayClassName: agentgateway
   infrastructure:
     parametersRef:
       group: agentgateway.dev
       kind: AgentgatewayParameters
-      name: rex-gateway
+      name: {{ include "rex.gateway" . }}
   listeners:
     - name: http
       port: 80
@@ -192,15 +209,15 @@ spec:
 The listener takes `AgentgatewayModel` resources only, which give it the Anthropic Messages API
 (`/v1/messages`), the OpenAI Responses API (`/v1/responses`) and `/v1/models` with no route of
 their own. Each `AgentgatewayModel` is one name a CLI may send, mapped to one Bedrock model; the
-names are in [`deploy/models.yaml`](deploy/models.yaml) ([The model name table](#the-model-name-table)).
+names are in the platform chart's values ([The model name table](#the-model-name-table)).
 The gateway serves those names and nothing else: a request for any other name gets a 404 with
 the error code `model_not_found`, and nothing reaches Bedrock. `setup.sh` checks that the
 gateway's Service is `ClusterIP`.
 
 **Only the gateway has an AWS role.** The gateway's service account `rex-gateway` has an EKS Pod
 Identity association with one role, `rex-bedrock`. `setup.sh` writes that role's policy from the
-name table, from the objects as the cluster would store them (a server-side dry run of
-`deploy/models.yaml`) and before it changes the role. It fills the lists in
+name table, from the objects as the cluster would store them (a server-side dry run of the
+model names that `helm template` renders from the platform chart) and before it changes the role. It fills the lists in
 [`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json): the US inference profiles
 the table maps to, their foundation models only through those profiles (the pattern in the
 Amazon Bedrock guide's
@@ -264,7 +281,7 @@ Codex configuration records the offer as seen (`[notice.model_migrations]`).
 
 **Oh My Pi** keeps its runtime state on local disk. Its daemon makes a hard link in its runtime
 folder, which S3 Files does not support, so the image sets `XDG_STATE_HOME` to
-`/home/rex1/.local/state`: the daemon's folder `run/daemon` and Oh My Pi's logs are there. Its
+`/home/rex/.local/state`: the daemon's folder `run/daemon` and Oh My Pi's logs are there. Its
 settings and sessions stay in `/workspace/.home/omp/agent` on S3 Files. On its first start Oh My
 Pi asks whether to copy Claude Code's settings into its own, and that question would take the
 first keys typed into the pane, so the pod answers it: Oh My Pi reads its own settings only.
@@ -284,19 +301,33 @@ SIGTERM, and the new pod restores them before Rex starts. They differ in what ha
 
 | | `stop.sh` / `start.sh` | `suspend.sh` / `resume.sh` |
 |---|---|---|
-| The `Sandbox` | deleted, then created again from `deploy/sandbox.yaml` and the image `setup.sh` recorded | kept; its `spec.operatingMode` changes to `Suspended` and back to `Running` |
-| The workspace claim | deleted; the volume is `Released`, then bound again | kept, `Bound` |
-| The pod | deleted, then created | deleted by the agent-sandbox controller, then created again with the same spec |
-| A change to `.env` or the image | applies at `start.sh` | does not apply: the `Sandbox` keeps its spec |
-| Use it for | a change to the pod, or a stop with no plan to come back soon | a schedule, such as nights and weekends |
+| Helm | `helm uninstall <developer> --wait`, then `helm install <developer> --wait` | `helm upgrade <developer> --set suspended=true`, then `false` |
+| The `Sandbox` | deleted, then created again | kept; the chart sets its `spec.operatingMode` to `Suspended` and back to `Running` |
+| The workspace volume and claim | the objects are deleted and created again; the files on S3 Files stay (`Retain`) | kept, `Bound` |
+| The pod | deleted, then created | deleted by the agent-sandbox controller, then created again from the `Sandbox` |
+| A change to `.env` or the image | applies at `start.sh` | applies at `resume.sh`: the upgrade changes the `Sandbox`, and the new pod is made from it |
+| Use it for | a stop with no plan to come back soon | a schedule, such as nights and weekends |
+
+The developer's values go in `tmp/rex/values-<DEVELOPER>.json` (written by the scripts from `.env`
+and the state file), so every `helm` call gets the same values. Suspend and resume call
+`helm upgrade` without `--wait`, because a suspended `Sandbox` reports `Ready` false and Helm would
+wait until its timeout; the scripts wait for the pod themselves. They also pass
+`--force-conflicts`, so a `Sandbox` an older version of this blueprint patched with `kubectl`
+is taken over by Helm. Nothing but Helm writes `operatingMode`.
+
+The volume is a static `PersistentVolume` in the developer's release, with `Retain` and a
+`claimRef` that names only the claim and the namespace. `helm uninstall` removes the volume object
+with the claim, and `helm install` makes both again; the new claim binds at once and the files
+are there, because they live in the developer's S3 Files access point, which the release does not
+own. The chart does not keep the volume object with `helm.sh/resource-policy: keep`: a kept volume
+stays `Released`, still pointing at the old claim, and the new claim never binds.
 
 `spec.operatingMode` is a field of agent-sandbox v1.0.10. The four scripts take no input, bound each
 wait (five minutes for each wait for the pod to go, fifteen for each wait for it to come back and
 be Ready), and exit non-zero when the change does not happen in time. Run a second time, each one changes nothing:
-`stop.sh` reports the `Sandbox` gone, `start.sh` says the `Sandbox` exists, and `suspend.sh` and
-`resume.sh` say it is already suspended or already running.
-While the `Sandbox` is suspended, `start.sh` says so and points at `resume.sh`, and `connect.sh`
-and `expose.sh` stop with the same pointer, since there is no pod to reach.
+`stop.sh` says the release is not installed, `start.sh` says the release exists, and `suspend.sh` and
+`resume.sh` say the `Sandbox` is already suspended or already running.
+`connect.sh` and `expose.sh` stop while the `Sandbox` is suspended, since there is no pod to reach.
 
 While the pod is stopped or suspended, its compute is not billed. These still are:
 
@@ -306,7 +337,8 @@ While the pod is stopped or suspended, its compute is not billed. These still ar
 - if `expose.sh` ran, the Network Load Balancer, which has no healthy target while there is no pod.
 
 *Figure 2: The developer's pod is stopped or suspended. No developer pod runs; the workspace and
-the saved Rex state are on S3 Files, and the volume is kept.*
+the saved Rex state are on S3 Files. (After `stop.sh` the volume object is removed with the release
+and made again by `start.sh`; the files stay.)*
 
 ![Inside the Amazon EKS cluster no developer pod runs; the AI gateway is still there. A note says stop.sh deleted the Sandbox, or suspend.sh suspended it, and that on SIGTERM Rex saved its sessions and the pod copied its state to .rex-data in the workspace on S3 Files. The persistent volume is kept with the Retain policy and points, as a static volume, at Amazon S3 Files, which holds the workspace and the saved state.](images/rex-stopped.png)
 
@@ -370,23 +402,22 @@ fd = "10.5.2"
 | [`image/ready.sh`](image/ready.sh) | The readiness probe: Rex answers and sshd accepts connections |
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's trust for each project under `/workspace` before it starts |
 | [`image/gradle/`](image/gradle/gradle.properties) | Gradle settings that keep its project cache and build directories under `/cache` |
-| [`deploy/sandbox.yaml`](deploy/sandbox.yaml) | The developer's `Sandbox`: the pod, the Docker sidecar, the workspace claim |
-| [`deploy/workspace-pv.yaml`](deploy/workspace-pv.yaml) | The static S3 Files volume for the workspace (`Retain`) |
-| [`deploy/ssh-service.yaml`](deploy/ssh-service.yaml) | The `ClusterIP` Service for sshd |
-| [`deploy/ssh-nlb.yaml`](deploy/ssh-nlb.yaml) | Optional: the internet-facing NLB for Rex for iOS |
-| [`deploy/gateway.yaml`](deploy/gateway.yaml) | The AI gateway: a `Gateway` of class `agentgateway` and its `ClusterIP` Service |
-| [`deploy/models.yaml`](deploy/models.yaml) | The gateway's name table: each model name a CLI may ask for, and the Bedrock model it gets |
+| [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
+| [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |
+| [`charts/rex-developer/values.schema.json`](charts/rex-developer/values.schema.json) | What a developer's values may be: the name, the keys, `suspended`, `expose` |
 | [`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json) | What the gateway's role may do |
+| [`deploy/external-dns-policy.json`](deploy/external-dns-policy.json), [`deploy/external-dns-config.json`](deploy/external-dns-config.json) | Optional: the ExternalDNS role's policy, scoped to one hosted zone, and the add-on's configuration |
 | [`deploy/pod-ordinary.yaml`](deploy/pod-ordinary.yaml) | An ordinary pod on the same node, for the comparison in Step 3 |
-| [`deploy/namespace.yaml`](deploy/namespace.yaml), [`deploy/service-account.yaml`](deploy/service-account.yaml), [`deploy/pod-identity-trust.json`](deploy/pod-identity-trust.json) | The namespace, the developer pod's service account (no role) and the gateway role's trust policy |
+| [`deploy/namespace.yaml`](deploy/namespace.yaml), [`deploy/pod-identity-trust.json`](deploy/pod-identity-trust.json) | The namespace, and the trust policy of the gateway's role and of the ExternalDNS role |
 | `deploy/s3f-*.json` | The bucket, file system and synchronization policies for S3 Files |
-| [`scripts/setup.sh`](scripts/setup.sh) | Creates everything and starts the pod |
+| [`scripts/setup.sh`](scripts/setup.sh) | Creates the AWS side, installs `rex-platform` and starts the developer |
 | [`scripts/build-image.sh`](scripts/build-image.sh) | Builds the image from `image/` and pushes it to ECR |
-| [`scripts/stop.sh`](scripts/stop.sh), [`scripts/start.sh`](scripts/start.sh) | Delete and recreate the developer's `Sandbox` |
-| [`scripts/suspend.sh`](scripts/suspend.sh), [`scripts/resume.sh`](scripts/resume.sh) | Suspend the developer's `Sandbox` (no pod) and bring its pod back, for a schedule |
+| [`scripts/stop.sh`](scripts/stop.sh), [`scripts/start.sh`](scripts/start.sh) | `helm uninstall` and `helm install` of the developer's release |
+| [`scripts/suspend.sh`](scripts/suspend.sh), [`scripts/resume.sh`](scripts/resume.sh) | `helm upgrade` with `suspended=true` or `false`, for a schedule |
 | [`scripts/connect.sh`](scripts/connect.sh) | `kubectl port-forward` to sshd on `127.0.0.1` |
-| [`scripts/expose.sh`](scripts/expose.sh), [`scripts/unexpose.sh`](scripts/unexpose.sh) | Optional: add and remove the NLB and its Route53 name |
+| [`scripts/expose.sh`](scripts/expose.sh), [`scripts/unexpose.sh`](scripts/unexpose.sh), [`scripts/external-dns.sh`](scripts/external-dns.sh) | Optional: set and unset `expose` on the release, and the ExternalDNS checks |
 | [`scripts/clean.sh`](scripts/clean.sh) | Removes everything the blueprint created |
+| [`scripts/check-chart-constants.sh`](scripts/check-chart-constants.sh) | No cluster: fails when the old user name is used, or when the chart's home directory and the image's `HOME` differ |
 | [`rex-state-on-s3-files.md`](rex-state-on-s3-files.md) | Why Rex's state is copied rather than kept on S3 Files |
 
 ## Configuration
@@ -398,19 +429,24 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | Variable | Default | What it sets |
 |---|---|---|
 | `CLUSTER_NAME`, `AWS_REGION` | `sandbox-demo`, `us-west-2` | The cluster, as on the home page |
-| `NAMESPACE` | `rex` | The blueprint's namespace: the developer's `Sandbox` and the gateway |
-| `DEVELOPER` | `dev1` | The developer's name: the `Sandbox` is `rex-<DEVELOPER>`. Lower case letters, digits and dashes. |
-| `SSH_PUBLIC_KEY_FILE` | `~/.ssh/id_ed25519.pub` | The public key that may log in; the private key stays on your Mac |
+| `NAMESPACE` | `rex` | The blueprint's namespace: the developers' releases and the gateway |
+| `DEVELOPER` | `dev1` | The developer's name, and the name of their Helm release: the `Sandbox` is `rex-<DEVELOPER>`. Lower case letters, digits and dashes, starting with a letter, 22 characters at most. |
+| `SSH_PUBLIC_KEY_FILE` | `~/.ssh/id_ed25519.pub` | The public keys that may log in, one per line; the private keys stay on your devices |
 | `POD_CPU`, `POD_MEMORY` | `2`, `4Gi` | The pod's size ([Pod size](#pod-size)) |
 | `DEFAULT_MODEL` | `sonnet` | The model Claude Code, Pi, Oh My Pi and OpenCode start on: `opus`, `sonnet` or `haiku` |
 | `CODEX_MODEL` | `gpt-5.6-terra` | The model Codex starts on: a GPT name the gateway serves |
 | `AWS_PROFILE`, `KUBE_CONTEXT` | unset | The AWS CLI profile and `kubectl` context the scripts use |
-| `SOURCE_RANGES`, `HOSTED_ZONE_NAME`, `CREATE_ZONE` | unset | Optional: who may reach the load balancer, and where its name goes ([Optional: an address for Rex for iOS](#optional-an-address-for-rex-for-ios)) |
+| `SOURCE_RANGES`, `DOMAIN`, `HOSTED_ZONE_ID` | unset | Optional: who may reach the load balancer, and the zone its name goes in ([Optional: an address for Rex for iOS](#optional-an-address-for-rex-for-ios)) |
+| `S3F_BUCKET`, `S3F_ROLE`, `S3F_SG_NAME`, `ROLE_NAME`, `REPOSITORY`, `EDNS_ROLE` | `rex-s3f`, `rex-s3f-sync`, `rex-s3f-nfs`, `rex-bedrock`, `rex`, `rex-external-dns` | The names of the AWS resources the blueprint creates |
 
 `setup.sh` and `start.sh` stop if `DEFAULT_MODEL` is not a Claude name or `CODEX_MODEL` is not a
-GPT name that the gateway's table serves. The values the pod uses go into its `Sandbox`, so a
-change applies at the next `stop.sh` and `start.sh`; `resume.sh` brings back the pod the
-`Sandbox` already describes.
+GPT name that the gateway's table serves. The chart's
+[`values.schema.json`](charts/rex-developer/values.schema.json) checks the developer's values
+before Helm creates anything: a name that breaks the rule, a line of the key file that is not one
+public key (a key with options such as `command="..."` is refused too), and an `expose` block
+without its source ranges or domain all stop `helm install` with the field that is wrong. The
+values the pod uses go into its `Sandbox`, so a change applies at the next `start.sh`, or at the
+next `suspend.sh` and `resume.sh`.
 
 ### Pod size
 
@@ -433,17 +469,19 @@ POD_MEMORY=8Gi
 Then restart the pod, which boots a new sandbox at the new size:
 
 ```bash
-./scripts/stop.sh
-./scripts/start.sh
+./scripts/suspend.sh
+./scripts/resume.sh
 ```
 
-The workspace and the Rex sessions come back after the restart, as after any stop and start.
-`resume.sh` does not apply a new size: a suspended `Sandbox` keeps its spec.
+The workspace and the Rex sessions come back after the restart, as after any suspend and resume.
+`stop.sh` and `start.sh` apply it too. A `helm upgrade` on a running pod changes the `Sandbox`
+only, and the pod keeps its size until it is made again.
 
 ### The model name table
 
-[`deploy/models.yaml`](deploy/models.yaml) is the gateway's name table: one `AgentgatewayModel`
-for each name a CLI may send, 24 in all. Each family has a short name, which the CLIs' providers
+The `models` list in [`charts/rex-platform/values.yaml`](charts/rex-platform/values.yaml) is the
+gateway's name table: [`templates/models.yaml`](charts/rex-platform/templates/models.yaml) makes one
+`AgentgatewayModel` for each name a CLI may send, 24 in all. Each family has a short name, which the CLIs' providers
 use, and the long names of the model it maps to, which Claude Code sends on its own and Codex
 uses for sub agents.
 Each long name means exactly one model:
@@ -460,16 +498,26 @@ Each long name means exactly one model:
 
 The Claude models are the US cross-Region inference profiles. The GPT models are on Bedrock's
 OpenAI-compatible endpoint, Bedrock Mantle; `gpt-5.4` maps to the dated
-`openai.gpt-5.4-2026-03-05`. Here is one entry:
+`openai.gpt-5.4-2026-03-05`. Here are two entries of the list:
+
+```yaml
+models:
+  - {name: opus, match: "opus", label: short, target: us.anthropic.claude-opus-5-5, mantle: false}
+  - {name: terra, match: "terra", label: short, target: openai.gpt-5.6-terra, mantle: true}
+```
+
+The template turns each entry into one `AgentgatewayModel`; here is the one for `opus`, as
+`helm template` renders it in the namespace `rex`:
 
 ```yaml
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
   name: opus
-  namespace: <NAMESPACE>
+  namespace: rex
   labels:
-    app.kubernetes.io/managed-by: rex
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: rex
     rex/name: short
 spec:
   parentRefs:
@@ -481,7 +529,7 @@ spec:
     model: "opus"
   provider: Bedrock
   bedrock:
-    region: <AWS_REGION>
+    region: us-west-2
     endpointPreference: RuntimeOnly
   policies:
     headers:
@@ -493,28 +541,28 @@ spec:
 ```
 
 `match.model` is the name the CLI sends, and the transformation replaces it with the Bedrock
-model. A GPT entry has `endpointPreference: MantleOnly`, and, because agentgateway v1.8.1 needs
-them named, Mantle's host and signing service:
+model. A GPT entry (`mantle: true`) has `endpointPreference: MantleOnly`, and, because agentgateway
+v1.8.1 needs them named, Mantle's host and signing service:
 
 ```yaml
-  baseURL: https://bedrock-mantle.<AWS_REGION>.api.aws
+  baseURL: https://bedrock-mantle.us-west-2.api.aws
   policies:
     auth:
       aws:
         serviceName: bedrock-mantle
-        region: <AWS_REGION>
+        region: us-west-2
 ```
 
 **To move a family to a newer model**, point its short name at the newer model in
-`deploy/models.yaml`, add the newer model's long names, and run `setup.sh`. It applies the table,
-removes the names the file no longer has, and writes the gateway role's policy from the same
-file; the developer's pod does not need a restart. When a Claude Code release moves its aliases
+`charts/rex-platform/values.yaml`, add the newer model's long names, and run `setup.sh`. It
+writes the gateway role's policy from the same list, then upgrades the `rex-platform` release,
+which removes the names the list no longer has; the developer's pod does not need a restart. When a Claude Code release moves its aliases
 to a newer version, that version's long name goes into the table in the same way.
 
 ### The toolchain
 
 To change a version, edit [`image/mise.toml`](image/mise.toml), run `./scripts/build-image.sh`
-(or `setup.sh`), then `stop.sh` and `start.sh`: the pod's image is fixed when the sandbox boots,
+(or `setup.sh`), then `suspend.sh` and `resume.sh`: the pod's image is fixed when the sandbox boots,
 and the developer's sessions and workspace carry over to the new one.
 [`scripts/build-image.sh`](scripts/build-image.sh) tags the image with a hash of the files in
 `image/`, so a changed version is a new tag and the previous image stays in the repository. The
@@ -527,11 +575,14 @@ Rex's resume rules in `init.lua` have a mistake.
 
 The scripts read `.env`. The `kubectl` commands below use the default namespace `rex` and the
 default developer `dev1`, whose pod is `rex-dev1`; if you changed `NAMESPACE` or `DEVELOPER`,
-replace them.
+replace them. The output on this page comes from a run that used the namespace `rex-i322`, and
+the blocks show it as that run printed it.
 
-**Step 1: Configure `.env` and run setup.** `setup.sh` checks the cluster and the shared installs,
-creates the S3 Files workspace, builds and pushes the image, creates the AI gateway, its name
-table and its Bedrock role, adds sshd's `ClusterIP` Service and starts the developer's pod.
+**Step 1: Configure `.env` and run setup.** `setup.sh` checks Helm, the cluster and the shared
+installs, creates the namespace and the S3 Files workspace with the developer's access point,
+builds and pushes the image, creates the gateway's Bedrock role, installs the `rex-platform`
+release (the gateway and its name table) and then calls `start.sh`, which installs the
+developer's `rex-developer` release.
 
 ```bash
 cp .env.example .env    # optional
@@ -539,23 +590,49 @@ mkdir -p ../../../tmp/rex
 ./scripts/setup.sh 2>&1 | tee ../../../tmp/rex/setup.log
 ```
 
-The last lines show the gateway ready and the pod's first start (abridged; `<NODE>` stands for
-the node's name):
+The last lines show the platform release ready and the pod's first start (abridged; `<NODE>`
+stands for the node's name):
 
 ```text
-  gateway rex-gateway is Programmed; Service rex-gateway is ClusterIP; 24 model names
+  release rex-platform deployed; gateway rex-gateway is Programmed; Service rex-gateway is ClusterIP; 24 model names
 ...
-  pod rex-dev1 Ready 233 s after the Sandbox was created, on node <NODE>
-[rex-pod 17:31:57] no saved state in /workspace/.rex-data: first start
-[rex-pod 17:31:57] machine-id 4dd184591bbc485db612eead32bc2ef9, host key SHA256:q7+gplgGSGbCYze26GZQq9DT9JN4K1QsdRFwjKR1inU
-[rex-pod 17:31:59] sshd listening on 2222
-[rex-pod 17:31:59] Rex server started (pid 104), 2139 ms after the pod started
+  pod rex-dev1 Ready 269 s after helm install started, on node <NODE>
+[rex-pod 05:03:33] no saved state in /workspace/.rex-data: first start
+[rex-pod 05:03:33] machine-id f013e69c4ac943f990388b5481884686, host key SHA256:sL2xuKW5FEpzRnXvB/pANNE9ADVNYpVWWXuFGqZ5x/w
+[rex-pod 05:03:35] sshd listening on 2222
+[rex-pod 05:03:35] Rex server started (pid 105), 2090 ms after the pod started
 ```
 
 A first start has no saved Rex state, so the pod makes a machine ID and an SSH host key, then
-starts sshd and the Rex server as `rex1`. A first start on a node includes the pull of the image
-([Good to know](#good-to-know)). `setup.sh` run again builds and pushes the image only when
-its tag is not in ECR yet, applies the table, and leaves a running pod as it is.
+starts sshd and the Rex server as `rex`. A first start on a new node includes the node's launch
+and the pull of the image, about four minutes in all ([Good to know](#good-to-know)). `setup.sh`
+run again builds and pushes the image only when its tag is not in ECR yet, upgrades the platform
+release, and leaves an installed developer as it is. With Helm 3 first on `PATH` it stops before
+it changes anything:
+
+```text
+ERROR: Helm v3.17.3 is too old: this blueprint needs Helm 4 or newer (it relies on server-side apply). Install it, then run this again:
+  https://helm.sh/docs/intro/install/
+```
+
+With a second developer added, as the next paragraph says, the namespace holds one release
+for each developer and the platform:
+
+```bash
+helm list -n rex
+```
+
+```text
+NAME        	NAMESPACE	REVISION	UPDATED                                	STATUS  	CHART              	APP VERSION
+dev1        	rex-i322 	6       	2026-12-14 05:18:46.584860786 +0000 UTC	deployed	rex-developer-0.1.0	1.0.1  
+dev2        	rex-i322 	1       	2026-12-14 05:21:06.731184721 +0000 UTC	deployed	rex-developer-0.1.0	1.0.1  
+rex-platform	rex-i322 	2       	2026-12-14 05:20:51.94403247 +0000 UTC 	deployed	rex-platform-0.1.0 	1.0.1  
+```
+
+To add a second developer to the same namespace, run `DEVELOPER=dev2 ./scripts/setup.sh` with
+that developer's key file in `SSH_PUBLIC_KEY_FILE`: it makes their access point and installs
+their release. Each developer has their own volume and files, and `helm uninstall` of one
+leaves the other's pod as it is.
 
 **Step 2: Connect from Rex for Mac.** [`scripts/connect.sh`](scripts/connect.sh) forwards a port
 on `127.0.0.1` of your Mac to sshd's `ClusterIP` Service. Leave it running, and in Rex for Mac
@@ -566,7 +643,7 @@ add the host it prints.
 ```
 
 ```text
-In Rex for Mac, add the host ssh://rex1@127.0.0.1:2222 (key: the one for <SSH_PUBLIC_KEY_FILE>)
+In Rex for Mac, add the host ssh://rex@127.0.0.1:2222 (key: the one for <SSH_PUBLIC_KEY_FILE>)
 Forwarding from 127.0.0.1:2222 -> 2222
 ```
 
@@ -590,10 +667,21 @@ done
 kubectl delete pod rex-ordinary-pod -n rex
 ```
 
+```text
+--- rex-dev1 ---
+6.18.65 #1 SMP PREEMPT_DYNAMIC Thu Dec 10 02:18:38 UTC 2026
+dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 vda vdb vdc vdd
+c6i.enclave
+--- rex-ordinary-pod ---
+6.18.65 #2 SMP PREEMPT_DYNAMIC Thu Dec 10 02:24:14 UTC 2026
+dm-0 loop0 loop1 loop2 loop3 loop4 loop5 loop6 loop7 nvme0n1 nvme1n1 zram0
+c6i.xlarge
+```
+
 The two pods share a node and get different answers. The developer's pod has its own kernel,
 built at a different time from the node's, virtio disks (`vda` to `vdd`), and a machine that
 reports itself as `c6i.enclave`. The ordinary pod sees the node: its kernel, its NVMe disks and
-its instance type, such as `c6i.2xlarge`.
+its instance type, here `c6i.xlarge`.
 
 **Step 4: Ask the coding CLIs.** In a Rex pane, or from your machine through a login shell in
 the pod:
@@ -661,15 +749,18 @@ Then stop the pod, and start it again:
 Abridged (`<NODE>` stands for the node's name):
 
 ```text
-  Sandbox rex-dev1 and its pod are gone after 7 s; volume rex-rex-dev1 is Released
-...
-  pod rex-dev1 Ready 26 s after the Sandbox was created, on node <NODE>
-[rex-pod 17:48:14] restored 13 files (112 KiB) from /workspace/.rex-data
+release "dev1" uninstalled
+  release dev1, its pod and its volume object are gone after 7 s; the files on S3 Files stay
+  pod rex-dev1 Ready 28 s after helm install started, on node <NODE>
+[rex-pod 05:28:27] restored 8 files (56 KiB) from /workspace/.rex-data
+[rex-pod 05:28:27] machine-id f013e69c4ac943f990388b5481884686, host key SHA256:sL2xuKW5FEpzRnXvB/pANNE9ADVNYpVWWXuFGqZ5x/w
 ```
 
-The new pod has the same machine ID and SSH host key as the first one. Its Rex server restores
-the saved sessions and resumes each CLI, and each pane is back in its own conversation. The pod
-was Ready in 26 seconds because the node already had the image.
+`helm uninstall` removed the release's objects, the volume object included, and `helm install`
+made them again; the files came back from S3 Files. The new pod has the same machine ID and SSH
+host key as the first one. Its Rex server restores the saved sessions and resumes each CLI, and
+each pane is back in its own conversation. The pod was Ready in under half a minute because the
+node already had the image.
 
 **Step 7: Suspend the pod, and resume it.**
 
@@ -678,11 +769,12 @@ was Ready in 26 seconds because the node already had the image.
 ```
 
 ```text
-2026-12-11T17:53:43Z Sandbox rex-dev1 set to Suspended
-2026-12-11T17:54:03Z pod rex-dev1 is gone after 21 s; Sandbox kept, claim workspace-rex-dev1 Bound, volume rex-rex-dev1 Bound
+2026-12-14T05:28:54Z Sandbox rex-dev1 set to Suspended
+2026-12-14T05:28:59Z pod rex-dev1 is gone after 8 s; Sandbox kept, claim workspace-rex-dev1 Bound, volume rex-rex-i322-dev1 Bound
 ```
 
-The only pod left in the namespace is the gateway's. To bring the developer's pod back:
+The only pod left for this developer is gone; the `Sandbox`, the claim and the volume stay. To
+bring the developer's pod back:
 
 ```bash
 ./scripts/resume.sh
@@ -691,9 +783,9 @@ The only pod left in the namespace is the gateway's. To bring the developer's po
 Abridged (`<NODE>` stands for the node's name):
 
 ```text
-2026-12-11T17:54:29Z Sandbox rex-dev1 set to Running
-2026-12-11T17:54:54Z pod rex-dev1 is Ready 26 s after the Sandbox was set to Running, on node <NODE>
-[rex-pod 17:54:41] restored 19 files (140 KiB) from /workspace/.rex-data
+2026-12-14T05:29:08Z Sandbox rex-dev1 set to Running
+2026-12-14T05:29:31Z pod rex-dev1 is Ready 26 s after the Sandbox was set to Running, on node <NODE>
+[rex-pod 05:29:18] restored 9 files (60 KiB) from /workspace/.rex-data
 ```
 
 Each CLI is back in its pane, with the reply it gave before the suspend. Oh My Pi's pane, for
@@ -724,7 +816,7 @@ PATH=/usr/local/bin:/usr/bin:/bin
 The credentials must still be valid when cron runs: a profile that needs an interactive sign-in
 fails, and the script exits non-zero with the AWS CLI's message in the log. A Kubernetes
 `CronJob` can do the same inside the cluster, but it needs a service account with RBAC to read the
-namespace and the volume and to patch the `Sandbox`; this blueprint does not ship one.
+namespace and to upgrade the release; this blueprint does not ship one.
 
 ## Rex features in the cloud
 
@@ -751,7 +843,7 @@ The skill is in `~/.agents/skills/rex` for Codex, OpenCode and Pi, and in
 list the sessions on this Rex server".
 
 **A dropped file is not kept.** Rex puts a file dropped onto a pane in its uploads folder,
-`/data/rex/uploads/`, on the pod's local disk, readable only by `rex1`, and types the file's path
+`/data/rex/uploads/`, on the pod's local disk, readable only by `rex`, and types the file's path
 into the shell. The pod neither saves nor restores the uploads folder, so the file is gone when
 the pod stops or is suspended. To keep it, move it into the workspace: type `mv `, drop the file onto the pane,
 then type ` /workspace/` and press Enter. The line reads like this, with Rex's own folder names
@@ -764,52 +856,188 @@ mv /data/rex/uploads/<n>/<block>/<id>/notes.txt /workspace/
 
 ## Optional: an address for Rex for iOS
 
-Rex for iOS cannot use `kubectl port-forward`. `expose.sh` adds one internet-facing Network
-Load Balancer for SSH, port 22 to the pod's 2222, that only the addresses in `SOURCE_RANGES`
-can reach, and a Route53 name for it in a hosted zone you already have (`HOSTED_ZONE_NAME`), or
-in a new zone it creates for a domain you name (`CREATE_ZONE`). With a new zone, delegate the
-domain to the name servers it prints, at your registrar. Each `SOURCE_RANGES` entry is one IPv4
-address as a `/32`, such as your public address; the load balancer's security group gets one
-inbound rule for each, on port 22 only. Run `expose.sh` again with other addresses to replace
-them.
+Rex for iOS cannot use `kubectl port-forward`. `expose.sh` sets `expose` on the developer's
+release, which adds one internet-facing Network Load Balancer for SSH, port 22 to the pod's 2222,
+that only the addresses in `SOURCE_RANGES` can reach. The load balancer's Service carries the
+annotation `external-dns.alpha.kubernetes.io/hostname: <DEVELOPER>.<DOMAIN>`, and
+[ExternalDNS](https://kubernetes-sigs.github.io/external-dns/) makes that name in your zone. The
+default stays `connect.sh` and a `ClusterIP` Service.
 
-```bash
-SOURCE_RANGES=<IP_1>/32,<IP_2>/32,<IP_3>/32 HOSTED_ZONE_NAME=<YOUR_ZONE> ./scripts/expose.sh
+*Figure 4: The optional address. The NLB admits only the source ranges, and ExternalDNS writes
+the developer's name in your zone.*
+
+```mermaid
+flowchart LR
+  ios["Rex for iOS, from an address in SOURCE_RANGES"] -->|"ssh rex@&lt;developer&gt;.&lt;DOMAIN&gt;, port 22"| nlb["Internet-facing NLB"]
+  nlb -->|"port 2222"| pod["The developer's pod"]
+  edns["ExternalDNS add-on"] -->|"reads the Service annotation"| nlb
+  edns -->|"A alias and its TXT ownership record"| zone["Your hosted zone &lt;DOMAIN&gt;"]
 ```
 
-The last lines (abridged; `<YOUR_ZONE>` and `<IP_1>` to `<IP_3>` replace the zone and the
-addresses):
+What you provide:
+
+- **A public hosted zone for a domain you own**, `<DOMAIN>`, with ID `<HOSTED_ZONE_ID>`, and the
+  domain delegated to that zone's four name servers at your registrar. A zone that is not
+  delegated resolves nowhere.
+- **ExternalDNS on the cluster**, as the EKS community add-on `external-dns`. Other workloads may
+  share it, so this blueprint never installs or changes it: `expose.sh` checks it and stops when
+  it is missing or set up differently.
+
+`expose.sh` needs the install to have:
+
+| Setting | Why |
+|---|---|
+| `policy: sync` | The add-on's default is `upsert-only`, which leaves the record pointing at a deleted load balancer after `unexpose.sh`. |
+| `domainFilters` covering `<DOMAIN>` | ExternalDNS considers only those zones. |
+| `managedRecordTypes: ["A"]` | The load balancer is IPv4 only. By default ExternalDNS also writes an `AAAA` alias for it. |
+| a `txtOwnerId` | ExternalDNS marks the records it owns with it, and `expose.sh` reads it for the name check below. |
+
+**Step 1: Install the add-on, if your cluster does not have it.** First check, since another
+workload may have one: `aws eks list-addons --cluster-name <CLUSTER_NAME>` lists `external-dns`
+when the add-on is there, and `kubectl get deploy -A -l app.kubernetes.io/name=external-dns`
+finds an install that is not the add-on. Without either, `expose.sh` stops with the commands. This
+block is from a separate run, made before the add-on was installed:
 
 ```text
-In Rex for iOS (or Rex for Mac), add the host ssh://rex1@rex-dev1.<YOUR_ZONE>
-Only <IP_1>/32,<IP_2>/32,<IP_3>/32 can open a connection to port 22; sshd accepts only the developer's key.
+ERROR: ExternalDNS is not installed on sandbox-demo. This blueprint does not install a shared controller. Install the external-dns add-on once, with the steps on the page (Optional: an address for Rex for iOS), then run this again.
 ```
 
-In Rex for iOS, add the host `expose.sh` prints, with the developer's key. Rex for iOS and Rex
-for Mac can be attached to the same Rex server at once, and both see the same sessions. In the
-pod, `rex client ls` lists the clients attached (`<MAC_ID>` replaces the label Rex for Mac
-chose):
+The add-on gets an EKS Pod Identity role that may change records in your one zone and list
+zones and records, and nothing else. It is not `AmazonRoute53FullAccess`, the managed policy the
+add-on's catalog entry recommends. Here is
+[`deploy/external-dns-policy.json`](deploy/external-dns-policy.json):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ChangeRecordsInTheOneHostedZone",
+      "Effect": "Allow",
+      "Action": "route53:ChangeResourceRecordSets",
+      "Resource": "arn:aws:route53:::hostedzone/<HOSTED_ZONE_ID>"
+    },
+    {
+      "Sid": "ReadZonesAndRecords",
+      "Effect": "Allow",
+      "Action": ["route53:ListHostedZones", "route53:ListResourceRecordSets"],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+Fill in your zone, domain and a unique owner ID, then create the role, its association and the
+add-on (from this folder, with the values of your `.env`):
 
 ```bash
-kubectl exec -n rex rex-dev1 -c rex -- rex client ls
+sed "s|<HOSTED_ZONE_ID>|$HOSTED_ZONE_ID|" deploy/external-dns-policy.json > ../../../tmp/rex/external-dns-policy.json
+sed -e "s|<DOMAIN>|$DOMAIN|" -e "s|<TXT_OWNER_ID>|rex-$CLUSTER_NAME|" deploy/external-dns-config.json > ../../../tmp/rex/external-dns-config.json
+aws iam create-role --role-name rex-external-dns --assume-role-policy-document file://deploy/pod-identity-trust.json \
+  --tags Key=ManagedBy,Value=rex Key=auto-delete,Value=no
+aws iam put-role-policy --role-name rex-external-dns --policy-name external-dns \
+  --policy-document file://../../../tmp/rex/external-dns-policy.json
+aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace external-dns \
+  --service-account external-dns --role-arn "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/rex-external-dns" \
+  --tags ManagedBy=rex,auto-delete=no
+aws eks create-addon --cluster-name "$CLUSTER_NAME" --addon-name external-dns --addon-version v0.24.0-eksbuild.2 \
+  --configuration-values file://../../../tmp/rex/external-dns-config.json --tags ManagedBy=rex,auto-delete=no
+aws eks wait addon-active --cluster-name "$CLUSTER_NAME" --addon-name external-dns
 ```
+
+[`deploy/external-dns-config.json`](deploy/external-dns-config.json) holds the settings above:
+
+```json
+{
+  "domainFilters": ["<DOMAIN>"],
+  "txtOwnerId": "<TXT_OWNER_ID>",
+  "policy": "sync",
+  "sources": ["service"],
+  "managedRecordTypes": ["A"]
+}
+```
+
+The `ManagedBy=rex` tag on the add-on, the association and the role is how `clean.sh` knows it
+may remove them; it removes none of an install without it.
+
+**Step 2: Expose the developer.** Each `SOURCE_RANGES` entry is one IPv4 address as a `/32`, such
+as your public address; the load balancer's security group gets one inbound rule for each, on
+port 22 only. Run `expose.sh` again with other addresses to replace them.
+
+```bash
+SOURCE_RANGES=<IP_1>/32,<IP_2>/32 DOMAIN=<DOMAIN> HOSTED_ZONE_ID=<HOSTED_ZONE_ID> ./scripts/expose.sh
+```
+
+`<DOMAIN>`, `<TXT_OWNER_ID>`, `<IP_1>`, `<IP_2>` and `<NLB_NAME>` replace the run's values:
 
 ```text
-LABEL         CLIENT     KIND  PRINCIPAL           AGE     ID
-iPhone        Rex 1.0.1  app   uid 1000 over unix  3m ago  888f65
-<MAC_ID>      Rex 1.0.0  app   uid 1000 over unix  2m ago  932592
+== 1/3 checks: the zone, ExternalDNS and the name
+  ExternalDNS: the external-dns add-on of sandbox-demo, policy=sync, domainFilters=<DOMAIN>, managedRecordTypes=A, txtOwnerId=<TXT_OWNER_ID> (read, not changed)
+  dev1.<DOMAIN> does not exist in the zone yet
+== 2/3 the Network Load Balancer
+  <NLB_NAME>
+  state: active
+  inbound rules of its security group:
+    tcp	22	22	<IP_1>/32
+    tcp	22	22	<IP_2>/32
+== 3/3 the record, made by ExternalDNS
+  records for dev1.<DOMAIN>: a-dev1.<DOMAIN>.	TXT dev1.<DOMAIN>.	A
+In Rex for iOS (or Rex for Mac), add the host ssh://rex@dev1.<DOMAIN>
+The name resolves once the load balancer is active. Only <IP_1>/32,<IP_2>/32 can open a connection to port 22; sshd accepts only the developer's key.
 ```
 
-`iPhone` is Rex for iOS, which reaches sshd through the load balancer. The other is Rex for Mac,
-which reaches it through `connect.sh`'s port-forward. Both log in as `rex1` (uid 1000).
+ExternalDNS made two records, the `A` alias and its `TXT` ownership record, `a-dev1.<DOMAIN>`,
+which names this install's owner ID; with `managedRecordTypes: ["A"]` there is no `AAAA`. The
+name answers once the load balancer is active, about two minutes after the Service is made. The
+script stops before it makes anything when ExternalDNS is set up differently, as here with the
+add-on's defaults (a separate run):
 
-`unexpose.sh` removes the record, the load balancer and a zone `expose.sh` created, and leaves
-the pod running.
+```text
+ERROR: the external-dns add-on of sandbox-demo has policy=upsert-only, domainFilters=<DOMAIN>, managedRecordTypes=A,AAAA,CNAME, txtOwnerId=<TXT_OWNER_ID>. The public address needs policy=sync, a domain filter that covers <DOMAIN>, managedRecordTypes=A and a txtOwnerId. It is shared by other workloads, so this script does not change it. Ask its owner to update it, or use scripts/connect.sh (kubectl port-forward) instead.
+```
+
+and when `<DEVELOPER>.<DOMAIN>` already exists and is not ExternalDNS's, which ExternalDNS would
+skip without a word at its default log level (a separate run, with a record made by hand):
+
+```text
+ERROR: dev1.<DOMAIN> already exists in hosted zone <HOSTED_ZONE_ID> and its ownership record does not name ExternalDNS owner <TXT_OWNER_ID>. ExternalDNS would skip it without a message, so no address would be made. Use another DEVELOPER name, or remove the record if it is yours.
+```
+
+**Step 3: Connect.** In Rex for iOS, add the host `expose.sh` prints, with a developer key.
+Below, the SSH client runs in a pod of the cluster, which reaches the internet from the address
+`<IP_3>`, and connects to `rex@dev1.<DOMAIN>` through the public name and the load balancer. With
+`SOURCE_RANGES=<IP_3>/32`, a key in the developer's list logs in as `rex` and a key that is not
+in it is refused. With `SOURCE_RANGES` set back to two other addresses, the connection does not
+open:
+
+```text
+== SOURCE_RANGES=<IP_3>/32, a listed key
+pod egress address: <IP_3>
+ssh rex@<name>.<DOMAIN>: login-as=rex
+== SOURCE_RANGES=<IP_3>/32, a key that is not listed
+pod egress address: <IP_3>
+ssh rex@<name>.<DOMAIN>: rex@dev1.<DOMAIN>: Permission denied (publickey).
+== SOURCE_RANGES=<IP_1>/32,<IP_2>/32, a listed key
+pod egress address: <IP_3>
+ssh rex@<name>.<DOMAIN>: ssh: connect to host dev1.<DOMAIN> port 22: Connection timed out
+```
+
+Rex for iOS and Rex for Mac can be attached to the same Rex server at once, and both see the same
+sessions. In the pod, `rex client ls` lists the clients attached.
+
+`unexpose.sh` unsets `expose`, waits for the load balancer to go, and checks the zone until
+ExternalDNS has removed the records:
+
+```text
+  load balancer <NLB_NAME> is gone
+  no record for dev1.<DOMAIN> is left in the zone
+```
 
 ## Good to know
 
-- **The first start on a node pulls a large image.** The image is 5.07 GB unpacked and 2.20 GB
-  compressed. On a node that already has it, the pod is Ready in less than half a minute.
+- **The first start on a new node takes about four minutes.** Auto Mode launches the node, and
+  the node pulls the image, which is 5.07 GB unpacked and 2.20 GB compressed. On a node that
+  already has it, the pod is Ready in less than half a minute.
 - **Caches start empty after each start.** `/cache` is an `emptyDir`, so the first build after a
   start downloads its dependencies again. The workspace and each CLI's configuration and history
   are on S3 Files and carry over.
@@ -823,20 +1051,67 @@ the pod running.
   the whole guest: the developer's container, its files and its credentials. It does not reach
   the node.
 
+## Upgrade from the earlier version of this blueprint
+
+The earlier version created its objects with `kubectl` and ran as a different user, with a
+different home directory under `/home`. Move each developer like this:
+
+1. **Run the earlier `unexpose.sh` first, for an exposed developer.** Its record in your zone is
+   not ExternalDNS's, so nothing removes it later.
+2. **Run the earlier `stop.sh`**, which deletes the `Sandbox` and keeps the files on S3 Files.
+3. **Pull this version.** The namespace label is now `app.kubernetes.io/part-of=rex` (it was
+   `app.kubernetes.io/managed-by=rex`), and the scripts refuse a namespace without it:
+
+   ```bash
+   kubectl label namespace rex app.kubernetes.io/part-of=rex
+   ```
+
+4. **Remove the earlier objects from the namespace, and run `setup.sh`.** The earlier version
+   made the gateway, its model names, the service account, the SSH Service, the key ConfigMap
+   and the volume with `kubectl`, and Helm refuses to take over an object it did not make
+   (`invalid ownership metadata`). Deleting them leaves the files, which are in the developer's
+   access point (`Retain`), and the releases make each object again:
+
+   ```bash
+   kubectl -n rex delete agentgatewaymodels,gateways.gateway.networking.k8s.io,agentgatewayparameters,services,configmaps \
+     -l app.kubernetes.io/managed-by=rex
+   kubectl -n rex delete serviceaccount rex
+   kubectl -n rex delete configmap rex-dev1-ssh-keys
+   kubectl delete pv rex-rex-dev1
+   ./scripts/setup.sh
+   ```
+
+   The gateway's proxy pod is made again, so the coding CLIs cannot reach a model for the
+   minute or so this takes.
+
+The new pod restores the saved Rex state and the workspace, with the same machine ID and SSH
+host key, so Rex for Mac connects without a host key warning; log in as `rex`. The restore copies
+files as they are, so a path the earlier image wrote into a file keeps the earlier home
+directory. That a saved Rex session with such paths resumes under the new one has not been tried.
+
+Labelling the earlier objects so that Helm adopts them in place also works, but it is not
+recommended: the first `helm install` stops on conflicts with the earlier `kubectl` field owners
+until it is run with `--force-conflicts`, and the `Sandbox` keeps the earlier mount of the home
+directory and its `volumeClaimTemplates`. The name rule is also stricter: a developer name must
+start with a letter. A developer named, for example, `1dev` needs a new name; with the earlier
+`stop.sh` run, set the new `DEVELOPER` and run `setup.sh`, which gives the new name a new access
+point (move the files across from a pod that mounts both, or keep the old name's access point).
+
 ## Clean up
 
-The commands use the values in `.env`, or the defaults. `clean.sh` removes the optional load
-balancer and record first, then everything `setup.sh` created, the developer's files on S3 Files
-included.
+The commands use the values in `.env`, or the defaults. `clean.sh` unsets the optional address
+for every exposed developer, uninstalls every developer's release and then `rex-platform`, removes
+anything left in the namespace with the `app.kubernetes.io/part-of=rex` mark, then the namespace,
+any volume of the blueprint left over, the AWS side and the developers' files on S3 Files.
 
 ```bash
 ./scripts/clean.sh
 ```
 
-It ends with:
+Abridged:
 
 ```text
-Everything the blueprint created is gone. agent-sandbox and the Amazon EFS CSI driver stay.
+@@CLEAN@@
 ```
 
 agent-sandbox, the Amazon EFS CSI driver, the Gateway API CRDs and agentgateway stay installed,
@@ -847,6 +1122,16 @@ else uses them:
 helm uninstall agentgateway -n agentgateway-system
 helm uninstall agentgateway-crds -n agentgateway-system
 kubectl delete -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+```
+
+`clean.sh` removes the external-dns add-on, its Pod Identity association and its role only when
+they carry the `ManagedBy=rex` tag, as the step above creates them; an install without the tag
+stays. Removing the add-on leaves its namespace `external-dns` and its cluster-wide CRD
+`dnsendpoints.externaldns.k8s.io`. When nothing else uses them:
+
+```bash
+kubectl delete namespace external-dns
+kubectl delete crd dnsendpoints.externaldns.k8s.io
 ```
 
 If this is the last blueprint you ran, follow the

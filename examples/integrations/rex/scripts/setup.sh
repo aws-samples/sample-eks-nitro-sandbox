@@ -8,7 +8,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/s3files.sh"
 load_env
 
-say "1/7 checks"
+say "1/6 checks"
+require_helm4
 preflight
 require_docker
 require_runtimeclass
@@ -17,9 +18,9 @@ check_gateway_installs
 s3f_check_driver
 [[ -s "$SSH_PUBLIC_KEY_FILE" ]] || die "no SSH public key at $SSH_PUBLIC_KEY_FILE; set SSH_PUBLIC_KEY_FILE in .env"
 grep -qE '^(ssh-ed25519|ecdsa-sha2-|ssh-rsa|sk-)' "$SSH_PUBLIC_KEY_FILE" ||
-  die "$SSH_PUBLIC_KEY_FILE does not look like an SSH public key"
+  die "$SSH_PUBLIC_KEY_FILE does not look like an SSH public key"   # the chart's schema checks every line again
 
-say "2/7 namespace"
+say "2/6 namespace"
 label="$(ns_label "$NAMESPACE")"
 if [[ "$label" == ABSENT ]]; then
   render "$SAMPLE_DIR/deploy/namespace.yaml" | kc create -f -
@@ -28,23 +29,27 @@ else
   echo "  reusing namespace $NAMESPACE"
 fi
 
-say "3/7 the workspace on S3 Files"
+say "3/6 the workspace on S3 Files"
 s3f_up
 s3f_developer
-state_put S3F_AP_ID "$S3F_AP_ID"
+state_put "S3F_AP_$DEVELOPER" "$S3F_AP_ID"
 
-say "4/7 the image"
+say "4/6 the image"
 bash "$SAMPLE_DIR/scripts/build-image.sh" | tee "$TMP_DIR/build-image.out"
 IMAGE="$(sed -n 's/^IMAGE=//p' "$TMP_DIR/build-image.out" | tail -1)"
 [[ -n "$IMAGE" ]] || die "build-image.sh printed no image"
 
-say "5/7 the AI gateway, and its Bedrock role through EKS Pod Identity"
+say "5/6 the AI gateway, and its Bedrock role through EKS Pod Identity"
 # The name table as the cluster would store it (a server-side dry run, which changes nothing) is what
 # the role's policy is written from, before the role or the gateway change; the same rendered file
 # is applied below.
-render "$SAMPLE_DIR/deploy/models.yaml" >"$TMP_DIR/models.rendered.yaml"
-kc apply --dry-run=server -f "$TMP_DIR/models.rendered.yaml" -o json >"$TMP_DIR/models.dry-run.json" ||
-  die "the cluster refused deploy/models.yaml in a dry run (above); the role and the gateway are unchanged"
+hm template "$PLATFORM_RELEASE" "$PLATFORM_CHART" --set region="$AWS_REGION" --show-only templates/models.yaml >"$TMP_DIR/models.rendered.yaml" ||
+  die "the rex-platform chart did not render its model names (above)"
+# The model names are Helm's after the first run: kubectl warns about the missing last-applied annotation
+# for each, which says nothing about this check, so that warning is dropped and any other line is shown.
+kc apply --dry-run=server -f "$TMP_DIR/models.rendered.yaml" -o json >"$TMP_DIR/models.dry-run.json" 2>"$TMP_DIR/dry-run.err" ||
+  { cat "$TMP_DIR/dry-run.err" >&2; die "the cluster refused the rex-platform model names in a dry run (above); the role and the gateway are unchanged"; }
+grep -v 'last-applied-configuration' "$TMP_DIR/dry-run.err" >&2 || true
 gateway_policy "$TMP_DIR/models.dry-run.json" >"$TMP_DIR/bedrock-role-policy.json"
 models_ok "$TMP_DIR/models.dry-run.json"
 if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
@@ -68,7 +73,6 @@ else
 fi
 aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name bedrock-invoke \
   --policy-document "file://$TMP_DIR/bedrock-role-policy.json"
-kc_present serviceaccount rex -n "$NAMESPACE" || render "$SAMPLE_DIR/deploy/service-account.yaml" | kc create -f -
 # The developer's pod has no AWS role. An association that an earlier version of this blueprint gave
 # its service account is removed, when it is the blueprint's; anything else stops setup.
 assoc="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -113,34 +117,19 @@ else
     die "service account $NAMESPACE/$GATEWAY is associated with $arn, not role $ROLE_NAME"
   echo "  reusing the Pod Identity association $assoc"
 fi
-# The gateway and its model names. The association exists before the proxy pod starts, so the pod gets
-# the role's credentials from its first start.
-render "$SAMPLE_DIR/deploy/gateway.yaml" | kc apply -f -
-kc apply -f "$TMP_DIR/models.rendered.yaml" >"$TMP_DIR/models-apply.out"
-# A name taken out of deploy/models.yaml goes from the gateway too.
-wanted="$(sed -n 's|^agentgatewaymodel\.agentgateway\.dev/\([^ ]*\) .*|\1|p' "$TMP_DIR/models-apply.out")"
-[[ -n "$wanted" ]] || die "kubectl apply of deploy/models.yaml printed no model names"
-have="$(kc -n "$NAMESPACE" get agentgatewaymodels -l app.kubernetes.io/managed-by="$SAMPLE" -o name)" ||
-  die "could not list the gateway's model names"
-for m in $have; do
-  grep -qxF "${m#*/}" <<<"$wanted" && continue
-  kc -n "$NAMESPACE" delete "$m" >/dev/null
-  echo "  removed model name ${m#*/}, which deploy/models.yaml no longer has"
-done
+# The platform release: the developers' service account, the gateway and its model names. The
+# association exists before the proxy pod starts, so the pod gets the role's credentials from its first
+# start. Helm removes a model name that has left the chart's values.
+hm upgrade --install "$PLATFORM_RELEASE" "$PLATFORM_CHART" --set region="$AWS_REGION" --wait --timeout 10m >"$TMP_DIR/platform-install.out" ||
+  die "helm could not install $PLATFORM_RELEASE (see $TMP_DIR/platform-install.out)"
 kc -n "$NAMESPACE" wait "gateway/$GATEWAY" --for=condition=Programmed --timeout=300s >/dev/null ||
   die "gateway $GATEWAY is not Programmed after 5 minutes: kubectl -n $NAMESPACE describe gateway $GATEWAY"
 kc -n "$NAMESPACE" rollout status "deployment/$GATEWAY" --timeout=300s >/dev/null ||
   die "the gateway's proxy is not ready after 5 minutes"
 svc_type="$(kc -n "$NAMESPACE" get service "$GATEWAY" -o jsonpath='{.spec.type}')" ||
   die "could not read the gateway's Service"
-[[ "$svc_type" == ClusterIP ]] || die "the gateway's Service is $svc_type, not ClusterIP; check deploy/gateway.yaml"
-echo "  gateway $GATEWAY is Programmed; Service $GATEWAY is ClusterIP; $(grep -c '^kind: AgentgatewayModel' "$SAMPLE_DIR/deploy/models.yaml") model names"
+[[ "$svc_type" == ClusterIP ]] || die "the gateway's Service is $svc_type, not ClusterIP; check the rex-platform chart"
+echo "  release $PLATFORM_RELEASE deployed; gateway $GATEWAY is Programmed; Service $GATEWAY is ClusterIP; $(grep -c '^kind: AgentgatewayModel' "$TMP_DIR/models.rendered.yaml") model names"
 
-say "6/7 SSH: the developer's key, and sshd inside the cluster only"
-# The ConfigMap always holds the key file named in .env, so a changed file replaces the old key.
-kc -n "$NAMESPACE" create configmap "$SANDBOX-ssh-keys" --from-file=authorized_keys="$SSH_PUBLIC_KEY_FILE" \
-  --dry-run=client -o yaml | kc apply -f -
-kc_present service "$SANDBOX-ssh" -n "$NAMESPACE" || render "$SAMPLE_DIR/deploy/ssh-service.yaml" | kc create -f -
-
-say "7/7 the developer's pod"
+say "6/6 the developer's release"
 IMAGE="$IMAGE" bash "$SAMPLE_DIR/scripts/start.sh"

@@ -56,8 +56,8 @@ RUN install -d -m 0755 /etc/apt/keyrings; \
 # The developer: uid and gid 1000, the same identity as the S3 Files access point. Rex turns off
 # program resume when its server runs as root, so everything in the pod runs as this user. Group 2375
 # owns the Docker socket the sidecar creates.
-RUN groupadd -g 1000 rex1; useradd -m -u 1000 -g 1000 -s /bin/bash rex1; \
-    groupadd -g 2375 docker; usermod -aG docker rex1; \
+RUN groupadd -g 1000 rex; useradd -m -u 1000 -g 1000 -s /bin/bash rex; \
+    groupadd -g 2375 docker; usermod -aG docker rex; \
     install -d -o 1000 -g 1000 /workspace /data /cache
 
 # mise, checked against its release's SHA-256.
@@ -159,9 +159,11 @@ COPY --chmod=0644 gradle/ /opt/rex/gradle/
 # the file Rex finds there (PI_CONFIG_DIR is a folder name under HOME; Pi does not read it). Its
 # runtime state (the daemon's socket and token, logs, terminal breadcrumbs) goes to XDG_STATE_HOME on
 # local disk, because omp makes a hard link there and S3 Files does not support hard links.
-ENV HOME=/home/rex1 \
-    REX_CONFIG=/opt/rex/init.lua \
-    REX_RUNTIME_DIR=/home/rex1/.rex-run \
+ENV HOME=/home/rex
+# A second ENV, because one ENV instruction cannot read a value it sets. The chart's home constant
+# (charts/rex-developer/templates/_helpers.tpl, "rex.home") must equal HOME above.
+ENV REX_CONFIG=/opt/rex/init.lua \
+    REX_RUNTIME_DIR=$HOME/.rex-run \
     REX_AUTOSTART=0 \
     DOCKER_HOST=unix:///var/run/docker/docker.sock \
     CLAUDE_CONFIG_DIR=/workspace/.home/claude \
@@ -169,9 +171,9 @@ ENV HOME=/home/rex1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     DISABLE_AUTOUPDATER=1 \
     PI_SKIP_VERSION_CHECK=1 \
-    PI_CONFIG_FILES=/home/rex1/.config/omp/gateway.yml \
+    PI_CONFIG_FILES=$HOME/.config/omp/gateway.yml \
     PI_CONFIG_DIR=../../workspace/.home/omp \
-    XDG_STATE_HOME=/home/rex1/.local/state \
+    XDG_STATE_HOME=$HOME/.local/state \
     GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig
 
 USER 1000:1000

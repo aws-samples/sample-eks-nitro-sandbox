@@ -1,0 +1,39 @@
+{{- range .Values.models }}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "rex.labels" $ | nindent 4 }}
+    rex/name: {{ .label }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ include "rex.gateway" $ }}
+      sectionName: http
+  match:
+    model: {{ .match | quote }}
+  provider: Bedrock
+  bedrock:
+    region: {{ $.Values.region }}
+    endpointPreference: {{ ternary "MantleOnly" "RuntimeOnly" .mantle }}
+{{- if .mantle }}
+  baseURL: https://bedrock-mantle.{{ $.Values.region }}.api.aws
+{{- end }}
+  policies:
+{{- if .mantle }}
+    auth:
+      aws:
+        serviceName: bedrock-mantle
+        region: {{ $.Values.region }}
+{{- end }}
+    headers:
+      request:
+        remove: [x-api-key]
+    transformations:
+      - field: model
+        expression: '"{{ .target }}"'
+{{- end }}

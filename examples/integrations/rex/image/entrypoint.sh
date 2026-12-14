@@ -50,7 +50,7 @@ fi
 if [[ -d "$SAVED_FROM" ]]; then
   # A partial restore must not start a server whose next save would replace the good copy.
   # Copy what is inside the saved copy, not the directory itself: $LIVE is the root of an emptyDir
-  # owned by root, and rex1 may write into it but not set its times, so `cp -a "$SAVED_FROM/."` fails.
+  # owned by root, and the user may write into it but not set its times, so `cp -a "$SAVED_FROM/."` fails.
   copy_state "$SAVED_FROM" "$LIVE" ||
     { log "could not restore $SAVED_FROM; stopping, the saved copy is unchanged"; exit 1; }
   log "restored $(find "$LIVE" -type f | wc -l) files ($(du -sk "$LIVE" | cut -f1) KiB) from $SAVED_FROM"
@@ -107,7 +107,7 @@ cp /opt/rex/gradle/rex-build-dir.init.gradle.kts "$GRADLE_USER_HOME/init.d/"
 # (Anthropic Messages API, the Claude names) and `gateway-gpt` (OpenAI Responses API, the GPT names).
 # They use the short names, so a family that moves to a newer model needs no change here.
 for v in REX_GATEWAY_URL ANTHROPIC_BASE_URL ANTHROPIC_MODEL CODEX_MODEL; do
-  [[ -n "${!v:-}" ]] || { log "$v is not set; the Sandbox sets it (deploy/sandbox.yaml)"; exit 1; }
+  [[ -n "${!v:-}" ]] || { log "$v is not set; the Sandbox sets it (charts/rex-developer/templates/sandbox.yaml)"; exit 1; }
 done
 G="$REX_GATEWAY_URL"
 cat >"$HOME/.codex/config.toml" <<TOML
@@ -124,7 +124,7 @@ base_url = "$G/v1"
 wire_api = "responses"
 # Codex offers to move gpt-5.6-terra and gpt-5.6-luna to a newer model on its first start, and the
 # offer takes the first Enter typed into the pane. The gateway does not serve those models, so the
-# offer is recorded as seen. To move a family, change deploy/models.yaml instead.
+# offer is recorded as seen. To move a family, change charts/rex-platform/values.yaml instead.
 [notice.model_migrations]
 "gpt-5.6-terra" = "gpt-6-sol"
 "gpt-5.6-luna" = "gpt-6-luna"
@@ -216,7 +216,7 @@ rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "re
   echo "PasswordAuthentication no"
   echo "KbdInteractiveAuthentication no"
   echo "PermitRootLogin no"
-  echo "AllowUsers rex1"
+  echo "AllowUsers $(id -un)"
   echo "UsePAM no"
   echo "StrictModes no"
   echo "AllowTcpForwarding local"

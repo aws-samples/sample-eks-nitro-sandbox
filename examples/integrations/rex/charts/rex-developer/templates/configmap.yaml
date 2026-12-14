@@ -1,0 +1,14 @@
+{{- include "rex.validate" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rex-{{ .Values.name }}-ssh-keys
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rex.labels" . | nindent 4 }}
+data:
+  # One public key per line; sshd reads this file (AuthorizedKeysFile /etc/rex/ssh/authorized_keys).
+  authorized_keys: |
+    {{- range .Values.sshKeys }}
+    {{ . }}
+    {{- end }}
