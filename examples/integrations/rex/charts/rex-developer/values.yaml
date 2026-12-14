@@ -29,5 +29,5 @@ codexModel: gpt-5.6-terra
 # Optional: an internet-facing NLB for Rex for iOS, and the name external-dns publishes for it.
 expose:
   enabled: false
-  sourceRanges: []   # IPv4 addresses as /32, such as 203.0.113.10/32
+  sourceRanges: []   # IPv4 CIDRs, /1 to /32, such as 203.0.113.10/32 (one address)
   domain: ""         # a zone external-dns manages, such as example.com; the host is <name>.<domain>

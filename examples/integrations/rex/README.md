@@ -988,12 +988,14 @@ aws eks wait addon-active --cluster-name "$CLUSTER_NAME" --addon-name external-d
 The `ManagedBy=rex` tag on the add-on, the association and the role is how `clean.sh` knows it
 may remove them; it removes none of an install without it.
 
-**Step 2: Expose the developer.** Each `SOURCE_RANGES` entry is one IPv4 address as a `/32`, such
-as your public address; the load balancer's security group gets one inbound rule for each, on
-port 22 only. Get your public IPv4 address with `curl -s https://checkip.amazonaws.com`, run from
+**Step 2: Expose the developer.** Each `SOURCE_RANGES` entry is an IPv4 CIDR from `/1` to `/32`. A
+`/32` is one address, such as your public address. A wider range, such as `<IP>/16` for a provider
+whose addresses change often, admits every address in it; that is your choice, and the blueprint
+refuses only `0.0.0.0/0`. The load balancer's security group gets one inbound rule for each entry,
+on port 22 only. Get your public IPv4 address with `curl -s https://checkip.amazonaws.com`, run from
 the network the SSH client will connect from (for a phone, open that URL in its browser, on cellular
 or Wi-Fi, whichever it will use), and append `/32`. A phone or laptop address can change between
-networks, so rerun `./scripts/expose.sh` with the new address when it does; that replaces the old ones.
+networks, so rerun `./scripts/expose.sh` with the new address or range when it does; that replaces the old ones.
 
 ```bash
 SOURCE_RANGES=<IP_1>/32,<IP_2>/32 DOMAIN=<DOMAIN> HOSTED_ZONE_ID=<HOSTED_ZONE_ID> ./scripts/expose.sh

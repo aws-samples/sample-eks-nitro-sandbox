@@ -3,8 +3,9 @@
 # release: one internet-facing Network Load Balancer for SSH (port 22 to the pod's 2222) that only
 # SOURCE_RANGES can reach, annotated with the host name. The external-dns add-on (a shared install this
 # script reads and never changes) makes the record. unexpose.sh removes it again.
-#   SOURCE_RANGES   required, comma-separated IPv4 addresses as /32, such as 203.0.113.10/32 (your public address)
-#                   find it with: curl -s https://checkip.amazonaws.com (from the network the SSH client uses), add /32;
+#   SOURCE_RANGES   required, comma-separated IPv4 CIDRs from /1 to /32, such as 203.0.113.10/32 (your public address).
+#                   A /32 is one address; a wider range admits every address in it, which is your choice.
+#                   find your address with: curl -s https://checkip.amazonaws.com (from the network the SSH client uses), add /32;
 #                   it can change between networks, so rerun this script with the new address
 #   DOMAIN          required, a public hosted zone you own, delegated at your registrar
 #   HOSTED_ZONE_ID  required, the id of that zone
@@ -13,23 +14,26 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/external-dns.sh"
 load_env
 require_helm4
-# Each entry is one IPv4 address as a /32, so the load balancer admits single addresses only. The chart's
-# schema checks the same, after this has written the list back in canonical form.
+# Each entry is an IPv4 CIDR from /1 to /32 (a /32 is one address). 0.0.0.0/0 and 0.0.0.0/32 are refused.
+# The chart's schema checks the same, after this has written the list back in canonical form.
 [[ -n "${SOURCE_RANGES:-}" ]] || die "set SOURCE_RANGES (for example your public address as 203.0.113.10/32)"
 [[ -n "${DOMAIN:-}" && -n "${HOSTED_ZONE_ID:-}" ]] || die "set DOMAIN and HOSTED_ZONE_ID: a public hosted zone you own, delegated at your registrar"
 canonical=""
 [[ "$SOURCE_RANGES" != ,* && "$SOURCE_RANGES" != *, && "$SOURCE_RANGES" != *,,* ]] || die "SOURCE_RANGES '$SOURCE_RANGES' has an empty entry"
 IFS=, read -r -a ranges <<<"$SOURCE_RANGES"
 for r in "${ranges[@]}"; do
-  [[ "$r" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/32$ ]] ||
-    die "SOURCE_RANGES entry '$r' is not one IPv4 address as a /32, such as 203.0.113.10/32"
+  [[ "$r" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]{1,2})$ ]] ||
+    die "SOURCE_RANGES entry '$r' is not an IPv4 CIDR such as 203.0.113.10/32 or 203.0.113.0/24"
+  prefix="${BASH_REMATCH[5]}"
+  (( 10#$prefix >= 1 && 10#$prefix <= 32 )) ||
+    die "SOURCE_RANGES entry '$r' has a prefix length outside /1 to /32 (0.0.0.0/0 is refused: it admits the whole internet)"
   ip=""
   for o in "${BASH_REMATCH[@]:1:4}"; do
     (( 10#$o <= 255 )) || die "SOURCE_RANGES entry '$r' is not an IPv4 address"
     ip+="${ip:+.}$((10#$o))"
   done
-  [[ "$ip" != 0.0.0.0 ]] || die "SOURCE_RANGES entry '$r' is not an address"
-  canonical+="${canonical:+,}$ip/32"
+  [[ "$ip/$((10#$prefix))" != 0.0.0.0/32 ]] || die "SOURCE_RANGES entry '$r' is not an address"
+  canonical+="${canonical:+,}$ip/$((10#$prefix))"
 done
 DOMAIN="${DOMAIN%.}"
 HOST="$DEVELOPER.$DOMAIN"
