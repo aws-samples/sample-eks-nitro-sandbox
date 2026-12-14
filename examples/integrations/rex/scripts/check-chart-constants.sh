@@ -101,7 +101,6 @@ echo 'tb skill' >"$scratch4/tb/skills/default/terminal-browser/SKILL.md"
 printf '{"theme":"dark","mcpServers":{"other":{"command":"x"}}}\n' >"$scratch4/cl/.claude.json"
 printf '{"model":"m"}\n' >"$scratch4/home/.config/opencode/opencode.json"
 printf '{"mcpServers":{"playwright":{"command":"/mine"}}}\n' >"$keep/omp/agent/mcp.json"
-printf 'not json\n' >"$scratch4/home/.kiro/settings/mcp.json"
 printf 'model = "m"\n' >"$scratch4/home/.codex/config.toml"
 run_browser() {
   HOME="$scratch4/home" CLAUDE_CONFIG_DIR="$scratch4/cl" KEEP="$keep" TB="$scratch4/tb" PATH="$scratch4/nobin:$PATH" \
@@ -117,6 +116,12 @@ pwcmd=/opt/rex/pw-mcp
   fail "OpenCode's opencode.json lost a setting or has no playwright server"
 [[ "$(jq -r '.mcpServers.playwright.command' "$scratch4/home/.pi/agent/mcp.json")" == "$pwcmd" ]] || fail "Pi has no playwright server"
 [[ "$(jq -r '.mcpServers.playwright.command' "$keep/omp/agent/mcp.json")" == /mine ]] || fail "an existing playwright entry in Oh My Pi's mcp.json was replaced"
+[[ "$(jq -r '.mcpServers.playwright.command' "$scratch4/home/.kiro/settings/mcp.json")" == "$pwcmd" ]] || fail "Kiro CLI has no playwright server"
+# A second pass with settings the developer changed: an own playwright entry and a file that is not JSON stay.
+jq '.mcpServers.playwright.command = "/mine"' "$scratch4/cl/.claude.json" >"$scratch4/cl/new" && mv "$scratch4/cl/new" "$scratch4/cl/.claude.json"
+printf 'not json\n' >"$scratch4/home/.kiro/settings/mcp.json"
+run_browser
+[[ "$(jq -r '.mcpServers.playwright.command' "$scratch4/cl/.claude.json")" == /mine ]] || fail "an existing playwright entry in Claude Code's .claude.json was replaced"
 [[ "$(cat "$scratch4/home/.kiro/settings/mcp.json")" == 'not json' ]] || fail "a Kiro CLI mcp.json that is not JSON was changed"
 [[ "$(grep -cxF '[mcp_servers.playwright]' "$scratch4/home/.codex/config.toml")" == 1 ]] || fail "Codex's config.toml does not hold the playwright table exactly once"
 for s in "$scratch4/cl/skills/terminal-browser" "$scratch4/home/.kiro/skills/terminal-browser" "$scratch4/home/.agents/skills/terminal-browser"; do
