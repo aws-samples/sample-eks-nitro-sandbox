@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ExternalDNS, as the optional SSH name needs it. Sourced by expose.sh and clean.sh, never run. Needs
 # common.sh (load_env sets EDNS_ROLE). ExternalDNS is a shared install: this file reads it and never
-# changes one that is not this blueprint's. Only the EKS add-on external-dns is used; another install of
-# ExternalDNS on the cluster stops expose.sh.
+# changes one that is not this blueprint's. Only the EKS add-on external-dns is used: when the add-on is
+# absent and ExternalDNS is installed some other way, expose.sh stops.
 EDNS_ADDON_VERSION=v0.24.0-eksbuild.2
 EDNS_NAMESPACE=external-dns
 # The add-on's configuration keys this check knows. Any other key (extraArgs, excludeDomains, registry,
@@ -78,12 +78,29 @@ external_dns_down() {
       --query 'addon.tags.ManagedBy' --output text >"$TMP_DIR/edns-mark.txt"; then
     mark="$(cat "$TMP_DIR/edns-mark.txt")"
   else
+    # An interrupted earlier clean up can leave the association and role after the add-on is gone. They are
+    # not deleted here (something else may use them), but the clean up says so instead of reporting gone.
+    local left=""
+    assoc="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace "$EDNS_NAMESPACE" \
+      --service-account external-dns --query 'associations[0].associationId' --output text)" || { skip "could not list the external-dns association"; return 1; }
+    [[ "$assoc" == None ]] || left+=" Pod Identity association $assoc"
+    aws_exists NoSuchEntity iam get-role --role-name "$EDNS_ROLE" >/dev/null && left+=" role $EDNS_ROLE"
+    [[ -z "$left" ]] || { skip "the external-dns add-on is gone but$left remain; remove them by hand when nothing else uses them"; return 1; }
     echo "  no external-dns add-on"; return 0
   fi
   [[ "$mark" == "$SAMPLE" ]] ||
     { echo "  the external-dns add-on is not marked ManagedBy=$SAMPLE; it stays, with its association and role (the page says how to remove it)"; return 0; }
-  users="$(kc get services -A -o json | jq -r '[.items[] | select(.metadata.annotations["external-dns.alpha.kubernetes.io/hostname"] != null) | "\(.metadata.namespace)/\(.metadata.name)"] | join(" ")')" ||
-    { skip "could not list the Services that use ExternalDNS; the add-on stays"; return 1; }
+  # Anything on the cluster ExternalDNS may be making names for: Services with its annotations, any Ingress,
+  # and DNSEndpoint objects (the CRD goes with the add-on).
+  local svcs ings eps=""
+  svcs="$(kc get services -A -o json | jq -r '[.items[] | select((.metadata.annotations // {}) | has("external-dns.alpha.kubernetes.io/hostname") or has("external-dns.alpha.kubernetes.io/internal-hostname"))
+    | "service \(.metadata.namespace)/\(.metadata.name)"] | join(" ")')" || { skip "could not list the Services that use ExternalDNS; the add-on stays"; return 1; }
+  ings="$(kc get ingress -A -o json | jq -r '[.items[] | "ingress \(.metadata.namespace)/\(.metadata.name)"] | join(" ")')" ||
+    { skip "could not list the Ingresses; the add-on stays"; return 1; }
+  if kc_present crd dnsendpoints.externaldns.k8s.io; then
+    eps="$(kc get dnsendpoints -A -o name | tr '\n' ' ')" || { skip "could not list the DNSEndpoints; the add-on stays"; return 1; }
+  fi
+  users="$svcs${ings:+ $ings}${eps:+ $eps}"; users="${users# }"
   [[ -z "$users" ]] || { skip "the external-dns add-on is still asked for names by $users; it stays, with its association and role"; return 1; }
   aws eks delete-addon --cluster-name "$CLUSTER_NAME" --addon-name external-dns >/dev/null || { skip "external-dns add-on"; return 1; }
   for _ in $(seq 1 60); do

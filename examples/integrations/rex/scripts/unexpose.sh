@@ -19,8 +19,8 @@ if [[ "$label" == "$SAMPLE" ]] && release_present "$DEVELOPER"; then
   cur="$(kc -n "$NAMESPACE" get service "$SANDBOX-ssh-public" --ignore-not-found -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')" ||
     { skip "could not read Service $SANDBOX-ssh-public"; exit 1; }
   dns="${cur:-$dns}"
-  state_put EXPOSE_DOMAIN_$DEVELOPER ""; state_put EXPOSE_RANGES_$DEVELOPER ""
   mode="$(sandbox_mode)"
+  state_put EXPOSE_DOMAIN_$DEVELOPER ""; state_put EXPOSE_RANGES_$DEVELOPER ""
   write_values "$([[ "$mode" == Suspended ]] && echo true || echo false)"
   hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --force-conflicts >/dev/null
   for _ in $(seq 1 60); do kc_present service "$SANDBOX-ssh-public" -n "$NAMESPACE" || break; sleep 5; done

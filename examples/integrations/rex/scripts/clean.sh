@@ -51,6 +51,7 @@ if [[ "$label" == "$SAMPLE" || "$label" == ABSENT ]]; then
   pvs="$(kc get pv -l app.kubernetes.io/part-of="$SAMPLE" -o json)" || { skip "could not list the volumes"; pvs='{"items":[]}'; rc=1; }
   for pv in $(jq -r --arg ns "$NAMESPACE" '.items[] | select(.spec.claimRef.namespace == $ns
       and .metadata.annotations["meta.helm.sh/release-namespace"] == $ns
+      and (.metadata.annotations["meta.helm.sh/release-name"] // "") != ""
       and .metadata.name == "rex-\($ns)-\(.metadata.annotations["meta.helm.sh/release-name"])") | .metadata.name' <<<"$pvs"); do
     kc delete pv "$pv" --wait=true --timeout=120s || { skip "volume $pv"; rc=1; }
   done
