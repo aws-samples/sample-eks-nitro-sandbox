@@ -347,24 +347,28 @@ grep -q 'VALUES_ARGS\[@\]' "$DIR/scripts/start.sh" && grep -q 'hm_upgrade "${VAL
 # developer put there. Each condition also runs on a copy with one mistake put in, which must fail.
 ml="$DIR/image/mise.toml"
 deps_ok() {  # deps_ok <Dockerfile> <mise.toml>
-  grep -q '^bun = "[0-9][0-9.]*"' "$2" && grep -q '^pnpm = "[0-9][0-9.]*"' "$2" &&
+  grep -q '^bun = "[0-9][0-9.]*"' "$2" && grep -q '^pnpm = "[0-9][0-9.]*"' "$2" && grep -q '^"npm:yarn" = "1\.22\.[0-9][0-9]*"' "$2" &&
+  grep -qF 'bun --version; pnpm --version; yarn --version;' "$1" &&
+  grep -q '^    YARN_CACHE_FOLDER=/cache/yarn \\$' "$1" && grep -q '^    YARN_GLOBAL_FOLDER=\$HOME/.local/lib/yarn-global$' "$1" &&
+  grep -qF 'pnpm_config_store_dir|BUN_.*|YARN_.*|' "${3:-$ep}" &&
   grep -q '^ARG BUN_SHA256_AMD64=[0-9a-f]\{64\}$' "$1" && grep -q '^ARG BUN_SHA256_ARM64=[0-9a-f]\{64\}$' "$1" &&
   grep -qF 'echo "$s  $(mise which bun)" | sha256sum -c -' "$1" &&
   grep -qF 'amd64) s=$BUN_SHA256_AMD64 ;; arm64) s=$BUN_SHA256_ARM64 ;;' "$1" &&
   grep -q '^    pnpm_config_store_dir=/cache/pnpm-store \\$' "$1" && grep -q '^    BUN_INSTALL_CACHE_DIR=/cache/bun \\$' "$1" &&
   grep -q '^    UV_LINK_MODE=copy \\$' "$1" && grep -q '^    BUN_INSTALL_BIN=\$HOME/.local/bin \\$' "$1" &&
-    grep -q '^    BUN_INSTALL_GLOBAL_DIR=\$HOME/.local/lib/bun-global$' "$1" && ! grep -q 'UV_TOOL' "$1" &&
+    grep -q '^    BUN_INSTALL_GLOBAL_DIR=\$HOME/.local/lib/bun-global \\$' "$1" && ! grep -q 'UV_TOOL' "$1" &&
   ! grep -q 'COREPACK' "$1" && ! grep -q 'COREPACK' "${3:-$ep}"
 }
 deps_ok "$df" "$ml" || fail "the image does not pin bun and pnpm (bun's binary checked), or lost a cache or install variable (bun, pnpm store, uv copy, bun -g, uv tool)"
-for e in 's/^ARG BUN_SHA256_AMD64=.*/ARG BUN_SHA256_AMD64=0/' 's/^    BUN_INSTALL_CACHE_DIR=.*/    BUN_X=1 \\/' 's/^    pnpm_config_store_dir=.*/    pnpm_config_x=1 \\/' \
+for e in 's/^    YARN_CACHE_FOLDER=.*/    YARN_X=1 \\/' 's/^    YARN_GLOBAL_FOLDER=.*/    YARN_GLOBAL_FOLDER=\/cache\/yarn-global/' 's/; yarn --version;/;/' \
+    's/^ARG BUN_SHA256_AMD64=.*/ARG BUN_SHA256_AMD64=0/' 's/^    BUN_INSTALL_CACHE_DIR=.*/    BUN_X=1 \\/' 's/^    pnpm_config_store_dir=.*/    pnpm_config_x=1 \\/' \
     's/^    UV_LINK_MODE=copy/    UV_LINK_MODE=hardlink/' 's/^    BUN_INSTALL_GLOBAL_DIR=.*/    BUN_INSTALL_GLOBAL_DIR=\/cache\/bun-global \\/' \
     's/^    BUN_INSTALL_BIN=.*/    BUN_INSTALL_BIN=\/cache\/bin \\/' 's/^    BUN_INSTALL_BIN=.*/&\n    UV_TOOL_DIR=\/x \\/' 's/^    PLAYWRIGHT_BROWSERS_PATH=/    COREPACK_HOME=\/cache\/corepack \\\n&/' \
     's/\$(mise which bun)" | sha256sum -c -/$(mise which bun)" | cat/'; do
   m="$(mutate "$df" "$e")" || { fail "dependency mutant $e is stale"; continue; }
   ! deps_ok "$m" "$ml" || fail "dependency mutant not caught: $e"
 done
-for e in '/^bun = /d' '/^pnpm = /d' 's/^pnpm = ".*"/pnpm = "latest"/'; do
+for e in '/^bun = /d' '/^pnpm = /d' '/^"npm:yarn" = /d' 's/^"npm:yarn" = "1.22.22"/"npm:yarn" = "latest"/' 's/^pnpm = ".*"/pnpm = "latest"/'; do
   m="$(mutate "$ml" "$e")" || { fail "dependency mutant $e is stale"; continue; }
   ! deps_ok "$df" "$m" || fail "dependency mutant not caught: $e"
 done
@@ -409,7 +413,8 @@ mvg_ok() {  # mvg_ok <block>: 0 when the block behaves; works only inside $scrat
 }
 [[ -n "$mvg" ]] || fail "the entrypoint has no Maven and Gradle block"
 mvg_ok "$mvg" || fail "the Maven and Gradle block does not keep settings.xml, gradle.properties and init.d on S3 Files, or overwrote the developer's files"
-m="$(mutate "$ep" 's/npm_config_prefix|PLAYWRIGHT/npm_config_prefix|COREPACK_HOME|PLAYWRIGHT/')" && bash -n "$m" && { ! deps_ok "$df" "$ml" "$m" || fail "COREPACK mutant in the entrypoint not caught"; }
+m="$(mutate "$ep" 's/pnpm_config_store_dir|BUN_.\*|YARN_.\*|//')" && bash -n "$m" && { ! deps_ok "$df" "$ml" "$m" || fail "SSH environment allowlist mutant not caught"; }
+m="$(mutate "$ep" 's/|PLAYWRIGHT_BROWSERS_PATH|/|COREPACK_HOME&/')" && bash -n "$m" && { ! deps_ok "$df" "$ml" "$m" || fail "COREPACK mutant in the entrypoint not caught"; }
 head -n1 "$DIR/image/gradle/rex-build-dir.init.gradle.kts" | grep -q '^// rex-pod: ' || fail "the pod's Gradle init script has no marker first line"
 for e in 's/^if \[\[ ! -e "\$KEEP\/m2\/settings.xml" \]\]; then/if true; then/' '/persist_file m2\/settings.xml/d' '/^persist gradle\/init.d /d' \
     '/^persist_file gradle\/gradle.properties /d' 's#^  { awk .*#  { cat "$gp"#' 's#\&\& mv "\$gp.new" "\$gp"#\&\& cat "$gp.new" >"$gp.x"#' \

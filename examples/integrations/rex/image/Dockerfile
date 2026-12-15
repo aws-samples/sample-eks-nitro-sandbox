@@ -99,6 +99,7 @@ ENV MISE_DATA_DIR=/opt/mise \
     pnpm_config_store_dir=/cache/pnpm-store \
     BUN_INSTALL_CACHE_DIR=/cache/bun \
     UV_LINK_MODE=copy \
+    YARN_CACHE_FOLDER=/cache/yarn \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
     PATH=/opt/mise/shims:/opt/rustup-cargo/bin:/cache/go/bin:/cache/cargo/bin:/usr/local/bin:/usr/bin:/bin
 
@@ -111,7 +112,7 @@ RUN mkdir -p /cache; \
     case "$TARGETARCH" in amd64) s=$OMP_SHA256_AMD64 ;; arm64) s=$OMP_SHA256_ARM64 ;; esac; \
     echo "$s  $(mise which omp)" | sha256sum -c -; omp --version; \
     case "$TARGETARCH" in amd64) s=$BUN_SHA256_AMD64 ;; arm64) s=$BUN_SHA256_ARM64 ;; esac; \
-    echo "$s  $(mise which bun)" | sha256sum -c -; bun --version; pnpm --version; \
+    echo "$s  $(mise which bun)" | sha256sum -c -; bun --version; pnpm --version; yarn --version; \
     # omp reports its resume command with the path it finds itself at on PATH. /opt/rex/shims comes
     # first on PATH, so the path is this link, whatever the version: init.lua's rule names it.
     mkdir -p /opt/rex/shims; ln -s "$(mise which omp)" /opt/rex/shims/omp; \
@@ -227,7 +228,8 @@ ENV REX_CONFIG=/opt/rex/init.lua \
     GOBIN=$HOME/.local/bin \
     CARGO_INSTALL_ROOT=$HOME/.local \
     BUN_INSTALL_BIN=$HOME/.local/bin \
-    BUN_INSTALL_GLOBAL_DIR=$HOME/.local/lib/bun-global
+    BUN_INSTALL_GLOBAL_DIR=$HOME/.local/lib/bun-global \
+    YARN_GLOBAL_FOLDER=$HOME/.local/lib/yarn-global
 
 USER 1000:1000
 WORKDIR /workspace
