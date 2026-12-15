@@ -177,6 +177,7 @@ deletes or overwrites a file that is already in `/workspace/.home`.
 | Codex: `config.toml`, `hooks.json`, `skills/`, `prompts/`, `rules/`, `memories/`, sessions | `~/.codex` | yes |
 | OpenCode: `opencode.json`, skills, agents; sessions | `~/.config/opencode`; `~/.local/share/opencode` | yes |
 | Kiro CLI: `skills/`, `agents/`, `steering/`, `prompts/`, `settings/`; sign-in | `~/.kiro`; `~/.local/share/kiro-cli` | yes |
+| Kiro CLI sessions | `~/.kiro/sessions`, a link into the Rex state (`/data/kiro-sessions`) | yes, saved with the Rex state when the pod stops gracefully |
 | The skills folder Codex, OpenCode, Pi and Oh My Pi share | `~/.agents` | yes |
 | `~/.bashrc`, `~/.profile`, shell history, `known_hosts` and the developer's own SSH keys | `~/` and `~/.ssh` | yes |
 | `git config --global` | `/workspace/.home/gitconfig` | yes |
@@ -316,10 +317,10 @@ start, or a suspend and resume:
 |---|---|---|
 | Claude Code | `ANTHROPIC_BASE_URL`, set in the `Sandbox`; the Messages API | Claude Code reports its own session through Rex's hook; the rule trusts it under `/workspace`. |
 | Codex | the provider `agentgateway` in `~/.codex/config.toml`; the Responses API; starts on `CODEX_MODEL` | A rule detects Codex and restarts it as `codex resume --last`, the most recent conversation in that folder. |
-| OpenCode | the providers `gateway` (Claude names) and `gateway-gpt` (GPT names) in `opencode.json` | A rule restarts it as `opencode --continue`. |
+| OpenCode | the providers `gateway` (Claude names) and `gateway-gpt` (GPT names) in `opencode.json` | A rule restarts it through `image/opencode-resume.sh`, which waits up to 45 s until OpenCode lists a session for the folder, then runs `opencode --continue`. |
 | Pi | the providers `gateway` and `gateway-gpt` in its `models.json` | Pi reports its own session; the rule trusts it under `/workspace`. |
 | Oh My Pi (`omp`) | the providers `gateway` and `gateway-gpt` in its `models.yml` | Oh My Pi reports `--restore <session file>`; a rule trusts it for a session file in the developer's settings. |
-| Kiro CLI | cannot use the gateway (below) | A rule restarts it as `kiro-cli chat --resume`. |
+| Kiro CLI | cannot use the gateway (below) | Kiro CLI reports `kiro-cli chat --agent-engine=v3 --resume-id sess_<uuid>`; a rule trusts it under `/workspace`. |
 
 Claude Code, Pi, Oh My Pi and OpenCode start on `DEFAULT_MODEL` (`sonnet`), and the other CLIs'
 providers use the short names, so a family that moves to a newer model needs no change in the pod.
@@ -373,9 +374,11 @@ login --help` also offers `--license free` (Builder ID), `--license pro --identi
 whoami`. Kiro CLI keeps the sign-in in the `auth_kv` table of
 `~/.local/share/kiro-cli/data.sqlite3`, and the entrypoint links that folder to
 `/workspace/.home/kiro-cli` on S3 Files, so the sign-in survives a stop and start; without it the
-CLI has no model access. Its conversations are kept by folder, and the Rex rule restarts a pane as
-`kiro-cli chat --resume`. Kiro CLI's session locks use hard links, which S3 Files does not
-support, so `~/.kiro/sessions` is on local disk. Kiro CLI 3.x asks "Trust this workspace?" the first
+CLI has no model access. Its conversations are in `~/.kiro/sessions`. Kiro CLI's session locks use
+hard links, which S3 Files does not support, so the entrypoint links that folder into the Rex state
+on local disk (`/data/kiro-sessions`), which is copied to S3 Files when the pod stops and back when
+it starts. Kiro CLI reports `kiro-cli chat --agent-engine=v3 --resume-id sess_<uuid>` for its pane,
+and the Rex rule `kiro` restarts that command. Kiro CLI 3.x asks "Trust this workspace?" the first
 time it opens a folder, and keeps the answer for that exact folder (a parent or the repository root does
 not cover a subfolder), in `~/.kiro/workspace-roots/<hash of the folder path>/permissions.yaml`. That
 folder is local to the pod, so the pod records the answer itself: `image/rex-trust.sh` writes it at
@@ -563,6 +566,7 @@ fd = "10.5.2"
 | [`image/entrypoint.sh`](image/entrypoint.sh) | Restores the Rex state, points each CLI at the gateway, starts sshd and Rex, and saves the state on SIGTERM |
 | [`image/ready.sh`](image/ready.sh) | The readiness probe: Rex answers and sshd accepts connections |
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
+| [`image/opencode-resume.sh`](image/opencode-resume.sh) | Run by the OpenCode resume rule: waits until OpenCode lists a session for the folder, then runs `opencode --continue` |
 | [`image/rex-browser.sh`](image/rex-browser.sh), [`image/pw-mcp.sh`](image/pw-mcp.sh) | At pod start, add the Playwright MCP server and the terminal-browser skill to each coding CLI's configuration; `pw-mcp` is the command that starts the server |
 | [`image/gradle/`](image/gradle/gradle.properties) | Gradle settings that keep its project cache and build directories under `/cache` |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |

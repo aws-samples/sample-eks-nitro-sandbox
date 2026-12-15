@@ -57,8 +57,8 @@ if [[ -d "$SAVED_FROM" ]]; then
 else
   log "no saved state in $SAVED: first start"
 fi
-mkdir -p "$LIVE/rex" "$LIVE/ssh"
-chmod 700 "$LIVE/rex" "$LIVE/ssh"
+mkdir -p "$LIVE/rex" "$LIVE/ssh" "$LIVE/kiro-sessions"
+chmod 700 "$LIVE/rex" "$LIVE/ssh" "$LIVE/kiro-sessions"
 [[ -s "$LIVE/machine-id" ]] || tr -d - </proc/sys/kernel/random/uuid >"$LIVE/machine-id"
 [[ -s "$LIVE/ssh/ssh_host_ed25519_key" ]] || ssh-keygen -q -t ed25519 -N '' -C rex -f "$LIVE/ssh/ssh_host_ed25519_key"
 log "machine-id $(cat /etc/machine-id), host key $(ssh-keygen -lf "$LIVE/ssh/ssh_host_ed25519_key.pub" | cut -d' ' -f2)"
@@ -79,7 +79,7 @@ echo 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$PATH:$HOME/.
 # --- HOME: local, with named configuration and session history kept on S3 Files ---------------
 mkdir -p "$REX_RUNTIME_DIR" "$HOME/.config" "$HOME/.local/share" "$HOME/.codex" \
   "$KEEP/claude" "$KEEP/pi/agent" "$KEEP/omp/agent" "$KEEP/codex/sessions" "$KEEP/opencode" "$KEEP/kiro-cli" \
-  /cache/xdg/omp "$XDG_STATE_HOME/omp" /tmp/kiro-sessions
+  /cache/xdg/omp "$XDG_STATE_HOME/omp"
 # Oh My Pi uses $XDG_CACHE_HOME/omp and $XDG_STATE_HOME/omp only when the folder exists, so they are
 # made here: its caches and its runtime state (run/daemon, where it makes a hard link, logs, terminal
 # breadcrumbs) stay on local disk, and only its settings and sessions go to S3 Files.
@@ -115,7 +115,11 @@ link "$KEEP/pi" "$HOME/.pi"                                     # Pi settings an
 link "$KEEP/opencode" "$HOME/.local/share/opencode"            # OpenCode sessions
 link "$KEEP/kiro-cli" "$HOME/.local/share/kiro-cli"            # Kiro CLI sign-in
 link "$KEEP/codex/sessions" "$HOME/.codex/sessions"           # Codex conversations
-mkdir -p "$HOME/.kiro"; link /tmp/kiro-sessions "$HOME/.kiro/sessions"   # its session locks use hard links
+# Kiro CLI's conversations: its session locks use hard links, which S3 Files does not support, so they
+# live in the Rex state ($LIVE, local disk), which is restored at start and saved to S3 Files on SIGTERM.
+# shortcut: saved only on a graceful stop, within SAVE_SECONDS with the rest of the state; move them to
+# S3 Files if Kiro CLI stops using hard links.
+mkdir -p "$HOME/.kiro"; link "$LIVE/kiro-sessions" "$HOME/.kiro/sessions"
 # What the developer sets up or installs, kept on S3 Files: each CLI's skills and settings, the
 # developer's own shell files and SSH files, and the folders the install tools write to. Each CLI's
 # generated files (below) are written into these, never over what the developer put there.

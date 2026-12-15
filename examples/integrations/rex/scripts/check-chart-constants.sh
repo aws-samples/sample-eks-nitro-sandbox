@@ -59,7 +59,7 @@ done
 
 # 5. Kiro CLI stays in the image, with its sign-in kept on S3 Files: the Dockerfile installs it pinned and
 # checked, the entrypoint links its data folder (the sign-in is in data.sqlite3 there) under the
-# developer's settings, and init.lua restarts it as `kiro-cli chat --resume`.
+# developer's settings, and init.lua has a rule that resumes it (section 11).
 df="$DIR/image/Dockerfile"; ep="$DIR/image/entrypoint.sh"
 grep -q '^ARG KIRO_CLI_VERSION=' "$df" && grep -q 'sha256sum -c' "$df" && grep -q 'install .*/usr/local/bin/' "$df" &&
   grep -q 'kiro-cli --version' "$df" || fail "the Dockerfile no longer installs a pinned, checked kiro-cli into /usr/local/bin"
@@ -67,7 +67,6 @@ grep -q '^ARG KIRO_CLI_SHA256_AMD64=[0-9a-f]\{64\}$' "$df" && grep -q '^ARG KIRO
   fail "the Dockerfile has no SHA-256 for kiro-cli on both architectures"
 grep -q 'link "\$KEEP/kiro-cli" "\$HOME/.local/share/kiro-cli"' "$ep" ||
   fail "the entrypoint no longer links kiro-cli's data folder to \$KEEP/kiro-cli"
-grep -q '"kiro-cli", "chat", "--resume"' "$DIR/image/init.lua" || fail "init.lua has no rule that resumes kiro-cli"
 # 6. Codex's folder trust: rex-trust.sh at pod start adds one trusted [projects] table per folder.
 scratch2="$scratch/codex"; mkdir -p "$scratch2/home/.codex" "$scratch2/ws/repo/.git" "$scratch2/cl"
 : >"$scratch2/home/.codex/config.toml"
@@ -216,5 +215,58 @@ for h in a b c; do for _ in 1 2; do HOME="$scratch5/$h" bash "$DIR/image/rex-kir
 grep -q '^COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/$' "$df" && grep -q '^/opt/rex/rex-kiro-engine.sh ' "$ep" ||
   fail "the Dockerfile does not ship rex-kiro-engine.sh or the entrypoint does not run it"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files"
+
+# 11. Resume rules for Kiro CLI and OpenCode (rules in image/init.lua, wrapper image/opencode-resume.sh).
+# Kiro CLI reports `kiro-cli chat --agent-engine=v3 --resume-id sess_<uuid>`: the `kiro` rule must name that
+# command word for word and take only a sess_ ID, and no rule may name plain `kiro-cli chat` (Rex trusted the report under
+# that rule and restarted a new conversation). OpenCode's rule must run /opt/rex/opencode-resume, which waits until
+# `opencode session list` shows a session, then runs `opencode --continue`, and falls back to plain `opencode`
+# after OPENCODE_RESUME_WAIT seconds. Each check also runs on a copy with one mistake put in, which must fail.
+init_ok() {  # init_ok <init.lua>
+  local f="$1"
+  grep -qF 'rex.set("resume.trust.kiro", {' "$f" &&
+    grep -qF 'command = { "kiro-cli", "chat", "--agent-engine=v3", "--resume-id", rex.match.uuid { prefix = "sess_" } },' "$f" &&
+    ! grep -qF 'command = { "kiro-cli", "chat" },' "$f" &&
+    grep -qF 'run     = { "/opt/rex/opencode-resume" },' "$f"
+}
+wrapper_ok() {  # wrapper_ok <script>: 0 when it behaves; the stub opencode records how it was run
+  local w="$1" d; d="$(mktemp -d "$scratch/ocr.XXXXXX")"; mkdir -p "$d/bin"
+  cat >"$d/bin/opencode" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == session ]]; then
+  n=$(( $(cat "$STUB_DIR/n" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$STUB_DIR/n"
+  if (( n > ${STUB_EMPTY_CALLS:-0} )); then echo '[{"id":"ses_x"}]'; else echo '[]'; fi
+  exit 0
+fi
+echo "ran: $*" >"$STUB_DIR/ran"
+STUB
+  chmod +x "$d/bin/opencode"
+  PATH="$d/bin:$PATH" STUB_DIR="$d" STUB_EMPTY_CALLS=2 OPENCODE_RESUME_WAIT=20 bash "$w" >/dev/null 2>&1 || return 1
+  [[ "$(cat "$d/ran")" == "ran: --continue" && "$(cat "$d/n")" == 3 ]] || return 1   # waited out two empty answers
+  rm -f "$d/n" "$d/ran"
+  PATH="$d/bin:$PATH" STUB_DIR="$d" STUB_EMPTY_CALLS=999 OPENCODE_RESUME_WAIT=2 bash "$w" >/dev/null 2>&1 || return 1
+  [[ "$(cat "$d/ran")" == "ran: " ]] || return 1                                     # no session: plain opencode after the bound
+}
+mutate() {  # mutate <file> <sed expression>: prints the path of a mutated copy
+  local m; m="$(mktemp "$scratch/mut.XXXXXX")"; sed "$2" "$1" >"$m"; cmp -s "$1" "$m" && { echo "mutant did not change $1" >&2; return 1; }; echo "$m"
+}
+init="$DIR/image/init.lua"; wrap="$DIR/image/opencode-resume.sh"
+init_ok "$init" || fail "init.lua lacks the kiro rule (sess_ ID, --agent-engine kept) or the OpenCode wrapper run"
+wrapper_ok "$wrap" || fail "opencode-resume.sh does not wait for a listed session before --continue, or does not fall back to plain opencode"
+for e in 's/prefix = "sess_"/prefix = "x_"/' 's/"--agent-engine=v3", //' 's#/opt/rex/opencode-resume#opencode#' \
+    '$a rex.set("resume.trust.kiro-continue", {\n  command = { "kiro-cli", "chat" },\n})'; do
+  m="$(mutate "$init" "$e")" || { fail "mutant $e is stale"; continue; }
+  ! init_ok "$m" || fail "init.lua mutant not caught: $e"
+done
+for e in 's/length > 0/length >= 0/' 's/exec opencode --continue/exec opencode/' 's/(( SECONDS < deadline )) ||/true ||/'; do
+  m="$(mutate "$wrap" "$e")" || { fail "mutant $e is stale"; continue; }
+  ! timeout 15 bash -c "$(declare -f wrapper_ok); scratch='$scratch'; wrapper_ok '$m'" || fail "opencode-resume.sh mutant not caught: $e"
+done
+grep -q '^COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume$' "$df" || fail "the Dockerfile does not ship opencode-resume.sh as /opt/rex/opencode-resume"
+# Kiro CLI's conversations are in the Rex state, which the entrypoint restores at start and saves on SIGTERM,
+# not in /tmp, which a restart empties.
+grep -qxF 'mkdir -p "$HOME/.kiro"; link "$LIVE/kiro-sessions" "$HOME/.kiro/sessions"' "$ep" && ! grep -q '/tmp/kiro-sessions' "$ep" ||
+  fail "the entrypoint does not keep ~/.kiro/sessions in the Rex state (LIVE/kiro-sessions)"
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files"
 exit $rc

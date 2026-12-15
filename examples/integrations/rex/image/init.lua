@@ -34,17 +34,21 @@ rex.set("resume.trust.codex-resumed", {
   dir     = "/workspace",
   detect  = true,
 })
+-- OpenCode's rule runs a wrapper that waits until the background service lists the folder's session,
+-- then runs `opencode --continue` (see opencode-resume.sh).
 rex.set("resume.trust.opencode-continue", {
   command = { "opencode" },
   flags   = { ["--continue"] = "drop" },
-  run     = { "opencode", "--continue" },
+  run     = { "/opt/rex/opencode-resume" },
   dir     = "/workspace",
   detect  = true,
 })
-rex.set("resume.trust.kiro-continue", {
-  command = { "kiro-cli", "chat" },
-  flags   = { ["--resume"] = "drop" },
-  run     = { "kiro-cli", "chat", "--resume" },
+-- Kiro CLI on V3 reports its own session, as `kiro-cli chat --agent-engine=v3 --resume-id sess_<uuid>`
+-- (rex-kiro-engine.sh sets the engine), as soon as it starts. The rule names that command word for word,
+-- the engine included: a report that does not start with a rule's command words gets no_rule. There is
+-- deliberately no rule for plain `kiro-cli chat`: Rex trusted the report under that one instead and
+-- restarted a new conversation. The conversations are kept in the Rex state (entrypoint.sh).
+rex.set("resume.trust.kiro", {
+  command = { "kiro-cli", "chat", "--agent-engine=v3", "--resume-id", rex.match.uuid { prefix = "sess_" } },
   dir     = "/workspace",
-  detect  = true,
 })

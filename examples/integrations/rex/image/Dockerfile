@@ -183,6 +183,7 @@ COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh rex-browser.sh /opt/rex/
 COPY --chmod=0755 pw-mcp.sh /opt/rex/pw-mcp
 COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/
+COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume
 COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
 RUN ln -s claude /opt/rex/shims/kiro-cli
 COPY --chmod=0644 gradle/ /opt/rex/gradle/
