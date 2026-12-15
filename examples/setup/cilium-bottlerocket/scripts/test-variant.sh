@@ -23,7 +23,7 @@ fresh() {
   cp -r "$SAMPLE_DIR_REAL/variant" "$d/overlay"
   C="$d/clone" L="$d/sources.lock" O="$d/overlay"
 }
-apply() { local log="$1"; shift; run_real "$log" python3 "$RV" apply --clone "$C" --overlay "$O" --lock "$L" "$@"; }
+apply() { local log="$1"; shift; run_real "$log" python3 "$RV" apply --clone "$C" --overlay "$O" --lock "$L" --arch "${NODE_ARCH:-amd64}" "$@"; }
 gitc() { git -C "$C" -c user.name=offline-test -c user.email=offline-test@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
 
 echo "== 1/4 apply: the good overlay ===================================================="
@@ -49,6 +49,61 @@ if [[ -n "${CB_TESTS_BOTTLEROCKET_CLONE:-}" && -d "$CB_TESTS_BOTTLEROCKET_CLONE/
   apply "$WORK/upstream.log" --slots 58
   check "ACCEPT apply on a copy of the real bottlerocket v1.70.0 clone (CB_TESTS_BOTTLEROCKET_CLONE)" 0 "$RC" "$WORK/upstream.log" ' registrations=5 ok$'
 fi
+
+# The architecture of the run (#310): the same variant for arm64, from the arm64 blocks of the lock
+# and the Cargo.arm64.toml of the package, and a lock the strict parser of runtime_verify.py refuses.
+fresh arm; NODE_ARCH=arm64 apply "$WORK/arm.log" --slots 58
+check "ACCEPT apply for arm64: the arm64 blocks of the lock equal the SHA-512 values of Cargo.arm64.toml, which becomes the package's Cargo.toml" 0 "$RC" \
+  "$WORK/arm.log" '^register-variant variant=aws-k8s-1.36-nitro-sandbox slots=58 os_image_gib=[0-9]+ registrations=5 ok$'
+grep -q 'aarch64/nitro-sandboxes-runtime' "$WORK/arm/clone/packages/nitro-sandbox/Cargo.toml" && [[ ! -e "$WORK/arm/clone/packages/nitro-sandbox/Cargo.arm64.toml" ]]
+check "  ... and the clone's package has the aarch64 URL and no second Cargo file" 0 $? "$WORK/arm.log"
+fresh archbad; apply "$WORK/archbad.log" --slots 58 --arch sparc
+check "REJECT --arch sparc" 1 "$RC" "$WORK/archbad.log" '^ERROR: E_NODE_ARCH: --arch must be amd64 or arm64'
+fresh x86onarm; cp "$O/packages/nitro-sandbox/Cargo.toml" "$O/packages/nitro-sandbox/Cargo.arm64.toml"; NODE_ARCH=arm64 apply "$WORK/x86onarm.log" --slots 58
+check "REJECT arm64 with the x86_64 Cargo file (its SHA-512 values are not the arm64 blocks')" 1 "$RC" "$WORK/x86onarm.log" '^ERROR: E_PACKAGE_FILES: '
+fresh extdup; python3 - "$O/packages/nitro-sandbox/Cargo.arm64.toml" <<'PY'
+import sys
+p = sys.argv[1]
+t = open(p).read()
+tag = "[[package.metadata.build-package.external-files]]"
+b = tag + t.split(tag)[1].split("\n\n")[0].split("\n[")[0]
+open(p, "w").write(t.rstrip("\n") + "\n\n" + b.rstrip("\n") + "\n")
+PY
+NODE_ARCH=arm64 apply "$WORK/extdup.log" --slots 58
+check "REJECT arm64 when Cargo.arm64.toml lists one external file twice" 1 "$RC" "$WORK/extdup.log" '^ERROR: E_PACKAGE_FILES: external-files path .* is listed twice'
+fresh lockdup; python3 - "$L" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+b = [x for x in t.split("\n\n") if x.startswith("id=firecracker\n") and "arch=amd64" in x][0]
+open(sys.argv[1], "w").write(t.rstrip("\n") + "\n\n" + b.rstrip("\n") + "\n")
+PY
+apply "$WORK/lockdup.log" --slots 58
+check "REJECT a lock with a repeated id for the architecture of the run" 1 "$RC" "$WORK/lockdup.log" '^ERROR: E_LOCK_FILE: firecracker twice for amd64'
+fresh locknoarch; python3 - "$L" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+open(sys.argv[1], "w").write(t.rstrip("\n") + "\n\nid=extra\nkind=sidecar-file\nref=x\nsource=https://example.invalid/x\nstatus=available\n")
+PY
+apply "$WORK/locknoarch.log" --slots 58
+check "REJECT a lock block with no arch=" 1 "$RC" "$WORK/locknoarch.log" '^ERROR: E_LOCK_FILE: extra: a block has no arch='
+fresh lockbadarch; sed -i '0,/^arch=amd64$/s//arch=amr64/' "$L"; apply "$WORK/lockbadarch.log" --slots 58
+check "REJECT a lock block with a misspelled arch=" 1 "$RC" "$WORK/lockbadarch.log" '^ERROR: E_LOCK_FILE: .*arch=amr64'
+# One architecture never reads the other's Bottlerocket source pin: the arm64 block pins another commit.
+dual_source() { python3 - "$L" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+b = [x for x in t.split("\n\n") if x.startswith("id=bottlerocket-source\n")][0]
+amd = b.replace("arch=all", "arch=amd64")
+arm = b.replace("arch=all", "arch=arm64")
+import re
+arm = re.sub(r"(?m)^commit=.*$", "commit=" + "a" * 40, arm)
+open(sys.argv[1], "w").write(t.replace(b, amd + "\n\n" + arm))
+PY
+}
+fresh dualsrc; dual_source; NODE_ARCH=amd64 apply "$WORK/dualsrc-amd.log" --slots 58
+check "ACCEPT apply for amd64 with an arm64 source pin of another commit in the lock (the amd64 block is the one read)" 0 "$RC" "$WORK/dualsrc-amd.log" ' ok$'
+fresh dualsrc2; dual_source; NODE_ARCH=arm64 apply "$WORK/dualsrc-arm.log" --slots 58
+check "REJECT apply for arm64 when the arm64 source block pins a commit that the clone is not at" 1 "$RC" "$WORK/dualsrc-arm.log" '^ERROR: E_CLONE_COMMIT: the clone is not at a{40}'
 
 echo "== 2/4 apply: inputs, clone and variant =========================================="
 for s in 0 251 abc 058; do
@@ -82,7 +137,7 @@ sed -i "s/^commit=[0-9a-f]\{40\}$/commit=$(gitc rev-parse HEAD)/" "$L"; gitc tag
 sed -i "s/^tag_object=[0-9a-f]\{40\}$/tag_object=$(gitc rev-parse refs/tags/v1.70.0)/" "$L"
 apply "$WORK/readme.log" --slots 58
 check "REJECT a registration that does not match exactly once (README.md)" 1 "$RC" "$WORK/readme.log" '^ERROR: E_EDIT: README.md'
-fresh noread; run_real "$WORK/noread.log" python3 "$RV" apply --clone "$C" --overlay "$WORK/noread/missing" --lock "$L" --slots 58
+fresh noread; run_real "$WORK/noread.log" python3 "$RV" apply --clone "$C" --overlay "$WORK/noread/missing" --lock "$L" --slots 58 --arch amd64
 check "REJECT an overlay that cannot be read, as could not check (exit 2)" 2 "$RC" "$WORK/noread.log" '^ERROR: E_READ: '
 
 echo "== 3/4 apply: the package digests (E_PACKAGE_FILES) ========================"
@@ -133,6 +188,17 @@ s/^version = 3$/version = 4/|REJECT a Cargo.lock whose version line changed
 $a\\n[[package]]\nname = "gamma"\nversion = "0.1.0"|REJECT a Cargo.lock that adds a third crate
 /^name = "nitro-sandbox"$/a source = "registry+https://github.com/rust-lang/crates.io-index"|REJECT a new crate with a registry source
 CASES
+# Two versions of one crate (Cargo.lock allows it): a change to the first one, and a registry crate named like a new one.
+printf '# header\nversion = 3\n\n[[package]]\nname = "dup"\nversion = "1.0.0"\n\n[[package]]\nname = "dup"\nversion = "2.0.0"\n' > "$WORK/lock/dbefore"
+{ cat "$WORK/lock/dbefore"; printf '\n[[package]]\nname = "aws-k8s-1_36-nitro-sandbox"\nversion = "0.1.0"\n\n[[package]]\nname = "nitro-sandbox"\nversion = "0.1.0"\n'; } > "$WORK/lock/dafter"
+run_real "$WORK/cl-dok.log" python3 "$RV" check-lock "$WORK/lock/dbefore" "$WORK/lock/dafter"
+check "ACCEPT a Cargo.lock with two versions of one crate, both kept" 0 "$RC" "$WORK/cl-dok.log" ' ok$'
+sed 's/^version = "1.0.0"$/version = "1.0.1"/' "$WORK/lock/dafter" > "$WORK/lock/dbad"
+run_real "$WORK/cl-dbad.log" python3 "$RV" check-lock "$WORK/lock/dbefore" "$WORK/lock/dbad"
+check "REJECT a change to the first of two same-name packages" 1 "$RC" "$WORK/cl-dbad.log" '^ERROR: E_LOCK_CHANGED: '
+{ cat "$WORK/lock/dbefore"; printf '\n[[package]]\nname = "nitro-sandbox"\nversion = "9.9.9"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n\n[[package]]\nname = "aws-k8s-1_36-nitro-sandbox"\nversion = "0.1.0"\n\n[[package]]\nname = "nitro-sandbox"\nversion = "0.1.0"\n'; } > "$WORK/lock/dreg"
+run_real "$WORK/cl-dreg.log" python3 "$RV" check-lock "$WORK/lock/dbefore" "$WORK/lock/dreg"
+check "REJECT a registry crate named nitro-sandbox added before the local one" 1 "$RC" "$WORK/cl-dreg.log" '^ERROR: E_LOCK_CHANGED: '
 { cat "$WORK/lock/after"; printf '\n[[package]]\nversion = "1"\n'; } > "$WORK/lock/noname"
 run_real "$WORK/cl-noname.log" python3 "$RV" check-lock "$WORK/lock/before" "$WORK/lock/noname"
 check "REJECT a Cargo.lock package block with no name, as could not check (exit 2)" 2 "$RC" "$WORK/cl-noname.log" '^ERROR: E_LOCK_FILE: '

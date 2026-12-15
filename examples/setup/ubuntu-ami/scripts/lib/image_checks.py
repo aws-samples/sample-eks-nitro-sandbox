@@ -17,6 +17,7 @@ Exit 0 when the file holds, 1 with a FAIL line naming what is wrong. Raises Chec
 bare `assert`, which `python3 -O` would remove). Needs Python 3.11+ (tomllib).
 """
 import os
+import re
 import shlex
 import sys
 
@@ -197,9 +198,10 @@ def eif_kernel_release(data):
     The public EIF layout, big-endian: magic b".eif", version u16, flags u16, default_mem u64,
     default_cpus u64, reserved u16, num_sections u16, then 32 u64 section offsets and 32 u64
     section sizes. Each section starts with section_type u16, flags u16, section_size u64; type 1
-    is the kernel, a bzImage. Its setup header (magic b"HdrS" at 0x202) holds at 0x20E the offset,
-    less 0x200, of the kernel version string, "<release> (<builder>) #1 ..."; the release is its
-    first word."""
+    is the kernel. On x86_64 it is a bzImage: its setup header (magic b"HdrS" at 0x202) holds at 0x20E
+    the offset, less 0x200, of the kernel version string, "<release> (<builder>) #1 ..."; the release is
+    its first word. On arm64 it is an uncompressed Image: the release is the first word of its
+    "Linux version <release> (<builder>) ..." banner."""
     import struct
     require(len(data) >= 540 and data[:4] == b".eif", "latest.eif is not an Enclave Image File (no .eif magic)")
     nsec = struct.unpack(">H", data[26:28])[0]
@@ -214,7 +216,15 @@ def eif_kernel_release(data):
             kernels.append(data[o + 12:o + 12 + size])
     require(len(kernels) == 1, f"latest.eif has {len(kernels)} kernel sections, expected 1")
     k = kernels[0]
-    require(len(k) > 0x210 and k[0x202:0x206] == b"HdrS", "latest.eif's kernel section has no bzImage setup header")
+    if k[56:60] == b"ARMd":
+        # arm64: an uncompressed Image (magic "ARM\x64" at 0x38); it has no setup header, so the
+        # release is the word after the first "Linux version " banner string in the image.
+        i = k.find(b"Linux version ")
+        require(i >= 0, "latest.eif's arm64 kernel image has no 'Linux version' banner")
+        words = k[i + 14:i + 14 + 256].split(b"\0", 1)[0].decode("ascii", "replace").split()
+        require(words and re.match(r"^\d+\.\d+\.\d+\S*$", words[0]), "latest.eif's arm64 kernel banner has no release")
+        return words[0]
+    require(len(k) > 0x210 and k[0x202:0x206] == b"HdrS", "latest.eif's kernel section has no bzImage setup header or arm64 Image header")
     ptr = struct.unpack("<H", k[0x20E:0x210])[0] + 0x200
     require(ptr < len(k), "latest.eif's kernel version pointer is past the end of its kernel section")
     words = k[ptr:ptr + 256].split(b"\0", 1)[0].decode("ascii", "replace").split()

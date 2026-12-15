@@ -22,6 +22,60 @@ global_settings:
   # UID, the poller and autoscaler, and destination pods with no policy of their own.
   # ---------------------------------------------------------------------------------------
   suppressions:
+    # strands-stash: the image is a placeholder filled in at apply time with a fixed tag; the sample ships
+    # no network policy (AGENTS.md, Security rules).
+    - rule_id: CKV_K8S_14
+      path: 'examples/ai-agents/strands-stash/deploy/pod.yaml'
+      reason: 'Image is a placeholder filled in at apply time with a fixed content-hash tag shown on the page'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_14
+      path: 'examples/ai-agents/strands-stash/deploy/session-pod.yaml'
+      reason: 'Image is a placeholder filled in at apply time with the same fixed content-hash tag as deploy/pod.yaml'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/ai-agents/strands-stash/deploy/session-pod.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_14
+      path: 'examples/ai-agents/strands-stash/deploy/ordinary-pod.yaml'
+      reason: 'Image is a placeholder filled in at apply time with a fixed content-hash tag shown on the page'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/ai-agents/strands-stash/deploy/ordinary-pod.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_14
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'Image is a placeholder filled in at apply time with a fixed content-hash tag shown on the page'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_16
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'Strands Box creates its own namespaces and mounts its own /proc, which the sandbox guest allows only to a privileged container; the pod runs only inside runtimeClassName isolated-sandbox, and the page states this tradeoff'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_20
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'The privileged Box container permits escalation inside the sandbox guest; the page does not claim a hardened container, and the agent runs inside Box'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_28
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'The privileged container keeps NET_RAW inside the sandbox guest; minimum capabilities for Box are not established and the page says so'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_37
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'The privileged container keeps its capabilities inside the sandbox guest; the page documents this outer-container tradeoff'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_31
+      path: 'examples/ai-agents/strands-stash/deploy/box-pod.yaml'
+      reason: 'The guest has no outer seccomp profile for this container; Box applies its own filter to the agent. Not valid for an ordinary privileged pod'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/ai-agents/strands-stash/deploy/pod.yaml'
+      reason: 'A new sample ships no network policy (AGENTS.md, Security rules); the page links the network-policy sample'
+      expiration: '2027-12-31'
     # Reviewed Box process launches and synthetic credential-path fixture.
     - rule_id: B404
       path: "examples/subagent-security/strands-box/scripts/local_driver.py"
@@ -155,6 +209,10 @@ global_settings:
       reason: 'setup.sh renders .metadata.namespace from $NAMESPACE before apply'
       expiration: '2027-12-31'
     - rule_id: CKV_K8S_21
+      path: 'examples/policy/cedar-policy/deploy/deployment.yaml'
+      reason: 'replicas.sh renders .metadata.namespace from $NAMESPACE before apply'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_21
       path: 'examples/storage/ebs/deploy/*.yaml'
       reason: 'setup.sh and the page apply every manifest with -n "$NAMESPACE"'
       expiration: '2027-12-31'
@@ -178,6 +236,10 @@ global_settings:
     - rule_id: CKV2_K8S_6
       path: 'examples/policy/cedar-policy/deploy/pod.yaml'
       reason: 'Network-isolated: no network to restrict (AGENTS.md, Security rules)'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/policy/cedar-policy/deploy/deployment.yaml'
+      reason: 'Confidential replicas keep their network, as a workload that reaches KMS would; the blueprint ships no network policy (AGENTS.md, Security rules)'
       expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
       path: 'examples/storage/ebs/deploy/statefulset-ebs.yaml'
@@ -333,6 +395,14 @@ global_settings:
     - rule_id: CKV_K8S_9
       path: 'examples/policy/cedar-policy/deploy/pod.yaml'
       reason: 'Idle pod driven by kubectl exec to show the Cedar policy decision; a probe gates nothing'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_8
+      path: 'examples/policy/cedar-policy/deploy/deployment.yaml'
+      reason: 'Idle replicas (sleep) that only log their hostname; a probe gates nothing, and the policy refuses exec probes'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_9
+      path: 'examples/policy/cedar-policy/deploy/deployment.yaml'
+      reason: 'Idle replicas (sleep) that only log their hostname; a probe gates nothing, and the policy refuses exec probes'
       expiration: '2027-12-31'
     - rule_id: CKV_K8S_8
       path: 'examples/agent-sandbox/brain-and-hands/deploy/brain.yaml'
@@ -568,6 +638,36 @@ global_settings:
     - rule_id: CKV_K8S_9
       path: 'examples/ci-cd/docker-builds/deploy/pod-ordinary.yaml'
       reason: 'Ordinary contrast pod (no runtime class, no privileges) for the node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      expiration: '2027-12-31'
+    - rule_id: CKV2_K8S_6
+      path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_22
+      path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_29
+      path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_40
+      path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_8
+      path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      expiration: '2027-12-31'
+    - rule_id: CKV_K8S_9
+      path: 'examples/integrations/rex/deploy/pod-ordinary.yaml'
+      reason: 'Ordinary contrast pod (no runtime class, no privileges) for the Step 3 node comparison; plain on purpose (pod-ordinary.yaml:1-2)'
+      expiration: '2027-12-31'
+    - rule_id: SECRET-SECRET-KEYWORD
+      path: 'examples/integrations/rex/image/entrypoint.sh'
+      line_start: 137
+      line_end: 137
+      reason: 'apiKey "not-a-key" is a placeholder the CLI requires; the AI gateway removes the header and signs with its own role (entrypoint.sh:103-108)'
       expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
       path: 'examples/ci-cd/github-actions/deploy/ordinary-pod.yaml'
@@ -1668,26 +1768,32 @@ global_settings:
     # Pinned lines: test fixtures (a fake commit SHA, env-record strings with placeholder values).
     - rule_id: SECRET-HEX-HIGH-ENTROPY-STRING
       path: 'examples/setup/ubuntu-ami/packages/test-inputs.sh'
-      line_start: 308
-      line_end: 308
+      line_start: 309
+      line_end: 309
       reason: 'Fake commit SHA in a test fixture, not a secret'
       expiration: '2027-12-31'
     - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
       path: 'examples/setup/ubuntu-ami/scripts/test-apparmor-checks.sh'
-      line_start: 336
-      line_end: 336
+      line_start: 338
+      line_end: 338
       reason: 'Test fixture: a run-state record of placeholder names, Region and AMI id, not a secret'
       expiration: '2027-12-31'
     - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
       path: 'examples/setup/ubuntu-ami/scripts/test-run-scope.sh'
-      line_start: 792
-      line_end: 792
+      line_start: 810
+      line_end: 810
       reason: 'Test fixture: a run-state record of placeholder names and Region, not a secret'
       expiration: '2027-12-31'
     - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
+      path: 'examples/setup/ubuntu-ami/scripts/test-run-scope.sh'
+      line_start: 844
+      line_end: 844
+      reason: 'Test fixture: a run-state record line with a placeholder cluster name, not a secret'
+      expiration: '2027-12-31'
+    - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
       path: 'examples/setup/ubuntu-ami/scripts/test-setup-flow.sh'
-      line_start: 431
-      line_end: 431
+      line_start: 480
+      line_end: 480
       reason: 'Test fixture: a run-state record of placeholder names and Region, not a secret'
       expiration: '2027-12-31'
     - rule_id: SECRET-HEX-HIGH-ENTROPY-STRING

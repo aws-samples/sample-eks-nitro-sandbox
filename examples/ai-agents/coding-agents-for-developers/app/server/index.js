@@ -16,7 +16,7 @@ import { displayName, isSessionName } from "./names.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(__dirname, "..", "public");
-const PORT = 8080;
+const PORT = Number(process.env.PORT) || 8080; // PORT is set only by test/oversize-frame.test.mjs
 const CLIS = (process.env.AGENT_CLIS || "").split(",").map((s) => s.trim()).filter(Boolean);
 
 const json = (res, code, body) => {
@@ -141,6 +141,11 @@ const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 1 << 20 });
 const PENDING_MAX = 64 * 1024;
 const PENDING_MIN = 64; // at most PENDING_MAX / PENDING_MIN (1024) queued messages
 wss.on("connection", async (ws, req) => {
+  // Without an error listener, ws's error event (a frame over maxPayload, a protocol error,
+  // a reset) is unhandled and ends the whole process, every session with it. ws closes this
+  // socket by itself (1009 for an oversize frame) and then emits close, which releases the
+  // terminal below. Registered first, so no early return can leave the socket without one.
+  ws.on("error", (e) => console.error(`browser socket: ${e?.message || e}`));
   const url = new URL(req.url, "http://localhost");
   const session = url.searchParams.get("session");
   // No pane means the agent; one value must be exactly "agent" or "shell". An empty or

@@ -143,12 +143,17 @@ def image_maps(im):
     return ebs
 
 
+EC2_ARCH = {"amd64": "x86_64", "arm64": "arm64"}
+
+
 def cmd_image(a):
     slots_arg(a)
+    arch = os.environ.get("NODE_ARCH") or "amd64"
+    need(arch in EC2_ARCH, "E_NODE_ARCH", f"NODE_ARCH must be amd64 or arm64, got {arch!r}")
     im = one(load(a.images), "Images", "E_IMAGE_COUNT")
     expect = [
         ("ImageId", a.ami, "E_IMAGE_ID"), ("State", "available", "E_IMAGE_STATE"),
-        ("Public", False, "E_IMAGE_PUBLIC"), ("Architecture", "x86_64", "E_IMAGE_ARCHITECTURE"),
+        ("Public", False, "E_IMAGE_PUBLIC"), ("Architecture", EC2_ARCH[arch], "E_IMAGE_ARCHITECTURE"),
         ("VirtualizationType", "hvm", "E_IMAGE_VIRTUALIZATION"), ("EnaSupport", True, "E_IMAGE_ENA"),
         ("SriovNetSupport", "simple", "E_IMAGE_SRIOV"), ("ImdsSupport", "v2.0", "E_IMAGE_IMDS"),
         ("RootDeviceName", "/dev/xvda", "E_IMAGE_ROOT"), ("RootDeviceType", "ebs", "E_IMAGE_ROOT"),

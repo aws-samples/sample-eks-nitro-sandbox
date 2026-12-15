@@ -84,8 +84,14 @@ world_reset; unset RUN_ID; config_set 'SANDBOX_INSTANCE_TYPE="m8i.large"'
 setup "$WORK/pre-enclave.log" --stop-after preflight
 check "REJECT a sandbox instance type without Nitro Enclaves support (m8i.large)" 1 "$RC" "$WORK/pre-enclave.log" '^ERROR: E_ENCLAVE_TYPE: m8i.large does not support Nitro Enclaves'
 world_reset; unset RUN_ID
-FAKE_FAIL='aws|ec2 describe-instance-types||RequestLimitExceeded' setup "$WORK/pre-enclave-read.log" --stop-after preflight
+FAKE_FAIL='aws|ec2 describe-instance-types||RequestLimitExceeded||3' setup "$WORK/pre-enclave-read.log" --stop-after preflight
 check "REJECT preflight when the instance type cannot be read" 1 "$RC" "$WORK/pre-enclave-read.log" '^ERROR: E_ENCLAVE_TYPE: could not read'
+world_reset; unset RUN_ID
+FAKE_FAIL='aws|ec2 describe-instance-types||RequestLimitExceeded' setup "$WORK/pre-arch-read.log" --stop-after preflight
+check "REJECT preflight when the architecture of an instance type cannot be read (fails closed)" 1 "$RC" "$WORK/pre-arch-read.log" '^ERROR: E_ARCH_TYPE: could not read m8i.xlarge \(SYSTEM_INSTANCE_TYPE\)'
+world_reset; unset RUN_ID; config_set 'SANDBOX_INSTANCE_TYPE="m8x.xlarge"'
+setup "$WORK/pre-arch.log" --stop-after preflight
+check "REJECT a sandbox type whose name looks amd64 but that EC2 lists as arm64 (m8x.xlarge), before anything is created" 1 "$RC" "$WORK/pre-arch.log" "^ERROR: E_ARCH_TYPE: SANDBOX_INSTANCE_TYPE=m8x.xlarge supports 'arm64', but NODE_ARCH=amd64 needs x86_64"
 # A malformed CLUSTER_NAME stops preflight first: before the Packer tool check, any AWS call
 # (the caller account read among them) and the run folder of reserve_run.
 world_reset; unset RUN_ID; rm -rf "$CB_RUN_DIR/runs" "$CB_RUN_DIR/current-run" "$WORK/ami-stub-name.log"; config_set 'CLUSTER_NAME="Bad_Name"'
@@ -107,6 +113,11 @@ setup "$WORK/cl-slots.log" --stop-after cluster
 check "REJECT a resume whose config has SANDBOX_SLOTS=57 when the run recorded 58" 1 "$RC" "$WORK/cl-slots.log" \
   '^ERROR: E_SANDBOX_SLOTS: run .* uses SANDBOX_SLOTS=58, but the config has SANDBOX_SLOTS=57; restore 58 in the config, or start a new run$'
 [[ "$(count_calls eksctl)" == 0 ]]; check "  ... before any eksctl call" 0 $? "$WORK/cl-slots.log"
+restore preflight; config_set 'BUILD_INSTANCE_TYPE="m8x.xlarge"'
+setup "$WORK/cl-archtype.log" --stop-after cluster
+check "REJECT a resume that changed only BUILD_INSTANCE_TYPE to a type that EC2 lists as arm64 (m8x.xlarge)" 1 "$RC" "$WORK/cl-archtype.log" \
+  "^ERROR: E_ARCH_TYPE: BUILD_INSTANCE_TYPE=m8x.xlarge supports 'arm64', but NODE_ARCH=amd64 needs x86_64"
+[[ "$(count_calls eksctl)" == 0 ]]; check "  ... before any eksctl call" 0 $? "$WORK/cl-archtype.log"
 restore preflight
 FAKE_FAIL='eksctl|create cluster||AlreadyExistsException' setup "$WORK/cl-create.log" --stop-after cluster
 check "REJECT a failed eksctl create cluster" 1 "$RC" "$WORK/cl-create.log" '^ERROR: E_CLUSTER_CREATE: eksctl create cluster failed; read the events of stack eksctl-cb-offline-test-cluster'
@@ -282,7 +293,7 @@ setup "$WORK/mp-zero.log" --stop-after system-node
 grep -qx 'ERROR: E_DERIVE_MAX_PODS: NetworkInfo.MaximumNetworkInterfaces is 0, want more than 0' "$WORK/mp-zero.log"
 check "REJECT MaximumNetworkInterfaces 0" 1 $(( RC + $? )) "$WORK/mp-zero.log" '^ERROR: E_MAX_PODS: could not derive max-pods of the system node from m8i\.xlarge'
 sysnode_world
-FAKE_FAIL='aws|ec2 describe-instance-types||UnauthorizedOperation' setup "$WORK/mp-read.log" --stop-after system-node
+FAKE_FAIL='aws|ec2 describe-instance-types||UnauthorizedOperation||3' setup "$WORK/mp-read.log" --stop-after system-node
 check "REJECT a describe-instance-types read that fails" 1 "$RC" "$WORK/mp-read.log" '^ERROR: E_MAX_PODS: could not derive max-pods of the system node from m8i\.xlarge'
 [[ "$(count_calls eksctl 'create nodegroup')" == 0 ]]; check "  ... and no node group was created" 0 $? "$WORK/mp-read.log"
 for group in SYSTEM SANDBOX; do

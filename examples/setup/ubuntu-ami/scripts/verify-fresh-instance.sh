@@ -33,7 +33,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${AMI_ID:?set AMI_ID to the sanitized AMI to verify}"
 : "${SECURITY_GROUP_ID:?set SECURITY_GROUP_ID to the build security group (no inbound rules)}"
 : "${SUBNET_ID:?set SUBNET_ID to a private build subnet}"
-require_run_id   # names (INSTANCE_PROFILE, VERIFY_NAME) and both run tags come from the run id
+require_recorded_run   # the run's record and account; names (INSTANCE_PROFILE, VERIFY_NAME) and both run tags come from the run id
+# The AMI and the security group are the ones setup.sh recorded for this run, before anything is launched.
+require_recorded AMI_ID BUILT_AMI_ID
+require_recorded SECURITY_GROUP_ID SECURITY_GROUP_ID
 
 # The GA build-metadata tags, read from packages/sources.lock now, before anything is launched, so
 # a lock that lacks one stops the run here rather than after the verification. Each is a
@@ -55,7 +58,7 @@ log "launching fresh verification instance $NAME from $AMI_ID"
 # ManagedBy and RunId on the instance and its volume), and that same file is what EC2 receives.
 mkdir -p "$RUN_STATE_DIR"
 SPEC="$RUN_STATE_DIR/verify-instance-launch.json"
-launch_spec render-instance --name "$NAME" --image-id "$AMI_ID" --instance-type "${VERIFY_INSTANCE_TYPE:-m8i.xlarge}" \
+launch_spec render-instance --name "$NAME" --image-id "$AMI_ID" --instance-type "$VERIFY_INSTANCE_TYPE" \
   --profile "$INSTANCE_PROFILE" --security-group "$SECURITY_GROUP_ID" --subnet "$SUBNET_ID" > "$SPEC"
 launch_spec check-instance "$SPEC" || die "the verification instance launch spec $SPEC failed its check"
 instance_id=$(aws ec2 run-instances --region "$AWS_REGION" --cli-input-json "file://$SPEC" --output json \
@@ -108,7 +111,7 @@ VERIFY_STATUS=fail
 
 EVIDENCE="$EVIDENCE_DIR"
 mkdir -p "$EVIDENCE"
-run_remote "verify-image.py" "sudo python3 /usr/local/share/ubuntu-ami-sample/scripts/verify-image.py" \
+run_remote "verify-image.py" "sudo NODE_ARCH=$NODE_ARCH python3 /usr/local/share/ubuntu-ami-sample/scripts/verify-image.py" \
   > "$EVIDENCE/fresh-instance-verify-image.txt"
 cat "$EVIDENCE/fresh-instance-verify-image.txt"
 status_line=$(head -n 1 "$EVIDENCE/fresh-instance-verify-image.txt")
@@ -117,7 +120,7 @@ status_line=$(head -n 1 "$EVIDENCE/fresh-instance-verify-image.txt")
 fresh_containerd=$(grep -o 'containerd [0-9][^"]*in the range this sample is validated on[^"]*' "$EVIDENCE/fresh-instance-verify-image.txt" | head -n 1 || true)
 printf 'FRESH_INSTANCE_CONTAINERD=%q\n' "${fresh_containerd:-<not read>}" >> "$EVIDENCE/run-evidence.env"
 
-run_remote "40-smoke.sh" "sudo bash /usr/local/share/ubuntu-ami-sample/scripts/40-smoke.sh" \
+run_remote "40-smoke.sh" "sudo NODE_ARCH=$NODE_ARCH bash /usr/local/share/ubuntu-ami-sample/scripts/40-smoke.sh" \
   > "$EVIDENCE/fresh-instance-smoke.txt"
 cat "$EVIDENCE/fresh-instance-smoke.txt"
 smoke_line=$(head -n 1 "$EVIDENCE/fresh-instance-smoke.txt")

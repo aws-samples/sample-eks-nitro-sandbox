@@ -7,7 +7,7 @@ run's only when it carries ManagedBy=cilium-bottlerocket-sample and RunId=<run I
 import re
 import sys
 
-from cb_base import (AMI_ID, OWNER_TAG, SYSTEM_AMI_NAME, Unknown, aws, int_setting, is_ours,
+from cb_base import (AMI_ID, OWNER_TAG, Unknown, ec2_arch, system_ami_name, aws, int_setting, is_ours,
                      read_json, require, run_id, setting, state_get, tag_map)
 
 GONE = {
@@ -92,8 +92,8 @@ def cmd_check_system_ami(args):
     images = doc.get("Images", [])
     require(len(images) == 1, f"expected one image {ami}, got {len(images)}")
     img = images[0]
-    checks = {"ImageId": ami, "Name": SYSTEM_AMI_NAME, "ImageOwnerAlias": "amazon", "Public": True,
-              "State": "available", "Architecture": "x86_64"}
+    checks = {"ImageId": ami, "Name": system_ami_name(), "ImageOwnerAlias": "amazon", "Public": True,
+              "State": "available", "Architecture": ec2_arch()}
     wrong = [f"{k}={img.get(k)!r}" for k, v in checks.items() if img.get(k) != v]
     require(not wrong, f"system AMI {ami} is not the stock Bottlerocket v1.70.0 aws-k8s-1.36 image: " + ", ".join(wrong))
     print(f"system AMI {ami}: {img['Name']}, owner alias amazon")
@@ -107,7 +107,7 @@ def cmd_check_sandbox_ami(args):
     require(len(images) == 1, f"expected one image {ami} of this account, got {len(images)}")
     img = images[0]
     tags = tag_map(img.get("Tags", [])) or {}
-    want = {"Architecture": "x86_64", "VirtualizationType": "hvm", "EnaSupport": True, "SriovNetSupport": "simple",
+    want = {"Architecture": ec2_arch(), "VirtualizationType": "hvm", "EnaSupport": True, "SriovNetSupport": "simple",
             "ImdsSupport": "v2.0", "RootDeviceName": "/dev/xvda", "BootMode": "uefi-preferred",
             "State": "available", "Public": False}
     wrong = [f"{k}={img.get(k)!r}" for k, v in want.items() if img.get(k) != v]
@@ -148,7 +148,7 @@ def cmd_check_sandbox_ami(args):
     if len(sdoc.get("Snapshots", [])) != 2:
         wrong.append(f"{len(sdoc.get('Snapshots', []))} snapshots found, want 2")
     require(not wrong, f"sandbox AMI {ami}: " + "; ".join(wrong))
-    print(f"sandbox AMI {ami}: x86_64, hvm, ENA, SR-IOV simple, IMDSv2, uefi-preferred with no UEFI data, "
+    print(f"sandbox AMI {ami}: {ec2_arch()}, hvm, ENA, SR-IOV simple, IMDSv2, uefi-preferred with no UEFI data, "
           f"/dev/xvda and /dev/xvdb gp3, two tagged snapshots, SandboxSlots={tags['SandboxSlots']}")
 
 

@@ -156,6 +156,9 @@ case "${1:-}" in
     [ -s "${2:-}" ] || die "usage: join-nodegroup.sh --check-launch-template <file>"
     launch_spec check-lt "$2"; exit $? ;;
 esac
+# The two check modes above are offline. From here on (the render reads the cluster, and the join
+# creates the launch template and node group), the run's record and AWS account must match.
+check_run_record
 
 # --- Render the user data from the cluster's own endpoint, CA and service CIDR (read only) ------
 cluster_json=$(aws eks describe-cluster --region "$AWS_REGION" --name "$CLUSTER_NAME" --output json) \
@@ -188,11 +191,15 @@ fi
 
 : "${AMI_ID:?set AMI_ID to the fresh-instance-verified AMI}"
 : "${NODE_ROLE_ARN:?set NODE_ROLE_ARN to the EKS node IAM role (EKS worker, ECR pull, VPC CNI, SSM)}"
+# Both must be this run's: the verified AMI its record names, and the node role ARN its iam.env names.
+require_recorded AMI_ID AMI_ID
+__supplied_role="$NODE_ROLE_ARN"; read_node_role_arn
+[ "$__supplied_role" = "$NODE_ROLE_ARN" ] || die "NODE_ROLE_ARN=$__supplied_role is not run $RUN_ID's node role ($NODE_ROLE_ARN, from iam.env); refusing to use it. Nothing was changed."
 read -r -a NODE_SUBNET_ARR <<< "$NODE_SUBNET_IDS"
 [[ "${#NODE_SUBNET_ARR[@]}" -gt 0 ]] || die "NODE_SUBNET_IDS is empty; set it in config.env"
 
 LT_DATA="$RUN_STATE_DIR/nodegroup-launch-template.json"
-launch_spec render-lt --name "$NODEGROUP_NAME" --image-id "$AMI_ID" --instance-type "${NODE_INSTANCE_TYPE:-m8i.xlarge}" \
+launch_spec render-lt --name "$NODEGROUP_NAME" --image-id "$AMI_ID" --instance-type "$NODE_INSTANCE_TYPE" \
   --user-data-file "$USER_DATA_FILE" > "$LT_DATA"
 launch_spec check-lt "$LT_DATA" || die "the launch template data $LT_DATA failed its check"
 
@@ -216,7 +223,7 @@ aws eks create-nodegroup \
   --scaling-config "minSize=${NODE_COUNT:-1},maxSize=${NODE_COUNT:-1},desiredSize=${NODE_COUNT:-1}" \
   --launch-template "id=$lt_id" \
   --taints "key=${TAINT_KEY},value=${TAINT_VALUE},effect=NO_SCHEDULE" \
-  --tags "${TAGS_OWNER_KEY}=${TAGS_OWNER_VALUE},${TAGS_RUN_KEY}=${RUN_ID}" \
+  --tags "${TAGS_OWNER_KEY}=${TAGS_OWNER_VALUE},${TAGS_RUN_KEY}=${RUN_ID}${EXTRA_TAG_KEY:+,${EXTRA_TAG_KEY}=${EXTRA_TAG_VALUE}}" \
   --output json >/dev/null
 
 log "waiting for node group to become ACTIVE (this can take several minutes)"

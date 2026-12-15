@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cedar-replicas
+  # replicas.sh fills in the namespace and the sandbox.amazonaws.com/policy annotation
+  # at apply time. The annotation lives in the pod template, because the pods are
+  # created from the template and nothing on the Deployment's own metadata reaches them.
+  labels:
+    app.kubernetes.io/name: cedar-replicas
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cedar-replicas
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cedar-replicas
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+    spec:
+      runtimeClassName: confidential-sandbox
+      # Every replica gets this hostname, so the policy can pin it exactly. Delete the
+      # line (replicas.sh prefix) and each replica is named after its pod instead.
+      hostname: cedar-replicas
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 0
+      securityContext:
+        runAsUser: 65534
+        runAsGroup: 65534
+        runAsNonRoot: true
+        supplementalGroupsPolicy: Strict
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: main
+          image: public.ecr.aws/amazonlinux/amazonlinux:minimal
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - >-
+              echo "hostname: $(uname -n)";
+              echo "ifaces: $(ls /sys/class/net | tr '\n' ' ')";
+              echo replica-ready;
+              exec sleep 3600
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL

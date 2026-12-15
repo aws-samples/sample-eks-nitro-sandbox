@@ -109,6 +109,7 @@ nav:
   # samples stay under one section (scripts/check-sample-index.sh).
   - AI Agents:
       - Coding agents for developers: ai-agents/coding-agents-for-developers/README.md
+      - Strands Stash: ai-agents/strands-stash/README.md
       - Claude Managed Agents: managed-agents/claude-managed-agents/README.md
       - OpenAI Managed Agents: managed-agents/openai-managed-agents/README.md
   - Subagent security:
@@ -122,6 +123,7 @@ nav:
       - Temporal workflows: integrations/temporal/README.md
       - Istio sidecars: integrations/istio/README.md
       - Coder workspaces: integrations/coder/README.md
+      - Rex terminal server: integrations/rex/README.md
   - CI/CD:
       - Docker builds: ci-cd/docker-builds/README.md
       - GitHub Actions runners: ci-cd/github-actions/README.md

@@ -72,6 +72,8 @@ def main(fx, lock, case="good"):
     if case not in CASES:
         sys.exit(f"fixture_inputs.py: unknown case {case}")
     os.makedirs(fx, exist_ok=True)
+    arch = os.environ.get("NODE_ARCH") or "amd64"   # the lock's blocks are for this architecture
+    machine = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
     lock_dir = os.path.dirname(os.path.abspath(lock))
     url = lambda name: "file://" + os.path.join(os.path.abspath(fx), name)  # noqa: E731
 
@@ -124,17 +126,17 @@ def main(fx, lock, case="good"):
 
     # --- Firecracker --------------------------------------------------------------------------
     fc, jl = b"fixture firecracker\n", b"fixture jailer\n"
-    fct = tgz([("release-vfx-x86_64/firecracker-vfx-x86_64", fc), ("release-vfx-x86_64/jailer-vfx-x86_64", jl)])
-    write("firecracker-vfx-x86_64.tgz", fct)
-    write("firecracker-vfx-x86_64.tgz.sha256.txt", f"{sha(fct)}  firecracker-vfx-x86_64.tgz\n".encode())
+    fct = tgz([(f"release-vfx-{machine}/firecracker-vfx-{machine}", fc), (f"release-vfx-{machine}/jailer-vfx-{machine}", jl)])
+    write(f"firecracker-vfx-{machine}.tgz", fct)
+    write(f"firecracker-vfx-{machine}.tgz.sha256.txt", f"{sha(fct)}  firecracker-vfx-{machine}.tgz\n".encode())
 
     pub_bytes = open(pub, "rb").read()
     archive_pin = sha(archive) if case != "lock-pin-changed" else sha(b"another archive")
     blocks = [
-        dict(id="bottlerocket-source", kind="git-tag", ref="vfixture", source="file:///nonexistent/bottlerocket.git",
+        dict(id="bottlerocket-source", kind="git-tag", ref="vfixture", arch="all", source="file:///nonexistent/bottlerocket.git",
              commit="0" * 40, tag_object="1" * 40, base_variant="aws-k8s-1.36",
              verify="the clone is checked on the builder,\n  not by runtime_verify.py", status="available"),
-        dict(id="runtime-release", kind="signed-archive", ref="fixture", arch="x86_64",
+        dict(id="runtime-release", kind="signed-archive", ref="fixture", arch=arch,
              file="nitro-sandboxes-runtime.tar.gz",
              source=url("nitro-sandboxes-runtime.tar.gz") if case != "download-fails" else url("missing.tar.gz"),
              sha256=archive_pin, sha512=sha512(archive), manifest=url("SHA256SUM"),
@@ -142,27 +144,27 @@ def main(fx, lock, case="good"):
              signature=url("SHA256SUM.sig"), public_key=os.path.basename(pub),
              public_key_sha256=sha(pub_bytes) if case != "wrong-key" else sha(b"another key"),
              install="none", verify="a fixture,\n  signed with a test key", status="available"),
-        dict(id="runtime-shim", kind="archive-member", archive="runtime-release", ref="fixture",
+        dict(id="runtime-shim", kind="archive-member", archive="runtime-release", ref="fixture", arch=arch,
              member="containerd-shim-nitro-sandbox-v2", source="member of runtime-release", sha256=sha(shim),
              install="/usr/bin/containerd-shim-nitro-sandbox-v2 0755", status="available"),
-        dict(id="runtime-shim-logger", kind="archive-member", archive="runtime-release", ref="fixture",
+        dict(id="runtime-shim-logger", kind="archive-member", archive="runtime-release", ref="fixture", arch=arch,
              member="nitro-sandbox-shim-logger-wrapper", source="member of runtime-release", sha256=sha(logger),
              install="/usr/bin/nitro-sandbox-shim-logger-wrapper 0755", status="available"),
-        dict(id="guest-image-eif", kind="sidecar-file", ref="fixture/amd64", arch="amd64", file="nitro-sandbox-guest.eif",
+        dict(id="guest-image-eif", kind="sidecar-file", ref=f"fixture/{arch}", arch=arch, file="nitro-sandbox-guest.eif",
              source=url("nitro-sandbox-guest.eif"), sidecar=url("nitro-sandbox-guest.eif.sha256"), sha256=sha(eif),
              sha512=sha512(eif), install="/usr/share/nitro-sandbox/latest.eif 0644", status="available"),
-        dict(id="guest-image-disk", kind="sidecar-file", ref="fixture/amd64", arch="amd64",
+        dict(id="guest-image-disk", kind="sidecar-file", ref=f"fixture/{arch}", arch=arch,
              file="nitro-sandbox-guest-disk.img", source=url("nitro-sandbox-guest-disk.img"),
              sidecar=url("nitro-sandbox-guest-disk.img.sha256"), sha256=sha(disk), sha512=sha512(disk),
              install="/usr/share/nitro-sandbox/latest-disk.img 0644", status="available"),
-        dict(id="firecracker-release", kind="sidecar-file", ref="vfixture", file="firecracker-vfx-x86_64.tgz",
-             source=url("firecracker-vfx-x86_64.tgz"), sidecar=url("firecracker-vfx-x86_64.tgz.sha256.txt"),
+        dict(id="firecracker-release", kind="sidecar-file", ref="vfixture", arch=arch, file=f"firecracker-vfx-{machine}.tgz",
+             source=url(f"firecracker-vfx-{machine}.tgz"), sidecar=url(f"firecracker-vfx-{machine}.tgz.sha256.txt"),
              sha256=sha(fct), sha512=sha512(fct), install="none", status="available"),
-        dict(id="firecracker", kind="archive-member", archive="firecracker-release", ref="vfixture",
-             member="release-vfx-x86_64/firecracker-vfx-x86_64", source="member of firecracker-release", sha256=sha(fc),
+        dict(id="firecracker", kind="archive-member", archive="firecracker-release", ref="vfixture", arch=arch,
+             member=f"release-vfx-{machine}/firecracker-vfx-{machine}", source="member of firecracker-release", sha256=sha(fc),
              install="/usr/bin/firecracker 0755", status="available"),
-        dict(id="jailer", kind="archive-member", archive="firecracker-release", ref="vfixture",
-             member="release-vfx-x86_64/jailer-vfx-x86_64", source="member of firecracker-release", sha256=sha(jl),
+        dict(id="jailer", kind="archive-member", archive="firecracker-release", ref="vfixture", arch=arch,
+             member=f"release-vfx-{machine}/jailer-vfx-{machine}", source="member of firecracker-release", sha256=sha(jl),
              install="/usr/bin/jailer 0755", status="available"),
     ]
     with open(lock, "w") as f:

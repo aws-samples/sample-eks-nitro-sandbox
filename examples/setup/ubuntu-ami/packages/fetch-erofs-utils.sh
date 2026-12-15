@@ -13,11 +13,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../scripts/lib/common.sh"
 
 DEST="${1:-$RUNTIME_ARTIFACTS_DIR}"
-mkdir -p "$DEST"
+lock_require
 
 ref="$(lock_field erofs-utils-source ref)"           || die "packages/sources.lock has no ref= for erofs-utils-source"
 source_url="$(lock_field erofs-utils-source source)" || die "packages/sources.lock has no source= for erofs-utils-source"
 expected_sha="$(lock_field erofs-utils-source sha256)" || die "packages/sources.lock has no sha256= for erofs-utils-source"
+
+# The destination is created only after the lock has been read.
+mkdir -p "$DEST"
 
 file="erofs-utils-${ref}.tar.gz"
 dest_file="$DEST/$file"

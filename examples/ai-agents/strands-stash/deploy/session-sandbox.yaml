@@ -1,0 +1,74 @@
+# A session as a Sandbox (agents.x-k8s.io): one object that owns the pod and the claim of the
+# session's volume. The pod is the one of session-pod.yaml. Deleting the Sandbox deletes the pod and
+# the claim; the volume, and the files on it, stay.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: strands-stash-<SESSION>
+  namespace: <NAMESPACE>
+  labels:
+    app.kubernetes.io/managed-by: strands-stash
+    strands-stash/session: <SESSION>
+spec:
+  shutdownTime: "<EXPIRES>"   # the Sandbox expires at this time
+  shutdownPolicy: Delete      # and is then deleted, with its pod
+  volumeClaimTemplates:
+    - metadata:
+        name: stash
+      spec:
+        accessModes: [ReadWriteMany]
+        storageClassName: ""
+        volumeName: strands-stash-<NAMESPACE>-<SESSION>
+        resources:
+          requests:
+            storage: 5Gi
+  podTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: strands-stash
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+    spec:
+      runtimeClassName: isolated-sandbox
+      serviceAccountName: strands-stash    # the same role as the first pod, through EKS Pod Identity
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: <IMAGE>
+          env:
+            - {name: AWS_REGION, value: "<AWS_REGION>"}
+            - {name: AWS_DEFAULT_REGION, value: "<AWS_REGION>"}
+            - {name: HOME, value: /stash/home}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            # A pod whose volume did not mount can still report Ready, so the probe reads the volume too.
+            exec: {command: [sh, -c, "ls /stash >/dev/null && stash daemon status | grep -q 'daemon: running'"]}
+            periodSeconds: 30
+            timeoutSeconds: 10
+          livenessProbe:
+            exec: {command: [sh, -c, "stash daemon status | grep -q 'daemon: running'"]}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests: {cpu: "1", memory: 2Gi}
+          volumeMounts:
+            - {name: stash, mountPath: /stash}
+            - {name: tmp, mountPath: /tmp}
+            - {name: configs, mountPath: /etc/stash}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: configs
+          configMap:
+            name: stash-configs

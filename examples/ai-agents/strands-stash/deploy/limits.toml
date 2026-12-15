@@ -1,0 +1,9 @@
+version = 1
+mount_point = "/stash/limits"
+
+# A local MCP server with a slow tool and an image tool, to measure two limits of an MCP source.
+[sources.faq]
+kind = "mcp"
+description = "Probes for the limits of an MCP source"
+command = "python"
+args = ["/opt/sample/src/faq_server.py"]

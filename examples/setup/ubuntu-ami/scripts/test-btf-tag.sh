@@ -18,6 +18,7 @@
 # called, in what order, and what the AMI's tags became. The account id is the AWS
 # documentation's example id.
 set -uo pipefail
+unset NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE EXTRA_TAG_KEY EXTRA_TAG_VALUE   # the caller's values never reach a case
 # A reader's own config.env (in the sample folder or ~/ubuntu-ami/) must not change what this suite
 # tests: scripts/lib/common.sh skips it while this test hook is set.
 export UBUNTU_AMI_TESTS_IGNORE_CONFIG_ENV=1
@@ -30,6 +31,13 @@ trap 'rm -rf "$WORK"' EXIT
 export ISSUE10_RUN_DIR="$WORK/run" AWS_REGION=us-west-2 CLUSTER_NAME=example-cluster RESOURCE_PREFIX=ubuntu-ami-sample \
        NAMESPACE=ubuntu-ami-sample RUN_ID=testrun1
 unset KUBECTL NODEGROUP_NAME
+# Run testrun1 is a recorded run, as setup.sh leaves it before its first change: the helpers under test check its
+# record, AWS account included (the fake's account), before they change anything.
+mkdir -p "$ISSUE10_RUN_DIR/out/runs/testrun1"
+printf '%s\n' RUN_ID=testrun1 RESOURCE_PREFIX=ubuntu-ami-sample NODEGROUP_NAME=ubuntu-ami-sample-testrun1-ng NAMESPACE=ubuntu-ami-sample \
+  CLUSTER_NAME=example-cluster AWS_REGION=us-west-2 NODE_ARCH=amd64 EXTRA_TAG_KEY= EXTRA_TAG_VALUE= AWS_ACCOUNT_ID=111122223333 \
+  SECURITY_GROUP_ID=sg-0example BUILT_AMI_ID=ami-0example \
+  > "$ISSUE10_RUN_DIR/out/runs/testrun1/run-state.env"
 AMI=ami-0example
 
 pass=0; fail=0

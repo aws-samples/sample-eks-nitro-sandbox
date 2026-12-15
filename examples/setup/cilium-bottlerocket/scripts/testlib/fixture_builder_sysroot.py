@@ -38,11 +38,13 @@ PACKAGE_IDS = ("runtime-release", "firecracker-release", "guest-image-eif", "gue
 
 
 def blocks(text):
-    """The key=value blocks of a lock, by id (continuation lines are left out)."""
+    """The key=value blocks of a lock for NODE_ARCH (default amd64) and all, by id (continuation
+    lines are left out)."""
+    arch = os.environ.get("NODE_ARCH") or "amd64"
     out = {}
     for block in text.split("\n\n"):
         kv = dict(ln.split("=", 1) for ln in block.splitlines() if re.match(r"^[a-z_0-9]+=", ln))
-        if "id" in kv:
+        if "id" in kv and kv.get("arch") in (arch, "all"):
             out[kv["id"]] = kv
     return out
 
@@ -118,7 +120,8 @@ def main(sample, sysroot, files, repo, case="good"):
         f.write("\n\n".join(parts))
 
     fixture = blocks(open(lock).read())
-    cargo = os.path.join(overlay, "variant", "packages", "nitro-sandbox", "Cargo.toml")
+    cargo_name = "Cargo.toml" if (os.environ.get("NODE_ARCH") or "amd64") == "amd64" else "Cargo.arm64.toml"
+    cargo = os.path.join(overlay, "variant", "packages", "nitro-sandbox", cargo_name)
     text = open(cargo).read()
     for i in PACKAGE_IDS:
         for key in ("path", "sha512"):

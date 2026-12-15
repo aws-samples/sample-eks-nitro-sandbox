@@ -193,7 +193,7 @@ printf 'cargo-make crate stand-in\n' > "$FIX_DL/cargo-make.crate"
 printf 'another crate\n' > "$FIX_DL/cargo-make-bad.crate"
 sha() { sha256sum "$1" | awk '{print $1}'; }
 sed -e "s/^BUILDX_SHA256_LINUX_AMD64=.*/BUILDX_SHA256_LINUX_AMD64=$(sha "$FIX_DL/buildx-$BX_V.linux-amd64")/" \
-    -e "s/^RUSTUP_INIT_SHA256=.*/RUSTUP_INIT_SHA256=$(sha "$FIX_DL/rustup-init")/" \
+    -e "s/^RUSTUP_INIT_SHA256_X86_64=.*/RUSTUP_INIT_SHA256_X86_64=$(sha "$FIX_DL/rustup-init")/" \
     -e "s/^TWOLITER_SHA256_X86_64=.*/TWOLITER_SHA256_X86_64=$(sha "$FIX_DL/twoliter-x86_64-unknown-linux-musl.tar.xz")/" \
     -e "s/^CARGO_MAKE_CRATE_SHA256=.*/CARGO_MAKE_CRATE_SHA256=$(sha "$FIX_DL/cargo-make.crate")/" \
     "$SAMPLE_DIR_REAL/packer/tools.lock" > "$FIX/tools.lock"
@@ -439,13 +439,14 @@ mv "\$FIX/roota/usr/bin/mkfs.erofs" "\$FIX/roota/usr/bin/mkfs.erofs.real"; ln -s
 rm "\$FIX/roota/usr/lib/libzstd.so.1.5.7"~X=1~^ERROR: E_ROOT_EROFS: ROOT-A has no libzstd shared object in /usr/lib \(libzstd\)\$~REJECT a dangling libzstd.so.1 link (no libzstd.so.1.5.7)
 rm "\$FIX/roota/usr/lib/libzstd.so.1.5.7" "\$FIX/roota/usr/lib/libzstd.so.1"~X=1~^ERROR: E_ROOT_EROFS: ROOT-A has no libzstd shared object in /usr/lib~REJECT a ROOT-A with no libzstd
 :~FIX_FAIL=chroot~^ERROR: E_ROOT_EROFS: mkfs.erofs -V did not run in ROOT-A: chroot: failed to run command~REJECT a mkfs.erofs -V that does not run in ROOT-A (chroot fails)
-rm "\$FIX/roota/usr/bin/mkfs.erofs"~FIX_UNAME_M=aarch64~^ERROR: E_ROOT_EROFS: ROOT-A has no executable regular file~REJECT on an aarch64 builder too: no mkfs.erofs (the file checks run on every arch)
-rm "\$FIX/roota/usr/lib/libzstd.so.1.5.7"~FIX_UNAME_M=aarch64~^ERROR: E_ROOT_EROFS: ROOT-A has no libzstd shared object~REJECT on an aarch64 builder too: no libzstd
 CASES
 new_sysroot; roota "$FIX/roota"; : > "$BSTUB_LOG"
-stage "$WORK/vr-arm.log" 60-verify-root.sh FIX_UNAME_M=aarch64 FIX_FAIL=chroot
-check "ACCEPT on an aarch64 builder: the file checks pass and mkfs.erofs -V is not run" 0 "$RC" "$WORK/vr-arm.log" '^builder: root volume mkfs.erofs: -V not run \(the builder is aarch64, not x86_64\)$'
+stage "$WORK/vr-arm.log" 60-verify-root.sh FIX_UNAME_M=aarch64 CB_NODE_ARCH=amd64
+check "REJECT NODE_ARCH=amd64 on an aarch64 builder (the architecture of the build is the builder's)" 1 "$RC" "$WORK/vr-arm.log" '^ERROR: E_NODE_ARCH: NODE_ARCH=amd64, but the builder is arm64$'
 ! grep -q '^chroot ' "$BSTUB_LOG"; check "  ... no chroot call was made" 0 $? "$BSTUB_LOG"
+new_sysroot; roota "$FIX/roota"; : > "$BSTUB_LOG"
+stage "$WORK/vr-arm2.log" 60-verify-root.sh FIX_UNAME_M=riscv64
+check "REJECT a builder that is neither x86_64 nor aarch64" 1 "$RC" "$WORK/vr-arm2.log" '^ERROR: E_NODE_ARCH: the builder is riscv64, not x86_64 or aarch64$'
 
 echo "== 4/6 50-write-images.sh ============================================================="
 entry scripts/builder/50-write-images.sh

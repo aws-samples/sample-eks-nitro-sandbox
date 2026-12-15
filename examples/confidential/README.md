@@ -84,6 +84,52 @@ The [cedar-policy](../policy/cedar-policy/README.md) blueprint under Policy is t
 start if you have not generated a policy before. It shows the generation, what the policy
 pins, and the guest enforcing it, and stops short of attestation.
 
+### Compute `PCR17` from the annotation
+
+The `sandbox.amazonaws.com/policy` annotation alone determines `PCR17`, so you can compute it
+without the generator, for example to check an annotation you edited or received:
+
+```text
+PCR17 = SHA-384(48 bytes of 0x00 || SHA-384(envelope JSON))
+```
+
+The envelope JSON is the annotation's bytes after base64 decoding and, when they start with the
+gzip signature `1f 8b`, gunzipping. The agent hashes the envelope JSON exactly as it receives it,
+so the same policy written with different whitespace or key order gives a different `PCR17`, while
+gzip or no gzip does not. An `isolated-sandbox` pod with no annotation is measured as one fixed
+envelope, `{"version":1,"admission_policy":"permit(principal, action, resource);","runtime_policy":"permit(principal, action, resource);"}`,
+whose `PCR17` is `8d833c2f8409829adfffa89e8014a7f3d094b07d19c7f95115cfa24360f60a3673762ca920c8fec97a84672870aa08dc`.
+A `confidential-sandbox` pod with no annotation does not start.
+
+Save this as `pcr17.py`. It needs only Python 3:
+
+```python
+import base64, gzip, hashlib, sys
+
+raw = base64.b64decode(sys.argv[1], validate=True)
+envelope = gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw  # the envelope JSON
+print(hashlib.sha384(bytes(48) + hashlib.sha384(envelope).digest()).hexdigest())
+```
+
+Run it on a pod's annotation, and on the annotation of a pod whose policy differs (here one the
+generator produced with `--deny-exec`):
+
+```bash
+python3 pcr17.py "$(kubectl get pod <pod> -o jsonpath='{.metadata.annotations.sandbox\.amazonaws\.com/policy}')"
+```
+
+```text
+8055931db78dcd50a9540085c35c393c0e501fd89f725ea591cc8b7a114cbd5a2818c1509b8cd2eb3f225bc8be8ca2c6
+027c5459da8332823fd4344c36907fd2d338bfd24513146b79d8277fa8a7a353ec9bdfc2ea9c7c6f58d1c09b0140de1b
+```
+
+The first value is the `Predicted PCR17` the generator printed for that annotation, and the
+`PCR17` in the attestation document of the pod that ran with it. The second, for the changed
+policy, is different and equals its own generator prediction and its pod's attested value. This
+comes from a run of isolated and confidential pods on an Amazon EKS Auto Mode cluster; the snippet
+reads the annotation as the cluster stores it, so it does not check that the policy is valid Cedar,
+which the agent does when the pod starts.
+
 ## The KMS key policy
 
 Every blueprint here puts the same shape on its key, in

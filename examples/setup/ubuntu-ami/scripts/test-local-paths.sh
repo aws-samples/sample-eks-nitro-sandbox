@@ -35,6 +35,7 @@
 #      defaults (sandbox-demo, us-west-2), and NAMESPACE is the sample's own whatever the shell has.
 # The test itself creates nothing outside the repository's tmp/.
 set -uo pipefail
+unset NODE_ARCH BUILD_INSTANCE_TYPE VERIFY_INSTANCE_TYPE NODE_INSTANCE_TYPE EXTRA_TAG_KEY EXTRA_TAG_VALUE   # the caller's values never reach a case
 # A reader's own config.env (in the sample folder or ~/ubuntu-ami/) must not change what this suite
 # tests: scripts/lib/common.sh skips it while this test hook is set.
 export UBUNTU_AMI_TESTS_IGNORE_CONFIG_ENV=1

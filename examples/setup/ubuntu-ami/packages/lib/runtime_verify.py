@@ -89,23 +89,73 @@ def sha256(path):
     return h.hexdigest()
 
 
+KEY_LINE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
 def lock_blocks(path):
-    """sources.lock as {id: {key: first-line value}}, the rule scripts/lib/common.sh's lock_field uses."""
-    blocks, cur = {}, None
-    with open(path) as f:
-        for line in f.read().splitlines():
-            if not line.strip():
-                cur = None
-                continue
-            if line.startswith("#") or line.startswith(" ") or "=" not in line:
-                continue
-            key, val = line.split("=", 1)
-            if key == "id":
-                if val in blocks:
-                    raise Refused(f"sources.lock has two blocks with id={val}")
-                cur = blocks.setdefault(val, {"id": val})
-            elif cur is not None:
-                cur.setdefault(key, val)
+    """sources.lock as {id: {key: first-line value}}, the rule scripts/lib/common.sh's lock_field uses.
+    Every block names arch= (amd64, arm64 or all); it is read only when that is NODE_ARCH (default amd64) or all."""
+    arch = os.environ.get("NODE_ARCH", "amd64")
+    if arch not in ("amd64", "arm64"):
+        raise Refused(f"NODE_ARCH must be amd64 or arm64, got {arch!r}")
+    raw, cur = [], None
+    # Raw bytes first, as in the shell readers: a NUL or text that is not valid UTF-8 is refused;
+    # reading bytes keeps a bare CR inside its line: one record grammar in all four readers.
+    # Opened without blocking and checked by type before any read: a FIFO or a directory is refused at once.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Refused(f"sources.lock is missing or empty: {path} is not a regular file")
+            data = b""
+            while True:
+                chunk = os.read(fd, 1 << 20)
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise Refused(f"sources.lock is missing or unreadable: {path} ({e.strerror})")
+    if not data:
+        raise Refused(f"sources.lock is missing or empty: {path}")
+    if b"\0" in data:
+        raise Refused("sources.lock holds a NUL byte")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused("sources.lock is not valid UTF-8")
+    for line in text.split("\n"):
+        line = line[:-1] if line.endswith("\r") else line  # one trailing CR, as the shell parsers strip
+        if not line:  # only an exactly empty line ends a block, as in the shell parsers
+            cur = None
+            continue
+        if not KEY_LINE.match(line):  # one grammar, [A-Za-z_][A-Za-z0-9_]*=; any other line is ignored
+            continue
+        key, val = line.split("=", 1)
+        if val == "":
+            raise Refused(f"sources.lock has an empty value: {key}=")
+        if key == "id":
+            if cur is not None:
+                raise Refused(f"sources.lock block id={cur['id']} repeats id= (no empty line before the next block)")
+            cur = {"id": val}
+            raw.append(cur)
+        elif cur is not None:
+            if key in cur:
+                raise Refused(f"sources.lock block id={cur['id']} repeats {key}=")
+            cur[key] = val
+    blocks = {}
+    for b in raw:
+        barch = b.get("arch")
+        if barch not in ("amd64", "arm64", "all"):
+            raise Refused(f"sources.lock block id={b['id']} has arch={barch or '<missing>'}: it must be amd64, arm64 or all")
+        if barch not in ("all", arch):
+            continue
+        if b["id"] in blocks:
+            raise Refused(f"sources.lock has two blocks with id={b['id']} for {arch}")
+        blocks[b["id"]] = b
+    if not blocks:
+        raise Refused(f"sources.lock has no block for {arch}")
     return blocks
 
 

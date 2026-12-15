@@ -124,7 +124,7 @@ prep
 run_real "$WORK/b-good.log" bash "$BUILD" build
 check "ACCEPT a full build: SG, role and profile made, nine stages through SSM, builder gone, one AMI with two snapshots checked" 0 "$RC" "$WORK/b-good.log"
 cover accept E_INPUT_SANDBOX_SLOTS E_INPUT E_PACKER_LOG E_RESUME E_UPLOAD E_UPLOAD_TOO_LARGE E_PACKER_TMPDIR E_READ E_SUBNET \
-  E_CREATE E_PACKER_VALIDATE E_LEFTOVER E_PACKER_BUILD E_MANIFEST_UUID E_RUN_RECORD E_RUN_LOCK
+  E_CREATE E_PACKER_VALIDATE E_LEFTOVER E_PACKER_BUILD E_MANIFEST_UUID E_RUN_RECORD E_RUN_LOCK E_BUILDER_AMI
 [[ "$(tail -n1 "$CB_RUN_DIR/runs/r1/state.env")" == AMI_BUILD_RESULT=ok && "$(st SANDBOX_AMI_ID)" =~ ^ami-[0-9a-f]{17}$ \
    && "$(st SANDBOX_AMI_SNAPSHOT_IDS)" =~ ^snap-[0-9a-f]{17},snap-[0-9a-f]{17}$ ]]
 check "  ... the state file ends with AMI_BUILD_RESULT=ok and names the AMI and its two snapshots (root,data)" 0 $? "$CB_RUN_DIR/runs/r1/state.env"
@@ -266,6 +266,12 @@ run_real "$WORK/b-othervpc.log" bash "$BUILD" build
 check "REJECT a build subnet in another VPC" 1 "$RC" "$WORK/b-othervpc.log" '^ERROR: E_SUBNET: '
 prep; FAKE_FAIL='aws|ssm get-parameter||ThrottlingException' run_real "$WORK/b-param.log" bash "$BUILD" build
 check "REJECT a builder AMI parameter that cannot be read, as could not determine (exit 2)" 2 "$RC" "$WORK/b-param.log" '^ERROR: E_READ: '
+prep 's["ec2"]["images"][1]["Architecture"] = "arm64"'
+run_real "$WORK/b-bami.log" bash "$BUILD" build
+check "REJECT a builder AMI that EC2 lists as arm64 for an amd64 run, before the builder security group is made" 1 "$RC" "$WORK/b-bami.log" '^ERROR: E_BUILDER_AMI: ami-0fa00000000000002 is not one available x86_64 image \(NODE_ARCH=amd64\)'
+prep 's["ec2"]["images"][1]["State"] = "pending"'
+run_real "$WORK/b-bami2.log" bash "$BUILD" build
+check "REJECT a builder AMI that is not available" 1 "$RC" "$WORK/b-bami2.log" '^ERROR: E_BUILDER_AMI: '
 prep; FAKE_FAIL='aws|ec2 create-security-group||UnauthorizedOperation' run_real "$WORK/b-sg.log" bash "$BUILD" build
 check "REJECT a security group that cannot be created" 1 "$RC" "$WORK/b-sg.log" '^ERROR: E_CREATE: '
 prep 's["packer"]["validate_rc"] = 1'

@@ -68,8 +68,8 @@ you do with the answer.
 
    The diff goes in `context/`, not beside the output: the Claude backend's **file tools**
    reach only its own workspace, the tree and the directories it is given, so pass that
-   folder as `SECOND_REVIEW_CONTEXT_DIR` and it becomes readable. Never point that at
-   `--out`, which holds the backend's trace — the script no longer refuses one that does.
+   folder as `SECOND_REVIEW_CONTEXT_DIR` and it becomes readable. Keep `--out` out
+   of it, so the reviewer's input does not move while the script writes its output.
    (The reviewer also holds `Bash`, so this bounds where its *file tools* read, not where it
    can read at all.)
 

@@ -1,0 +1,27 @@
+// The page copies this file to /stash/box/policy.dw and fills in <AWS_REGION> from the pod.
+// Deny by default: a request with no matching permit is refused.
+// The agent's own file access is set in box.toml. This policy decides what goes through the
+// box's shell and its gateway.
+
+// The box's shell runs the agent's commands.
+@id("shell_commands")
+permit(principal, action == Box::Action::"shell:exec", resource);
+
+// The stash tool, and only these command lines, on the mount ops.
+@id("stash_commands")
+permit(principal, action == Box::Action::"shell:spawn", resource)
+when {
+  context.input.program == "stash" &&
+  (context.input.command like "stash search ops *" ||
+   context.input.command == "stash status ops" ||
+   context.input.command like "stash note save ops *")
+};
+
+// The only host the agent can reach: Amazon Bedrock Runtime in the pod's Region, over HTTPS.
+@id("bedrock_connect")
+permit(principal == Box::Agent::"self", action == Box::Action::"net:connect", resource)
+when { context.input.host == "bedrock-runtime.<AWS_REGION>.amazonaws.com" && context.input.port == 443 };
+
+@id("bedrock_invoke")
+permit(principal == Box::Agent::"self", action == Box::Action::"http:request", resource)
+when { context.input.host == "bedrock-runtime.<AWS_REGION>.amazonaws.com" && context.input.method == "POST" };
