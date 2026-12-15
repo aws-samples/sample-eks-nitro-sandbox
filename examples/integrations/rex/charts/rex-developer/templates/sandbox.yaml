@@ -31,13 +31,13 @@ spec:
         supplementalGroups: [2375]          # the group that owns the Docker socket
         seccompProfile: {type: RuntimeDefault}
       initContainers:
-        # /tmp is an emptyDir, which fsGroup makes 2777 root:1000 (setgid, no sticky bit). Give it the
+        # /tmp and /dev/shm are emptyDirs, which fsGroup makes 2777 root:1000 (setgid, no sticky bit). Give them the
         # usual 1777, so one user cannot remove another's files in it and Claude Code can create its
         # session sockets there. root owns the directory, so changing its mode needs no capability; the
         # leading 0 clears the setgid bit. It runs once, before the other containers, from the same image.
         - name: tmp-sticky
           image: {{ .Values.image | quote }}
-          command: ["chmod", "01777", "/tmp"]
+          command: ["chmod", "01777", "/tmp", "/dev/shm"]
           securityContext:
             runAsUser: 0
             runAsGroup: 0
@@ -47,6 +47,7 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
         # Docker, as a sidecar that starts before Rex and stops after it. dockerd needs privileged: true;
         # inside a sandbox that is privilege over this pod's own guest, not over the node (Amazon EKS User
         # Guide, "Developing with sandboxes"). It listens only on a Unix socket in a volume the Rex
@@ -101,6 +102,7 @@ spec:
             - {name: home, mountPath: {{ include "rex.home" . }}}
             - {name: cache, mountPath: /cache}                   # every runtime's cache
             - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}                   # terminal-browser and Chromium frames
             - {name: docker-sock, mountPath: /var/run/docker}
             - {name: ssh-keys, mountPath: /etc/rex/ssh, readOnly: true}
       volumes:
@@ -108,6 +110,10 @@ spec:
         - {name: home, emptyDir: {}}
         - {name: cache, emptyDir: {}}
         - {name: tmp, emptyDir: {}}
+        # A container's own /dev/shm is 64 MiB. Each open terminal-browser keeps about 15 MiB of frames
+        # there and a browser that stops can leave its frames behind; once it is full, no browser starts.
+        # In memory, so it counts against POD_MEMORY.
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}
         - {name: docker-data, emptyDir: {}}
         - {name: docker-run, emptyDir: {}}
         - {name: docker-sock, emptyDir: {}}

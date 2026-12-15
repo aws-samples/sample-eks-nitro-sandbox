@@ -25,6 +25,11 @@ if command -v helm >/dev/null; then
     fail "helm template of the developer chart failed: $rendered"
   grep -q "{name: home, mountPath: ${chart_home}}" <<<"$rendered" ||
     fail "the rendered Sandbox does not mount the home volume at the chart's rex.home ($chart_home)"
+  # 10. terminal-browser keeps its frames in /dev/shm, which is 64 MiB in a container unless the pod mounts its own.
+  [[ "$(grep -c '{name: shm, mountPath: /dev/shm}' <<<"$rendered")" == 2 ]] &&
+    grep -q '{name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}' <<<"$rendered" &&
+    grep -qF '["chmod", "01777", "/tmp", "/dev/shm"]' <<<"$rendered" ||
+    fail "the rendered Sandbox does not give the rex container a 1Gi in-memory /dev/shm with mode 1777"
 else
   fail "helm is not installed; it renders the developer chart for this check"
 fi
@@ -195,5 +200,5 @@ grep -q "^codex_table tools " "$ep" && grep -q "^codex_table notice.model_migrat
 ! grep -qE '^cat >"\$HOME/.codex/config.toml"|^cat >"\$HOME/.config/opencode/opencode.json"' "$ep" || fail "the entrypoint writes Codex's or OpenCode's config over the developer's"
 ! grep -qF '; : >"$codex_cfg"' "$ep" && ! grep -qF 'echo "{}" >"$oc"' "$ep" || fail "the entrypoint empties Codex's or OpenCode's config"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files"
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files"
 exit $rc

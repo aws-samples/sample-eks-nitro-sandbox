@@ -399,7 +399,9 @@ Every coding CLI can drive a browser two ways, and the pod sets both up at every
   drives Chromium builds, not an Electron app, so the image keeps both browsers: the headless shell
   (about 300 MB) for Playwright and terminal-browser's own (about 330 MB). Its release tarball is pinned
   and checked against its SHA-256 and unpacked under `/opt/terminal-browser`; the installer script is not
-  used. Telemetry is off (`TERMINAL_BROWSER_NO_TELEMETRY=1`). Chromium's own sandbox needs
+  used. It passes frames to the pane through `/dev/shm`, about 15 MiB for each open browser, so the
+  chart mounts a 1 GiB in-memory `/dev/shm` in place of the container's 64 MiB one; that memory counts
+  against the pod's. Telemetry is off (`TERMINAL_BROWSER_NO_TELEMETRY=1`). Chromium's own sandbox needs
   unprivileged user namespaces or a root-owned setuid helper, and the pod has neither: the sandbox's
   guest kernel allows no user namespaces, and the `rex` container may not gain privileges. The image
   sets `ELECTRON_DISABLE_SANDBOX=1`, so terminal-browser's Chromium starts without that inner sandbox,
