@@ -75,5 +75,25 @@ class StorageClassTest(unittest.TestCase):
         self.assertTrue(all("-l" not in a for a in calls))
 
 
+class DirectCellsTest(unittest.TestCase):
+    def test_every_direct_cell_ends_with_direct_1(self) -> None:
+        cells = [*disk_test.DIRECT_READS, disk_test.DIRECT_WRITE]
+        for _, args in cells:
+            self.assertEqual(disk_test.direct_options(args)[-1], "--direct=1")
+            self.assertNotIn("--direct=0", disk_test.direct_options(args))
+
+    def test_a_buffered_cold_read_is_not_a_direct_cell(self) -> None:
+        buffered = ["--rw=read", "--bs=4k", "--io_size=256m", "--invalidate=1"]
+        self.assertNotIn("--direct=1", buffered)
+        self.assertIn("--direct=1", disk_test.direct_options(buffered))
+
+    def test_the_cells_read_the_regions_of_the_buffered_cold_reads(self) -> None:
+        offsets = {
+            c: [a for a in args if a.startswith("--offset=")] for c, args in disk_test.DIRECT_READS
+        }
+        self.assertEqual(offsets["direct-read-4k-qd1"], ["--offset=4g"])
+        self.assertEqual(offsets["direct-read-1m-qd1"], ["--offset=5g"])
+
+
 if __name__ == "__main__":
     unittest.main()

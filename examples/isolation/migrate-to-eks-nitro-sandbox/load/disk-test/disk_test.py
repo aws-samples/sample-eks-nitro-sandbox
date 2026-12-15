@@ -165,6 +165,28 @@ def ec2_volume(volume_id: str, out: Path) -> None:
     save(out / "ec2-volume.json", r.stdout or r.stderr)
 
 
+def record_volume(runtime: str, out: Path) -> None:
+    """Save the live StorageClass, PVC, PV and EBS volume before the first fio command."""
+    name = pod_name(runtime)
+    sc = k(["get", "pvc", name, "-o", "jsonpath={.spec.storageClassName}"]).stdout
+    pv = k(["get", "pvc", name, "-o", "jsonpath={.spec.volumeName}"]).stdout
+    vol = k(["get", "pv", pv, "-o", "jsonpath={.spec.csi.volumeHandle}"]).stdout
+    save(out / "live-storageclass.yaml", k(["get", "storageclass", sc, "-o", "yaml"]).stdout)
+    save(out / "live-pvc.yaml", k(["get", "pvc", name, "-o", "yaml"]).stdout)
+    save(out / "live-pv.yaml", k(["get", "pv", pv, "-o", "yaml"]).stdout)
+    mods = bench.aws(
+        ["ec2", "describe-volumes-modifications", "--volume-ids", vol, "--output", "json"]
+    )
+    save(out / "ec2-volume-modifications.json", mods.stdout or mods.stderr)
+    query = "Volumes[].{VolumeId:VolumeId,VolumeType:VolumeType,Size:Size,"
+    query += "Iops:Iops,Throughput:Throughput}"
+    live = bench.aws(
+        ["ec2", "describe-volumes", "--volume-ids", vol, "--query", query, "--output", "json"]
+    )
+    save(out / "live-volume.json", live.stdout or live.stderr)
+    bench.say(f"StorageClass {sc}\n{live.stdout or live.stderr}")
+
+
 def fio(name: str, args: list[str], pre: list[str] | None = None) -> tuple[str, float, str, str]:
     base = [
         "fio",
@@ -236,33 +258,69 @@ def matrix(runtime: str, image: str, rep: int, out: Path) -> None:
         time.sleep(FSYNC_PAD_S)
 
 
-def direct_check(runtime: str, out: Path) -> None:
-    """One direct I/O run, kept out of the main table. Written to its own files."""
+# (cell, fio options). The 4 KiB and 1 MiB reads use the offsets of the buffered cold reads.
+# psync keeps one request in flight. libaio keeps several, so it can reach the volume limit.
+DIRECT_READS = [
+    ("direct-read-4k-qd1", ["--rw=read", "--bs=4k", "--io_size=256m", "--offset=4g"]),
+    ("direct-read-1m-qd1", ["--rw=read", "--bs=1m", "--io_size=1g", "--offset=5g"]),
+    (
+        "direct-read-4k-qd32",
+        [
+            "--rw=randread",
+            "--bs=4k",
+            "--io_size=256m",
+            "--offset=4g",
+            "--ioengine=libaio",
+            "--iodepth=32",
+        ],
+    ),
+    (
+        "direct-read-1m-qd8",
+        ["--rw=read", "--bs=1m", "--io_size=1g", "--offset=5g", "--ioengine=libaio", "--iodepth=8"],
+    ),
+]
+DIRECT_WRITE = ("direct-write-1m", ["--rw=write", "--bs=1m", "--io_size=2g", "--end_fsync=1"])
+
+
+def direct_options(args: list[str]) -> list[str]:
+    """The options of one direct I/O cell: the cell options and --direct=1 last."""
+    return [*args, "--direct=1"]
+
+
+def direct_check(runtime: str, out: Path, reps: int) -> None:
+    """Direct I/O cells, kept out of the main table. Idle time on both sides keeps the
+    CloudWatch minutes of the block apart from the other cells."""
     name = pod_name(runtime)
-    for cell, args in (
-        ("direct-write-1m", ["--rw=write", "--bs=1m", "--io_size=2g", "--end_fsync=1"]),
-        ("direct-read-1m", ["--rw=read", "--bs=1m", "--io_size=1g", "--offset=7g"]),
-    ):
-        base = [*args, "--direct=1"]
-        text, wall, start, tail = fio(name, base)
-        end, _, err = tail.partition("|")
-        save(out / f"{cell}.json", text)
-        save(
-            out / f"{cell}.meta.json",
-            json.dumps(
-                {"start": start, "end": end, "args": base, "wall_s": round(wall, 2), "stderr": err}
-            ),
-        )
-        bench.say(f"{cell} wall={wall:.1f}s")
+    time.sleep(FSYNC_PAD_S)
+    start = now()
+    cells = [(DIRECT_WRITE[0], DIRECT_WRITE[1], 1)] + [(c, a, reps) for c, a in DIRECT_READS]
+    for cell, args, n in cells:
+        for rep in range(1, n + 1):
+            base = direct_options(args)
+            text, wall, began, tail = fio(name, base)
+            end, _, err = tail.partition("|")
+            save(out / f"{cell}-r{rep:02d}.json", text)
+            meta = {
+                "start": began,
+                "end": end,
+                "args": base,
+                "wall_s": round(wall, 2),
+                "stderr": err,
+            }
+            save(out / f"{cell}-r{rep:02d}.meta.json", json.dumps(meta))
+            bench.say(f"{cell} r{rep:02d} wall={wall:.1f}s")
+    time.sleep(FSYNC_PAD_S)
+    save(out / "window-direct.json", json.dumps({"start": start, "end": now()}))
 
 
-def run(runtime: str, image: str, reps: int) -> None:
+def run(runtime: str, image: str, reps: int, direct_reps: int) -> None:
     out = RAW / runtime
     out.mkdir(parents=True, exist_ok=True)
     ensure_storage_class(runtime)
     res = pvc_check(runtime, image, out)
     if "volume_id" in res:
         ec2_volume(res["volume_id"], out)
+        record_volume(runtime, out)
     save(out / "pvc-check.json", json.dumps(res, indent=2) + "\n")
     bench.say(json.dumps(res, indent=2))
     if res["pod_starts"] == "yes" and res["volume_mounts"] == "yes":
@@ -270,7 +328,7 @@ def run(runtime: str, image: str, reps: int) -> None:
         layout(runtime, out)
         for rep in range(1, reps + 1):
             matrix(runtime, image, rep, out)
-        direct_check(runtime, out)
+        direct_check(runtime, out, direct_reps)
         win = json.loads((out / "window.json").read_text())
         save(out / "window.json", json.dumps({**win, "end": now()}))
     write_csv()
@@ -304,6 +362,7 @@ if __name__ == "__main__":
     r.add_argument("--runtime", required=True, choices=sorted(bench.POOL))
     r.add_argument("--image", required=True)
     r.add_argument("--reps", type=int, default=1)
+    r.add_argument("--direct-reps", type=int, default=3)
     for c in ("cw", "csv", "summary", "cleanup"):
         sp.add_parser(c)
     for sub in sp.choices.values():
@@ -313,7 +372,7 @@ if __name__ == "__main__":
     if a.cmd in ("run", "cleanup"):
         bench.require_mark(NS)
     if a.cmd == "run":
-        run(a.runtime, a.image, a.reps)
+        run(a.runtime, a.image, a.reps, a.direct_reps)
     elif a.cmd == "summary":
         summary()
     elif a.cmd == "cw":

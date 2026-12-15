@@ -262,6 +262,44 @@ def pod_state(ns: str, name: str) -> dict[str, Any]:
     return parsed
 
 
+INSPECT_COMMANDS = [
+    ("kernel build", ["uname", "-r"]),
+    ("boot command line", ["cat", "/proc/cmdline"]),
+    ("time since boot (s, idle s)", ["cat", "/proc/uptime"]),
+    ("block devices", ["lsblk"]),
+    ("block device bus", ["ls", "-l", "/sys/block"]),
+]
+
+
+def inspect(args: argparse.Namespace) -> None:
+    """Show what a Nitro sandbox pod sees inside, beside an ordinary pod on the loadgen pool."""
+    ns, image = args.namespace, args.image
+    require_mark(ns)
+    names = ["inspect-ordinary", "inspect-nitro"]
+    try:
+        for name in names:
+            manifest = pod_manifest(name, "nitro-sandbox", image, "inspect")
+            if name == "inspect-ordinary":
+                del manifest["spec"]["runtimeClassName"]
+                del manifest["metadata"]["annotations"]
+                manifest["spec"]["nodeSelector"] = {"pool": "loadgen"}
+            create(ns, manifest)
+        for name in names:
+            wait_ready(ns, name)
+            exec_ready(ns, name)
+        for name in names:
+            node = pod_state(ns, name)["spec"]["nodeName"]
+            kernel = kubectl(
+                ["get", "node", node, "-o", "jsonpath={.status.nodeInfo.kernelVersion}"], ns
+            ).stdout
+            say(f"== {name} (node kernel {kernel})")
+            for title, cmd in INSPECT_COMMANDS:
+                say(f"-- {title}: {' '.join(cmd)}")
+                say(exec_in(ns, name, cmd).rstrip("\n"))
+    finally:
+        delete_pods(ns, names)
+
+
 def run(args: argparse.Namespace) -> None:
     ns, runtime, image = args.namespace, args.runtime, args.image
     require_mark(ns)
@@ -411,6 +449,10 @@ def main() -> None:
         choices=["guest", "cpu", "disk", "net"],
     )
     r.set_defaults(func=run)
+    i = sub.add_parser("inspect")
+    i.add_argument("--image", required=True, help="the load-tools image, by digest")
+    i.add_argument("--namespace", default="tool-runner")
+    i.set_defaults(func=inspect)
     s = sub.add_parser("summarize")
     s.set_defaults(func=summarize)
     args = ap.parse_args()

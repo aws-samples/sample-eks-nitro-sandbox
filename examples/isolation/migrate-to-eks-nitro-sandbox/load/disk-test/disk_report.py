@@ -64,12 +64,21 @@ def write_pvc_csv() -> None:
         "volume_id",
         "error",
     ]
+    live = ["volume_type", "size_gib", "iops", "throughput"]
     with (OUT / "disk-test-pvc-check.csv").open("w", newline="") as fh:
         wr = csv.writer(fh)
-        wr.writerow(cols)
+        wr.writerow([*cols, *live])
         for f in sorted(RAW.glob("*/pvc-check.json")):
             info = json.loads(f.read_text())
-            wr.writerow([info.get(c, "n/a") for c in cols])
+            vol = f.parent / "live-volume.json"
+            got: dict[str, Any] = {}
+            if vol.exists():
+                try:
+                    got = json.loads(vol.read_text())[0]
+                except (ValueError, IndexError, KeyError):
+                    got = {}
+            vals = [got.get(x, "n/a") for x in ("VolumeType", "Size", "Iops", "Throughput")]
+            wr.writerow([*[info.get(c, "n/a") for c in cols], *vals])
 
 
 def write_direct_csv() -> None:
@@ -231,12 +240,21 @@ def cw() -> None:
         fio_json = json.loads((d.parent / "fsync-check-rep-01.json").read_text())["jobs"][0][
             "write"
         ]
-        for label, start, end in (
+        windows = [
             ("test-window", w["start"], w["end"]),
             ("fsync-check", chk["start"], chk["end"]),
-        ):
+        ]
+        direct_win = d.parent / "window-direct.json"
+        direct_mib = 0.0
+        for f in sorted(d.parent.glob("direct-read-*-r*.json")):
+            if not f.name.endswith(".meta.json"):
+                direct_mib += json.loads(f.read_text())["jobs"][0]["read"]["io_bytes"] / 1048576
+        if direct_win.exists():
+            dw = json.loads(direct_win.read_text())
+            windows.append(("direct-reads", dw["start"], dw["end"]))
+        for label, start, end in windows:
             s = dt.datetime.fromisoformat(start) - dt.timedelta(
-                seconds=60 if label == "fsync-check" else 0
+                seconds=60 if label != "test-window" else 0
             )
             e = dt.datetime.fromisoformat(end) + dt.timedelta(seconds=60)
             total: dict[str, float] = {}
@@ -267,7 +285,7 @@ def cw() -> None:
                 pts = json.loads(r.stdout)["Datapoints"] if r.stdout else []
                 total[metric] = sum(p["Sum"] for p in pts)
                 total[metric + "_n"] = len(pts)
-            fio_mib = fio_json["io_bytes"] / 1048576
+            fio_mib = direct_mib if label == "direct-reads" else fio_json["io_bytes"] / 1048576
             rows.append(
                 [
                     runtime,
@@ -277,7 +295,7 @@ def cw() -> None:
                     round(total["VolumeReadBytes"] / 1048576, 1),
                     int(total["VolumeWriteOps"]),
                     int(total["VolumeWriteBytes_n"]),
-                    round(fio_mib, 1) if label == "fsync-check" else "n/a",
+                    "n/a" if label == "test-window" else round(fio_mib, 1),
                 ]
             )
     with (OUT / "disk-test-cloudwatch.csv").open("w", newline="") as fh:
@@ -291,7 +309,7 @@ def cw() -> None:
                 "cw_read_MiB",
                 "cw_write_ops",
                 "cw_minutes_with_data",
-                "fio_written_MiB",
+                "fio_MiB",
             ]
         )
         wr.writerows(rows)
