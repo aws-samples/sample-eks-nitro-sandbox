@@ -191,7 +191,7 @@ for want in 'persist_file codex/config.toml "$HOME/.codex/config.toml"' 'persist
   'persist_file dotfiles/bash_history "$HOME/.bash_history"' 'export PATH="$PATH:$HOME/.local/bin"'; do
   grep -qF -- "$want" "$ep" || fail "the entrypoint does not persist: $want"
 done
-grep -q '^    npm_config_prefix=\$HOME/.local \\$' "$df" && grep -q '^    GOBIN=\$HOME/.local/bin \\$' "$df" && grep -q '^    CARGO_INSTALL_ROOT=\$HOME/.local$' "$df" &&
+grep -q '^    npm_config_prefix=\$HOME/.local \\$' "$df" && grep -q '^    GOBIN=\$HOME/.local/bin \\$' "$df" && grep -q '^    CARGO_INSTALL_ROOT=\$HOME/.local \\$' "$df" &&
   grep -q 'npm_config_prefix' "$ep" || fail "the install prefixes (npm, go, cargo) do not point at ~/.local, or SSH shells do not get them"
 # The generated files are written into the kept ones without replacing the developer's entries.
 grep -q "^codex_table tools " "$ep" && grep -q "^codex_table notice.model_migrations " "$ep" && grep -qF "codex_top model " "$ep" &&
@@ -340,5 +340,89 @@ m="$(mutate "$DIR/scripts/common.sh" '/^    VALUES_ARGS+=(--values "\$EXTRA_VALU
 grep -q 'VALUES_ARGS\[@\]' "$DIR/scripts/start.sh" && grep -q 'hm_upgrade "${VALUES_ARGS\[@\]}"' "$DIR/scripts/common.sh" ||
   fail "start.sh or helm_set does not pass VALUES_ARGS"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values"
+# 15. Dependency installs: bun and pnpm are pinned in mise.toml (the bun binary also against a SHA-256 in the
+# Dockerfile, which mise itself checks only against GitHub's digest); the caches that would hard-link on S3 Files sit on
+# local disk (bun, pnpm store, uv copies); bun -g and uv tool install write under ~/.local, which persists; Maven's
+# settings.xml and Gradle's gradle.properties and init.d are kept on S3 Files, and the pod never overwrites what the
+# developer put there. Each condition also runs on a copy with one mistake put in, which must fail.
+ml="$DIR/image/mise.toml"
+deps_ok() {  # deps_ok <Dockerfile> <mise.toml>
+  grep -q '^bun = "[0-9][0-9.]*"' "$2" && grep -q '^pnpm = "[0-9][0-9.]*"' "$2" && grep -q '^"npm:yarn" = "1\.22\.[0-9][0-9]*"' "$2" &&
+  grep -qF 'bun --version; pnpm --version; yarn --version;' "$1" &&
+  grep -q '^    YARN_CACHE_FOLDER=/cache/yarn \\$' "$1" && grep -q '^    YARN_GLOBAL_FOLDER=\$HOME/.local/lib/yarn-global$' "$1" &&
+  grep -qF 'pnpm_config_store_dir|BUN_.*|YARN_.*|' "${3:-$ep}" &&
+  grep -q '^ARG BUN_SHA256_AMD64=[0-9a-f]\{64\}$' "$1" && grep -q '^ARG BUN_SHA256_ARM64=[0-9a-f]\{64\}$' "$1" &&
+  grep -qF 'echo "$s  $(mise which bun)" | sha256sum -c -' "$1" &&
+  grep -qF 'amd64) s=$BUN_SHA256_AMD64 ;; arm64) s=$BUN_SHA256_ARM64 ;;' "$1" &&
+  grep -q '^    pnpm_config_store_dir=/cache/pnpm-store \\$' "$1" && grep -q '^    BUN_INSTALL_CACHE_DIR=/cache/bun \\$' "$1" &&
+  grep -q '^    UV_LINK_MODE=copy \\$' "$1" && grep -q '^    BUN_INSTALL_BIN=\$HOME/.local/bin \\$' "$1" &&
+    grep -q '^    BUN_INSTALL_GLOBAL_DIR=\$HOME/.local/lib/bun-global \\$' "$1" && ! grep -q 'UV_TOOL' "$1" &&
+  ! grep -q 'COREPACK' "$1" && ! grep -q 'COREPACK' "${3:-$ep}"
+}
+deps_ok "$df" "$ml" || fail "the image does not pin bun and pnpm (bun's binary checked), or lost a cache or install variable (bun, pnpm store, uv copy, bun -g, uv tool)"
+for e in 's/^    YARN_CACHE_FOLDER=.*/    YARN_X=1 \\/' 's/^    YARN_GLOBAL_FOLDER=.*/    YARN_GLOBAL_FOLDER=\/cache\/yarn-global/' 's/; yarn --version;/;/' \
+    's/^ARG BUN_SHA256_AMD64=.*/ARG BUN_SHA256_AMD64=0/' 's/^    BUN_INSTALL_CACHE_DIR=.*/    BUN_X=1 \\/' 's/^    pnpm_config_store_dir=.*/    pnpm_config_x=1 \\/' \
+    's/^    UV_LINK_MODE=copy/    UV_LINK_MODE=hardlink/' 's/^    BUN_INSTALL_GLOBAL_DIR=.*/    BUN_INSTALL_GLOBAL_DIR=\/cache\/bun-global \\/' \
+    's/^    BUN_INSTALL_BIN=.*/    BUN_INSTALL_BIN=\/cache\/bin \\/' 's/^    BUN_INSTALL_BIN=.*/&\n    UV_TOOL_DIR=\/x \\/' 's/^    PLAYWRIGHT_BROWSERS_PATH=/    COREPACK_HOME=\/cache\/corepack \\\n&/' \
+    's/\$(mise which bun)" | sha256sum -c -/$(mise which bun)" | cat/'; do
+  m="$(mutate "$df" "$e")" || { fail "dependency mutant $e is stale"; continue; }
+  ! deps_ok "$m" "$ml" || fail "dependency mutant not caught: $e"
+done
+for e in '/^bun = /d' '/^pnpm = /d' '/^"npm:yarn" = /d' 's/^"npm:yarn" = "1.22.22"/"npm:yarn" = "latest"/' 's/^pnpm = ".*"/pnpm = "latest"/'; do
+  m="$(mutate "$ml" "$e")" || { fail "dependency mutant $e is stale"; continue; }
+  ! deps_ok "$df" "$m" || fail "dependency mutant not caught: $e"
+done
+# Maven and Gradle: run the entrypoint's block on a scratch home, several times, with the developer's own files in place.
+mvg="$(sed -n '/^mkdir -p "\$HOME\/.m2"$/,/unmatched rex-pod marker line/p' "$ep" | sed "s#/opt/rex/gradle#$DIR/image/gradle#g"; echo fi)"
+mvg_run() {  # mvg_run <block> <keep> <home> <gradle home>
+  KEEP="$2" HOME="$3" GRADLE_USER_HOME="$4" bash -c 'log() { echo "$*"; }; '"$fns"'
+    '"$1" >/dev/null 2>&1
+}
+mvg_ok() {  # mvg_ok <block>: 0 when the block behaves; works only inside $scratch
+  local b="$1" r="$scratch/mvg.$RANDOM" k h g
+  k="$r/keep"; h="$r/home"; g="$r/home/gradle"; mkdir -p "$k" "$h"
+  # first start: nothing kept yet
+  mvg_run "$b" "$k" "$h" "$g" && mvg_run "$b" "$k" "$h" "$g" || return 1
+  [[ -L "$h/.m2/settings.xml" && "$(readlink "$h/.m2/settings.xml")" == "$k/m2/settings.xml" ]] && grep -q '<settings ' "$k/m2/settings.xml" || return 1
+  [[ -L "$g/init.d" && -s "$k/gradle/init.d/rex-build-dir.init.gradle.kts" && -L "$g/gradle.properties" ]] || return 1
+  [[ "$(grep -c '^org.gradle.projectcachedir=/cache/gradle-project$' "$k/gradle/gradle.properties")" == 1 ]] || return 1
+  # the developer edits the kept files; the next starts keep every edit and the pod's property appears once
+  rm "$h/.m2/settings.xml" "$g/gradle.properties" "$g/init.d"; rm -r "$h/.m2"
+  echo '<settings><mirrors/></settings>' >"$k/m2/settings.xml"; printf 'org.gradle.jvmargs=-Xmx3g\r\nlast=no-newline' >>"$k/gradle/gradle.properties"
+  echo '// mine' >"$k/gradle/init.d/mine.init.gradle"
+  mvg_run "$b" "$k" "$h" "$g" && mvg_run "$b" "$k" "$h" "$g" || return 1
+  [[ "$(cat "$h/.m2/settings.xml")" == '<settings><mirrors/></settings>' && "$(cat "$k/m2/settings.xml")" == '<settings><mirrors/></settings>' ]] || return 1
+  grep -qx $'org.gradle.jvmargs=-Xmx3g\r' "$k/gradle/gradle.properties" && grep -qx 'last=no-newline' "$k/gradle/gradle.properties" &&
+    [[ "$(grep -c '^org.gradle.projectcachedir=' "$k/gradle/gradle.properties")" == 1 ]] || return 1
+  [[ "$(grep -c '^# >>> rex-pod' "$k/gradle/gradle.properties")" == 1 && -e "$g/init.d/mine.init.gradle" && -e "$g/init.d/rex-build-dir.init.gradle.kts" ]] || return 1
+  # a developer's own file of the pod's script name, without its marker line, and an unmatched marker line, are left alone
+  echo '// my own build dir script' >"$k/gradle/init.d/rex-build-dir.init.gradle.kts"
+  printf 'a=1\n# >>> rex-pod: mine\nb=2\nc=3' >"$k/gradle/gradle.properties"; cp "$k/gradle/gradle.properties" "$r/props.before"
+  rm "$g/init.d" "$g/gradle.properties"
+  mvg_run "$b" "$k" "$h" "$g" && mvg_run "$b" "$k" "$h" "$g" || return 1
+  [[ "$(cat "$k/gradle/init.d/rex-build-dir.init.gradle.kts")" == '// my own build dir script' ]] && cmp -s "$k/gradle/gradle.properties" "$r/props.before" || return 1
+  printf '# >>> rex-pod: x\nb=2\n# <<< rex-pod <<<\n# >>> rex-pod: y\nc=3\n# <<< rex-pod <<<\n' >"$k/gradle/gradle.properties"; cp "$k/gradle/gradle.properties" "$r/props.before"
+  rm "$g/init.d" "$g/gradle.properties"; mvg_run "$b" "$k" "$h" "$g" && cmp -s "$k/gradle/gradle.properties" "$r/props.before" || return 1
+  # a dangling link in place of the pod's script is not followed
+  rm "$g/init.d" "$g/gradle.properties"; rm -f "$k/gradle/init.d/rex-build-dir.init.gradle.kts"; ln -s "$r/outside" "$k/gradle/init.d/rex-build-dir.init.gradle.kts"
+  mvg_run "$b" "$k" "$h" "$g"; [[ ! -e "$r/outside" ]] || return 1; rm -f "$k/gradle/init.d/rex-build-dir.init.gradle.kts"
+  # an init.d that is already a real folder with files in it keeps them, and still gets the pod's script
+  rm "$g/init.d" "$g/gradle.properties"; mkdir -p "$g/init.d"; echo '// local' >"$g/init.d/local.gradle"; rm -f "$k/gradle/init.d/rex-build-dir.init.gradle.kts"
+  mvg_run "$b" "$k" "$h" "$g" || return 1
+  [[ -e "$g/init.d/local.gradle" && ! -L "$g/init.d" && -s "$g/init.d/rex-build-dir.init.gradle.kts" ]]
+}
+[[ -n "$mvg" ]] || fail "the entrypoint has no Maven and Gradle block"
+mvg_ok "$mvg" || fail "the Maven and Gradle block does not keep settings.xml, gradle.properties and init.d on S3 Files, or overwrote the developer's files"
+m="$(mutate "$ep" 's/pnpm_config_store_dir|BUN_.\*|YARN_.\*|//')" && bash -n "$m" && { ! deps_ok "$df" "$ml" "$m" || fail "SSH environment allowlist mutant not caught"; }
+m="$(mutate "$ep" 's/|PLAYWRIGHT_BROWSERS_PATH|/|COREPACK_HOME&/')" && bash -n "$m" && { ! deps_ok "$df" "$ml" "$m" || fail "COREPACK mutant in the entrypoint not caught"; }
+head -n1 "$DIR/image/gradle/rex-build-dir.init.gradle.kts" | grep -q '^// rex-pod: ' || fail "the pod's Gradle init script has no marker first line"
+for e in 's/^if \[\[ ! -e "\$KEEP\/m2\/settings.xml" \]\]; then/if true; then/' '/persist_file m2\/settings.xml/d' '/^persist gradle\/init.d /d' \
+    '/^persist_file gradle\/gradle.properties /d' 's#^  { awk .*#  { cat "$gp"#' 's#\&\& mv "\$gp.new" "\$gp"#\&\& cat "$gp.new" >"$gp.x"#' \
+    's#^    cat .*gradle/gradle.properties#    : #' 's#^    echo .\# >>> rex-pod.*#    true#' 's#^\[\[ -f "\$gp" \]\] || : >"\$gp"#cp /dev/null "$gp"#' \
+    's#^if \[\[ ! -L "\$gi" \]\] \&\& .*#if true; then#' 's#^if \[\[ "\$gs" == "\$ge" .*#if true; then#' ; do
+  m="$(sed "$e" <<<"$mvg")"; [[ "$m" != "$mvg" ]] && bash -n <<<"$m" 2>/dev/null || { fail "Maven/Gradle mutant $e is stale or does not parse"; continue; }
+  ! mvg_ok "$m" || fail "Maven/Gradle mutant not caught: $e"
+done
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept"
 exit $rc

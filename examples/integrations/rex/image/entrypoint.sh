@@ -142,7 +142,10 @@ for n in gh git uv pip; do persist "config/$n" "$HOME/.config/$n"; done
 for n in bin lib; do persist "local/$n" "$HOME/.local/$n"; done # npm -g, pip --user, go install, cargo install
 # npm removes an empty bin folder when the last global package goes, which would leave ~/.local/bin a dangling link.
 for n in bin lib; do [[ -e "$KEEP/local/$n/.keep" ]] || : >"$KEEP/local/$n/.keep" 2>/dev/null || :; done
-# `uv tool install` does not persist: uv makes a hard link to place its files, which S3 Files refuses.
+# bun add -g (BUN_INSTALL_GLOBAL_DIR, BUN_INSTALL_BIN in the Dockerfile) puts its packages in ~/.local/lib and its
+# commands in ~/.local/bin, so they persist with npm -g; its cache stays local.
+# `uv tool install` does not persist: uv's tool folder (~/.local/share/uv) is local, and with UV_TOOL_DIR on S3 Files
+# uv fails ("Too many links": it makes a hard link to place its files), so its link in ~/.local/bin then points at nothing.
 persist ssh "$HOME/.ssh" 700                                    # known_hosts, the developer's keys; the pod's keys are in /data and /etc/rex
 chmod 700 "$KEEP/ssh" 2>/dev/null
 persist_file dotfiles/bashrc "$HOME/.bashrc"
@@ -151,10 +154,47 @@ persist_file dotfiles/bash_history "$HOME/.bash_history"
 # Claude Code and git take their directory or file from a variable (set in the image), so they write
 # there directly rather than replace a link to a file.
 [[ -e "$GIT_CONFIG_GLOBAL" ]] || : >"$GIT_CONFIG_GLOBAL"
-# Gradle's per-project cache and build directories on local disk, not in the project on S3 Files.
+# Maven's settings.xml (mirrors, credentials) is the developer's, kept on S3 Files; the repository stays on
+# local disk (MAVEN_ARGS). An empty settings.xml is a Maven error, so the first start seeds a valid one that
+# only says what it is for. A file that is there is never changed.
+mkdir -p "$HOME/.m2"
+if [[ ! -e "$KEEP/m2/settings.xml" ]]; then
+  mkdir -p "$KEEP/m2" && cat >"$KEEP/m2/settings.xml" <<'XML' 2>/dev/null || :
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Your Maven user settings, kept on S3 Files. Add mirrors, servers and profiles here. -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"/>
+XML
+fi
+[[ -s "$KEEP/m2/settings.xml" ]] && persist_file m2/settings.xml "$HOME/.m2/settings.xml"
+# Gradle's caches live on local disk (GRADLE_USER_HOME). Its user gradle.properties and init.d folder are the
+# developer's, kept on S3 Files. The pod adds two things. Its property goes between two marker lines that are written
+# again at every start; the developer's lines outside them stay, and a file whose markers are not one matched pair
+# is left as it is. Its init script, which puts each project's build directory on local disk instead of
+# <project>/build on S3 Files, is written again only while the file in init.d still starts with the pod's marker
+# line, so a copy the developer edited (marker line removed) or a file of that name that is not the pod's stays.
+mkdir -p "$GRADLE_USER_HOME"
+persist gradle/init.d "$GRADLE_USER_HOME/init.d"
+persist_file gradle/gradle.properties "$GRADLE_USER_HOME/gradle.properties"
 mkdir -p "$GRADLE_USER_HOME/init.d"
-cp /opt/rex/gradle/gradle.properties "$GRADLE_USER_HOME/gradle.properties"
-cp /opt/rex/gradle/rex-build-dir.init.gradle.kts "$GRADLE_USER_HOME/init.d/"
+gi="$GRADLE_USER_HOME/init.d/rex-build-dir.init.gradle.kts"
+if [[ ! -L "$gi" ]] && { [[ ! -e "$gi" ]] || [[ "$(head -n1 "$gi" 2>/dev/null)" == "$(head -n1 /opt/rex/gradle/rex-build-dir.init.gradle.kts)" ]]; }; then
+  cp /opt/rex/gradle/rex-build-dir.init.gradle.kts "$gi"
+else
+  log "$gi is not the pod's file; it stays as it is"
+fi
+gp="$(readlink -f "$GRADLE_USER_HOME/gradle.properties")"
+[[ -n "$gp" && -d "${gp%/*}" ]] || gp="$GRADLE_USER_HOME/gradle.properties.local"   # a link that leads nowhere: a local file, which Gradle does not read
+[[ -f "$gp" ]] || : >"$gp"
+gs="$(grep -c '^# >>> rex-pod' "$gp")"; ge="$(grep -c '^# <<< rex-pod' "$gp")"
+if [[ "$gs" == "$ge" && "$gs" -le 1 ]] && { [[ "$gs" == 0 ]] || [[ "$(grep -n '^# >>> rex-pod' "$gp" | cut -d: -f1)" -lt "$(grep -n '^# <<< rex-pod' "$gp" | cut -d: -f1)" ]]; }; then
+  { awk '/^# >>> rex-pod/{s=1;next} /^# <<< rex-pod/{s=0;next} !s' "$gp"
+    echo '# >>> rex-pod: the pod'"'"'s property; written again at every start, edit outside these lines >>>'
+    cat /opt/rex/gradle/gradle.properties
+    echo '# <<< rex-pod <<<'; } >"$gp.new" && mv "$gp.new" "$gp"
+  rm -f "$gp.new"
+else
+  log "$gp has an unmatched rex-pod marker line; it stays as it is"
+fi
 
 # Each CLI calls the blueprint's AI gateway (REX_GATEWAY_URL, inside the cluster) by model name. The pod
 # has no AWS credentials, and no CLI holds a model key: the gateway reads none of the placeholder
@@ -333,7 +373,7 @@ rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "re
       continue
     fi
     printf ' %s="%s"' "$name" "$value"
-  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
+  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|pnpm_config_store_dir|BUN_.*|YARN_.*|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
   echo
 } >/tmp/sshd_config
 /usr/sbin/sshd -f /tmp/sshd_config -E /tmp/sshd.log || { log "sshd did not start"; cat /tmp/sshd.log; exit 1; }

@@ -138,13 +138,17 @@ Where the pod keeps what:
 | `/workspace` | a static Amazon S3 Files volume (`Retain`), one access point per developer | The developer's projects, and under `/workspace/.home` each CLI's settings and session history. It outlives the pod and the Helm release. |
 | `/data` | local `emptyDir` | The live Rex state, the pod's machine ID and SSH host key ([next section](#rex-state-on-local-disk-saved-at-shutdown)). |
 | `/home/rex` (`HOME`) | local `emptyDir` | Generated configuration, with links into `/workspace/.home` for what must persist. |
-| `/cache`, `/tmp` | local `emptyDir` | The runtimes' caches and temporary directories: Go, `uv` and pip, Maven, Gradle, Cargo, npm, mise. |
+| `/cache`, `/tmp` | local `emptyDir` | The runtimes' caches and temporary directories: Go, `uv` and pip, Maven, Gradle, Cargo, npm, pnpm, Yarn, bun, mise. |
 
 Playwright's browser is installed in the image, under `/opt/ms-playwright`. The cache variables are set in the image and kept for login shells by
 `/etc/profile.d/rex-pod.sh`, and Gradle's project cache and build directories go to `/cache` too
 ([`image/gradle/`](image/gradle/gradle.properties)). Builds then write their downloads and
 intermediate files to local disk instead of S3 Files. What stays in a project is its own build
 output by design, such as Maven's `target/`, `node_modules/` or a `uv` `.venv`.
+
+What the image has, from [`image/mise.toml`](image/mise.toml): Node.js with npm, pnpm and Yarn Classic (1.22.22, from the npm registry at an exact version), bun, Python with pip and `uv`, Java
+with Maven and Gradle, Go, and Rust with Cargo. Node.js 26 ships no Corepack, so pnpm and Yarn come from `image/mise.toml`. It has no pipx, and no .NET, Ruby or PHP (not installed, not tested). The sections below say where each tool puts its
+files and what survives a restart; [Dependencies on S3 Files](#dependencies-on-s3-files) has the measurements.
 
 ### Rex state on local disk, saved at shutdown
 
@@ -169,7 +173,8 @@ explains why.
 
 Whatever the developer sets up or installs in the places below is kept in `/workspace/.home` on S3
 Files and is there after a stop and start. The entrypoint links each place at every start and never
-deletes or overwrites a file that is already in `/workspace/.home`.
+deletes or overwrites a file that is already in `/workspace/.home`, with two exceptions that are marked in the
+file: the pod's block in `gradle.properties` and its Gradle init script (below).
 
 | What | Where in the pod | Kept |
 |---|---|---|
@@ -182,10 +187,14 @@ deletes or overwrites a file that is already in `/workspace/.home`.
 | `~/.bashrc`, `~/.profile`, shell history, `known_hosts` and the developer's own SSH keys | `~/` and `~/.ssh` | yes |
 | `git config --global` | `/workspace/.home/gitconfig` | yes |
 | `npm install -g` and `pip install --user` | `~/.local/bin` and `~/.local/lib` (the image sets `npm_config_prefix`; `~/.local/bin` is last on `PATH`) | yes |
+| `bun add -g` | `~/.local/lib/bun-global` and `~/.local/bin` (the image sets `BUN_INSTALL_GLOBAL_DIR` and `BUN_INSTALL_BIN`; the cache is `BUN_INSTALL_CACHE_DIR=/cache/bun`) | yes; a tool installed before a restart ran after it |
+| `yarn global add` | `~/.local/lib/yarn-global` and `~/.local/bin` (the image sets `YARN_GLOBAL_FOLDER`; the cache is `YARN_CACHE_FOLDER=/cache/yarn`) | yes; a tool installed before a restart ran after it |
 | `go install` and `cargo install` | `~/.local/bin` (the image sets `GOBIN` and `CARGO_INSTALL_ROOT`) | yes, the programs; Cargo's own list of what it installed (`~/.local/.crates.toml`) stays local |
 | `~/.config/gh`, `git`, `uv`, `pip` | `~/.config` | yes, links only |
 | Package and build caches | `/cache` | no, local on purpose: regenerable, and many small files |
-| Tools installed with `uv tool install` | `~/.local/share/uv`, with a link in `~/.local/bin` | no: the tool is on local disk and is gone after a restart, and its link in `~/.local/bin` then points at nothing; install it again |
+| Maven's `~/.m2/settings.xml` (mirrors, credentials) | a link to `/workspace/.home/m2/settings.xml`; the repository stays in `/cache/m2` (`MAVEN_ARGS`) | yes; Maven read the mirror in the file after a restart |
+| Gradle's `gradle.properties` and `init.d/` | links in `/cache/gradle` to `/workspace/.home/gradle`; the caches stay in `/cache/gradle` | yes; the pod adds its own entries without replacing yours (below) |
+| Tools installed with `uv tool install` | `~/.local/share/uv`, with a link in `~/.local/bin` | no: the tool is on local disk and is gone after a restart, and its link in `~/.local/bin` then points at nothing; install it again. Pointing `UV_TOOL_DIR` at S3 Files does not work: `uv` fails with `Too many links` |
 | Tools installed with `mise use` | `/opt/mise` | no: it is in the image and read-only |
 | Everything else in `~/.config`, `~/.local/share` and `~/.local/state` | `~/` | no |
 | Kiro CLI's workspace trust, the gateway provider settings, the Playwright and Rex entries | generated | written again at every start |
@@ -198,6 +207,15 @@ How the generated entries and the developer's files share a file:
   and rewrites the gateway's `[model_providers.agentgateway]` table between two `# >>> rex-pod` and
   `# <<< rex-pod` marker lines at every start (so a change of the gateway address reaches it). Every other
   key, table and comment is left alone, and the trust and Playwright tables are added once.
+- **Maven.** The first start writes a `settings.xml` with an empty `<settings/>` element (an empty file is an error for
+  Maven) only when `/workspace/.home/m2/settings.xml` is absent. After that the file is yours and is never rewritten.
+- **Gradle.** The pod adds `org.gradle.projectcachedir=/cache/gradle-project` to `gradle.properties` between two
+  `# >>> rex-pod` and `# <<< rex-pod` marker lines, written again at every start; your lines outside them stay (a
+  `org.gradle.jvmargs=-Xmx1g` line was in effect after a restart). A file whose marker lines are not one matched pair
+  is left as it is. The pod's init script `rex-build-dir.init.gradle.kts`, which puts each project's build directory
+  under `/cache/gradle-build`, is copied into your `init.d/` at every start only while the file there still starts
+  with its `// rex-pod:` line: edit a copy under another name, or remove that line to keep your version. A script of
+  yours in `init.d/` stayed after a restart.
 - **OpenCode.** `opencode.json` is merged with `jq`: the developer's top-level keys win, the two
   gateway providers are the pod's, and the developer's own providers and `mcp` entries stay.
 - **Claude Code, Pi, Oh My Pi, Kiro CLI.** Unchanged: an entry is added only when there is none.
@@ -218,6 +236,25 @@ What the S3 Files volume does, measured on the running pod:
   file in it.
 - `npm install -g` prints `mise ERROR failed to create shim staging directory` after it finishes, because the
   mise shims are in the read-only image. The package is installed and the command exits 0.
+
+### Dependencies on S3 Files
+
+`/workspace` is S3 Files, which is slow for many small files and refuses hard links. Measured on the running pod with
+the tools of the image, with nothing overridden:
+
+| What | Result |
+|---|---|
+| `npm install lodash@4.17.21` into `/workspace` (1,058 files in `node_modules`) | 52 s, cache warm or cold; 0.6 s into `/tmp` (about 50 ms a file). A project with tens of thousands of files takes correspondingly longer: keep a large dependency tree on local disk if you can, or accept the wait on the first install |
+| `python3 -m venv` on `/workspace` | 11 s, against 1.6 s on local disk. Its `bin/python3` is a symbolic link to `/opt/mise/installs/python/3.15.3/bin/python3`, a path of the image |
+| `uv pip install requests` into a venv on `/workspace` | no warning with `UV_LINK_MODE=copy`, which the image sets; without it `uv` prints `Failed to hardlink files; falling back to full copy` on every install |
+| `bun add lodash@4.17.21` into `/workspace` | 15 s with `BUN_INSTALL_CACHE_DIR=/cache/bun`, which the image sets. With the cache on S3 Files it fails with `EMLINK`, because bun hard-links from its cache into the project |
+| `yarn add lodash@4.17.21` into `/workspace` (Yarn Classic) | 32 s; cache in `/cache/yarn` (`YARN_CACHE_FOLDER`). With the default global folder under `~/.config` `yarn global add` fails (`ENOENT ... chmod`); the image points `YARN_GLOBAL_FOLDER` at `~/.local/lib` |
+| `pnpm add lodash@4.17.21` into `/workspace` | 10 s; the store is `/cache/pnpm-store` (`pnpm_config_store_dir`). `npm_config_store_dir` is ignored by pnpm 12 |
+
+`mvn package` (7 s) and `gradle build` (20 s) of a one-dependency project worked with their caches and Gradle's build
+directory on local disk. The tools above put no cache directory of their own under `/workspace` (`uv` writes a `CACHEDIR.TAG` file in a venv).
+Not tested: a restart of a venv made on `/workspace`; a project with tens of thousands of files; `pnpm add -g`; Gradle
+with its daemon.
 
 ### The AI gateway
 
@@ -542,6 +579,9 @@ maven = "3.10.2"
 gradle = "9.9.3"
 rust = { version = "1.100.1", profile = "minimal" }   # rustc, cargo and the standard library
 node = "26.15.0"
+bun = "1.4.5"   # the Dockerfile checks the binary's SHA-256
+pnpm = "12.29.0"   # checked by mise against GitHub's artifact attestation
+"npm:yarn" = "1.22.22"   # Yarn Classic, from the npm registry at an exact version
 
 # Coding CLIs, as native binaries (checked by mise's aqua backend)
 claude = "2.1.341"
@@ -570,7 +610,7 @@ fd = "10.5.2"
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
 | [`image/opencode-resume.sh`](image/opencode-resume.sh) | Run by the OpenCode resume rule: waits until OpenCode lists a session for the folder, then runs `opencode --continue` |
 | [`image/rex-browser.sh`](image/rex-browser.sh), [`image/pw-mcp.sh`](image/pw-mcp.sh) | At pod start, add the Playwright MCP server and the terminal-browser skill to each coding CLI's configuration; `pw-mcp` is the command that starts the server |
-| [`image/gradle/`](image/gradle/gradle.properties) | Gradle settings that keep its project cache and build directories under `/cache` |
+| [`image/gradle/`](image/gradle/gradle.properties) | The pod's Gradle property and init script, which keep its project cache and build directories under `/cache`; the entrypoint adds them to your kept files |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |
 | [`charts/rex-developer/values.schema.json`](charts/rex-developer/values.schema.json) | What a developer's values may be: the name, the keys, `suspended`, `expose` |
@@ -738,8 +778,9 @@ and the developer's sessions and workspace carry over to the new one.
 [`scripts/build-image.sh`](scripts/build-image.sh) tags the image with a hash of the files in
 `image/`, so a changed version is a new tag and the previous image stays in the repository. The
 image build installs every tool, so nothing is installed when the pod starts, and it stops if a
-tool is missing, if the Oh My Pi binary does not match the release's SHA-256 (mise's `github`
-backend does not check a checksum; the Dockerfile's `OMP_SHA256_*` arguments hold it), or if
+tool is missing, if the Oh My Pi or bun binary does not match the release's SHA-256 (mise's `github`
+backend does not check a checksum, and its bun backend only compares GitHub's own digest; the Dockerfile's
+`OMP_SHA256_*` and `BUN_SHA256_*` arguments hold them), or if
 Rex's resume rules in `init.lua` have a mistake.
 
 ## Quick start
