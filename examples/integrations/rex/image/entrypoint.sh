@@ -140,7 +140,7 @@ persist agents "$HOME/.agents"                                  # the skills fol
 persist config/opencode "$HOME/.config/opencode"
 # gh keeps its sign-in in GH_CONFIG_DIR (= $KEEP/config/gh, the folder ~/.config/gh links to): hosts.yml, mode 0600, because the pod
 # has no keyring for gh to use. The folder is made 0700 before the link below can make it with the default mode.
-mkdir -p -m 700 "$KEEP/config/gh" && chmod 700 "$KEEP/config/gh" || log "could not make $KEEP/config/gh with mode 700"
+mkdir -p -m 700 "$KEEP/config/gh" && chmod 700 "$KEEP/config/gh" || log "could not make $KEEP/config/gh with mode 700: the gh sign-in folder may be readable by others"
 for n in gh git uv pip; do persist "config/$n" "$HOME/.config/$n"; done
 for n in bin lib; do persist "local/$n" "$HOME/.local/$n"; done # npm -g, pip --user, go install, cargo install
 # npm removes an empty bin folder when the last global package goes, which would leave ~/.local/bin a dangling link.
@@ -157,11 +157,12 @@ persist_file dotfiles/bash_history "$HOME/.bash_history"
 # Claude Code and git take their directory or file from a variable (set in the image), so they write
 # there directly rather than replace a link to a file.
 [[ -e "$GIT_CONFIG_GLOBAL" ]] || : >"$GIT_CONFIG_GLOBAL"
-# git asks gh for the token of github.com, as `gh auth setup-git` sets it up. It is added only when the developer's git
-# config has no helper for that host yet, so a helper of their own, or one set earlier, is never changed or doubled.
+# git asks gh for the token of github.com, as `gh auth setup-git` sets it up, but without the empty entry that command adds
+# first (it would reset every other helper). One write, only when no helper for that host is set at any level (system,
+# the developer's git config, a variable), so a helper of their own, or one set earlier, is never changed or doubled.
 for h in https://github.com https://gist.github.com; do
-  git config --global --get-all "credential.$h.helper" >/dev/null 2>&1 ||
-    { git config --global --add "credential.$h.helper" '' && git config --global --add "credential.$h.helper" '!gh auth git-credential'; } ||
+  git config --get-all "credential.$h.helper" >/dev/null 2>&1 ||
+    git config --global --add "credential.$h.helper" '!gh auth git-credential' ||
     log "could not add the gh credential helper for $h"
 done
 # Maven's settings.xml (mirrors, credentials) is the developer's, kept on S3 Files; the repository stays on

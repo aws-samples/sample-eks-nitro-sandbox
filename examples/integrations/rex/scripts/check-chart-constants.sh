@@ -440,30 +440,41 @@ for e in 's/^    GH_CONFIG_DIR=.*/    GH_X=1 \\/' 's#^    GH_CONFIG_DIR=.*#    G
 done
 m="$(mutate "$ml" '/^gh = /d')" && { ! gh_ok "$df" "$m" "$ep" || fail "gh mutant not caught: gh removed from mise.toml"; }
 m="$(mutate "$ml" 's/^gh = .*/gh = "latest"/')" && { ! gh_ok "$df" "$m" "$ep" || fail "gh mutant not caught: gh not pinned"; }
-for e in 's/|GH_CONFIG_DIR)\$/)$/' 's/mkdir -p -m 700 "\$KEEP\/config\/gh"/mkdir -p -m 755 "$KEEP\/config\/gh"/' 's/for n in gh git uv pip/for n in git uv pip/'; do
+for e in 's/|GH_CONFIG_DIR)\$/)$/' 's/for n in gh git uv pip/for n in git uv pip/'; do
   m="$(mutate "$ep" "$e")" || { fail "gh mutant $e is stale"; continue; }
   ! gh_ok "$df" "$ml" "$m" || fail "gh mutant not caught: $e"
 done
-# The helper block, run on a scratch git config: it is added once however often the pod starts, next to what the developer has, and
-# never beside a helper of the developer's own for the same host.
+# The helper block, run on scratch git configs. Fresh config: each host gets the helper once however often the pod starts, with no
+# empty reset entry, next to what the developer has. A helper already set for a host, in the developer's config or at system
+# level, is left alone and nothing is added beside it.
 ghblk="$(sed -n '/^for h in https:\/\/github.com/,/^done$/p' "$ep")"
 gh_helper_ok() {  # gh_helper_ok <block>
-  local b="$1" r="$scratch/gh.$RANDOM"; mkdir -p "$r"
+  local b="$1" r="$scratch/gh.$RANDOM" h=credential.https://github.com.helper g=credential.https://gist.github.com.helper; mkdir -p "$r"
   local run='log() { echo "$*"; }; '"$b"
-  printf '[user]\n\tname = Dev\n[credential "https://gist.github.com"]\n\thelper = store\n' >"$r/gc"
-  GIT_CONFIG_GLOBAL="$r/gc" bash -c "$run" >/dev/null 2>&1 && GIT_CONFIG_GLOBAL="$r/gc" bash -c "$run" >/dev/null 2>&1 || return 1
-  [[ "$(git config -f "$r/gc" --get-all credential.https://github.com.helper | grep -c 'gh auth git-credential')" == 1 ]] || return 1
-  [[ "$(git config -f "$r/gc" --get-all credential.https://github.com.helper | head -n1)" == "" ]] || return 1   # the empty entry first: no other helper runs
-  [[ "$(git config -f "$r/gc" --get-all credential.https://gist.github.com.helper)" == store ]] || return 1   # the developer's own helper stays alone
-  [[ "$(git config -f "$r/gc" user.name)" == Dev ]]
+  : >"$r/none"; printf '[user]\n\tname = Dev\n' >"$r/gc"
+  GIT_CONFIG_SYSTEM="$r/none" GIT_CONFIG_GLOBAL="$r/gc" bash -c "$run" >/dev/null 2>&1 && GIT_CONFIG_SYSTEM="$r/none" GIT_CONFIG_GLOBAL="$r/gc" bash -c "$run" >/dev/null 2>&1 || return 1
+  [[ "$(git config -f "$r/gc" --get-all $h)" == '!gh auth git-credential' && "$(git config -f "$r/gc" --get-all $g)" == '!gh auth git-credential' ]] || return 1
+  [[ "$(git config -f "$r/gc" user.name)" == Dev ]] || return 1
+  # a helper at system level for one host, the developer's own in their git config for the other
+  printf '[credential "https://github.com"]\n\thelper = sys\n' >"$r/sys"; printf '[credential "https://gist.github.com"]\n\thelper = store\n' >"$r/gc2"
+  GIT_CONFIG_SYSTEM="$r/sys" GIT_CONFIG_GLOBAL="$r/gc2" bash -c "$run" >/dev/null 2>&1 || return 1
+  [[ "$(git config -f "$r/gc2" --get-all $h | wc -l)" == 0 && "$(git config -f "$r/gc2" --get-all $g)" == store ]]
 }
 [[ -n "$ghblk" ]] || fail "the entrypoint has no gh credential helper block"
-gh_helper_ok "$ghblk" || fail "the gh credential helper block is not added once, or changed the developer's git config"
-for e in 's#^  git config --global --get-all .* ||$#  false ||#' "s#--add \"credential.\$h.helper\" '!gh auth git-credential'#--add \"credential.\$h.helper\" '!gh auth git-credential' \&\& git config --global --unset-all credential.https://gist.github.com.helper#" \
-    "s# git config --global --add \"credential.\$h.helper\" '' \&\&##" 's#!gh auth git-credential#!gh auth status#'; do
+gh_helper_ok "$ghblk" || fail "the gh credential helper block is not added once, added an empty reset entry, or changed a helper the developer or the system set"
+for e in 's#^  git config --get-all .* ||$#  false ||#' 's#git config --get-all#git config --global --get-all#' 's#!gh auth git-credential#!gh auth status#' \
+    "s#--add \"credential.\$h.helper\" '!gh#--add \"credential.\$h.helper\" '' \\&\\& git config --global --add \"credential.\$h.helper\" '!gh#"; do
   m="$(sed "$e" <<<"$ghblk")"; [[ "$m" != "$ghblk" ]] && bash -n <<<"$m" 2>/dev/null || { fail "gh helper mutant $e is stale or does not parse"; continue; }
   ! gh_helper_ok "$m" || fail "gh helper mutant not caught: $e"
 done
+# The folder's mode: the block that makes it, run on a scratch folder that starts 0755 (as on dev1) and, with the chmod mutated away, must not end 0700.
+modblk="$(grep -F 'mkdir -p -m 700 "$KEEP/config/gh"' "$ep")"
+mod_ok() {  # mod_ok <line>
+  local r="$scratch/mod.$RANDOM"; mkdir -p "$r/config/gh"; chmod 755 "$r/config/gh"
+  KEEP="$r" bash -c 'log() { echo "$*"; }; '"$1" >/dev/null 2>&1; [[ "$(stat -c %a "$r/config/gh")" == 700 ]]
+}
+[[ -n "$modblk" ]] && mod_ok "$modblk" || fail "the entrypoint does not make the gh folder mode 700, also when it already exists"
+m="$(sed 's# \&\& chmod 700 "\$KEEP/config/gh"##' <<<"$modblk")"; [[ "$m" != "$modblk" ]] && { ! mod_ok "$m" || fail "gh folder mode mutant not caught: chmod removed"; }
 
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once"
 exit $rc
