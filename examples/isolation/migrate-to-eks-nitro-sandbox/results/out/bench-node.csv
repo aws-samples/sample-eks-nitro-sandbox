@@ -1,4 +1,0 @@
-runtime,instance_type,node_vcpu,node_memory,allocatable_cpu,allocatable_memory
-kata-qemu,m8i.2xlarge,8,32313732Ki,7910m,30621060Ki
-gvisor,m8i.2xlarge,8,32313728Ki,7910m,30621056Ki
-nitro-sandbox,m8i.2xlarge,8,32354360Ki,7760m,28673Mi

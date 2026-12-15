@@ -12,7 +12,6 @@ resources:
   - tool-runner.yaml
   - neighbour.yaml
   - support.yaml
-  - networkpolicy.yaml
 images:
   - name: 123456789012.dkr.ecr.us-west-2.amazonaws.com/tool-runner
     newName: 123456789012.dkr.ecr.us-west-2.amazonaws.com/tool-runner

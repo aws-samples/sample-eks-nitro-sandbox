@@ -1,7 +1,0 @@
-runtime,direction,n,mean_gbit_s,median_gbit_s,min_gbit_s,max_gbit_s
-kata-qemu,upload,10,17.7,17.9,16.2,19.0
-kata-qemu,download,10,19.0,19.1,18.8,19.3
-gvisor,upload,10,24.8,24.8,24.7,25.0
-gvisor,download,10,24.8,24.8,24.7,24.9
-nitro-sandbox,upload,10,31.2,31.2,29.9,31.9
-nitro-sandbox,download,10,31.1,31.2,30.4,32.1

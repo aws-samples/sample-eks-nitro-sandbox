@@ -1,4 +1,0 @@
-runtime,n,mean_ms,median_ms,min_ms,max_ms
-kata-qemu,10,5519.6,5522.1,5433.6,5574.5
-gvisor,10,2238.7,2238.6,2163.6,2296.6
-nitro-sandbox,10,5377.8,5346.1,5217.9,5561.7

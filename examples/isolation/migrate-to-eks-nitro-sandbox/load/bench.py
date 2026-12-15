@@ -158,65 +158,14 @@ def pod_manifest(
     return {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
 
 
-def network_policy() -> dict[str, Any]:
-    """Allow only bench clients to reach the iperf3 server on port 5201."""
-    port = [{"port": 5201, "protocol": "TCP"}]
-    return {
-        "apiVersion": "networking.k8s.io/v1",
-        "kind": "List",
-        "items": [
-            {
-                "apiVersion": "networking.k8s.io/v1",
-                "kind": "NetworkPolicy",
-                "metadata": {"name": "bench-server"},
-                "spec": {
-                    "podSelector": {"matchLabels": {"tool-runner/role": "bench-server"}},
-                    "policyTypes": ["Ingress"],
-                    "ingress": [
-                        {
-                            "from": [
-                                {
-                                    "podSelector": {
-                                        "matchLabels": {"tool-runner/role": "bench-client"}
-                                    }
-                                }
-                            ],
-                            "ports": port,
-                        }
-                    ],
-                },
-            },
-            {
-                "apiVersion": "networking.k8s.io/v1",
-                "kind": "NetworkPolicy",
-                "metadata": {"name": "bench-client"},
-                "spec": {
-                    "podSelector": {"matchLabels": {"tool-runner/role": "bench-client"}},
-                    "policyTypes": ["Egress"],
-                    "egress": [
-                        {
-                            "to": [
-                                {
-                                    "podSelector": {
-                                        "matchLabels": {"tool-runner/role": "bench-server"}
-                                    }
-                                }
-                            ],
-                            "ports": port,
-                        }
-                    ],
-                },
-            },
-        ],
-    }
-
-
 def create(ns: str, manifest: dict[str, Any]) -> None:
     kubectl(["apply", "-f", "-"], ns, stdin=json.dumps(manifest))
 
 
-def delete_role(ns: str, role: str) -> None:
-    kubectl(["delete", "pod", "-l", f"tool-runner/role={role}", "--wait=true", "--timeout=10m"], ns)
+def delete_pods(ns: str, names: list[str]) -> None:
+    """Delete helper pods by exact name, so a pod the sample did not create is never touched."""
+    for name in names:
+        kubectl(["delete", "pod", name, "--ignore-not-found", "--wait=true", "--timeout=10m"], ns)
 
 
 def wait_ready(ns: str, name: str, timeout: int = 600) -> None:
@@ -342,7 +291,7 @@ def start(ns: str, runtime: str, image: str, out: Path, reps: int) -> None:
         ms = start_one(ns, pod_manifest(f"start-{rep:02d}", runtime, image, "bench-start"))
         rows.append({"rep": rep, "ms": round(ms, 1)})
         say(f"start rep {rep}: {ms:.0f} ms")
-        delete_role(ns, "bench-start")
+        delete_pods(ns, [f"start-{rep:02d}"])
     write(out / "start.json", json.dumps(rows, indent=2) + "\n")
 
 
@@ -379,8 +328,10 @@ def density(args: argparse.Namespace, out: Path) -> None:
         ready = 0
         reason = f"reached the limit of {MAX_PODS} pods"
         node = ""
+        created: list[str] = []
         for i in range(1, MAX_PODS + 1):
             name = f"dens-{i:02d}"
+            created.append(name)
             create(ns, pod_manifest(name, runtime, image, "bench-density"))
             # The first pod may wait for a new Auto Mode node; later pods get the grace time.
             wait = 600 if i == 1 else grace
@@ -416,7 +367,7 @@ def density(args: argparse.Namespace, out: Path) -> None:
         }
         write(out / "density" / f"rep-{rep:02d}.json", json.dumps(result, indent=2) + "\n")
         say(f"density rep {rep}: {ready} Ready; next pod: {reason}")
-        delete_role(ns, "bench-density")
+        delete_pods(ns, created)
 
 
 def run(args: argparse.Namespace) -> None:
@@ -449,14 +400,12 @@ def run(args: argparse.Namespace) -> None:
             if "disk" in tests:
                 disk(ns, "bench-client", out, args.reps)
             if "net" in tests:
-                create(ns, network_policy())
                 create(ns, pod_manifest("bench-server", runtime, image, "bench-server"))
                 wait_ready(ns, "bench-server")
                 ip = pod_state(ns, "bench-server")["status"]["podIP"]
                 net(ns, "bench-client", ip, out, args.reps)
         finally:
-            delete_role(ns, "bench-client")
-            delete_role(ns, "bench-server")
+            delete_pods(ns, ["bench-client", "bench-server"])
     if "start" in tests:
         start(ns, runtime, image, out, args.reps)
     if "density" in tests:

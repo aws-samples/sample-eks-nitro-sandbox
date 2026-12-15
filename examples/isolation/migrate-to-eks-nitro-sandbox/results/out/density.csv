@@ -1,4 +1,0 @@
-runtime,n,mean_pods,median_pods,min_pods,max_pods
-kata-qemu,10,2.0,2.0,2.0,2.0
-gvisor,10,2.0,2.0,2.0,2.0
-nitro-sandbox,10,2.0,2.0,2.0,2.0

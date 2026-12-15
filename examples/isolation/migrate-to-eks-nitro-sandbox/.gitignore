@@ -11,6 +11,7 @@ __pycache__/
 tfplan
 crash.log
 
-# Raw output of a run. The tables are in results/out/.
+# Output of a run stays on your computer: raw data, tables and logs.
 results/raw/
+results/out/
 results/logs/
