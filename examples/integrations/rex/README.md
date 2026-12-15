@@ -383,6 +383,10 @@ every start for `/workspace` and each git repository up to three levels below it
 shim on PATH writes it for the folder Kiro CLI is started in, when that is under `/workspace`. Kiro CLI
 then opens straight to its prompt. A folder outside `/workspace` still asks.
 
+Kiro CLI 3.x asks a developer with saved V2 sessions to choose between V3 and V2 on first launch. `image/rex-kiro-engine.sh` saves
+`chat.agentEngine` as `v3` in `~/.kiro/settings/cli.json` at every start, so Kiro CLI opens on V3 without asking;
+`kiro-cli --v2` still runs V2 for one session.
+
 ### Browser tools for the coding CLIs
 
 Every coding CLI can drive a browser two ways, and the pod sets both up at every start
