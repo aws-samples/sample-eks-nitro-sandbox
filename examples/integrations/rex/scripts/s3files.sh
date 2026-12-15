@@ -5,12 +5,13 @@
 # The Amazon EFS CSI driver (3.5.1 or newer, with a Pod Identity association on efs-csi-node-sa)
 # is a shared install: this file reads it and never changes it.
 S3F_MIN_DRIVER=3.5.1
-S3F_BUCKET="${S3F_BUCKET:-rex-s3f}"   # the account and Region are added by s3f_names
-S3F_ROLE="${S3F_ROLE:-rex-s3f-sync}"
-S3F_SG_NAME="${S3F_SG_NAME:-rex-s3f-nfs}"
 S3F_TAGS="Key=ManagedBy,Value=rex Key=auto-delete,Value=no"
 
-s3f_names() { S3F_BUCKET_NAME="$S3F_BUCKET-$ACCOUNT_ID-$AWS_REGION"; S3F_FS_ID="$(state_get S3F_FS_ID)"; }
+# The names come from .env, which load_env has read by the time this runs (this file is sourced first).
+s3f_names() {
+  : "${S3F_BUCKET:=rex-s3f}" "${S3F_ROLE:=rex-s3f-sync}" "${S3F_SG_NAME:=rex-s3f-nfs}"   # the account and Region are added below
+  S3F_BUCKET_NAME="$S3F_BUCKET-$ACCOUNT_ID-$AWS_REGION"; S3F_FS_ID="$(state_get S3F_FS_ID)"
+}
 
 # s3f_check_driver: stops with the reader's step when the shared driver is missing or too old,
 # and sets S3F_NODE_ROLE_ARN to the role the node service account uses.
@@ -156,7 +157,7 @@ s3f_up() {
 }
 
 # s3f_developer: one access point rooted at /developers/<developer>, owned by uid and gid 1000 (the
-# developer in the image), and the static volume that uses it (deploy/workspace-pv.yaml). Idempotent.
+# developer in the image). The static volume that uses it is in the rex-developer chart. Idempotent.
 # Sets S3F_AP_ID.
 s3f_developer() {
   local ap name="rex-$DEVELOPER"
@@ -176,18 +177,12 @@ s3f_developer() {
   require_mark "access point $name" "$(aws s3files get-access-point --access-point-id "$ap" \
     --query "tags[?key=='ManagedBy'].value | [0]" --output text)"
   S3F_AP_ID="$ap"
-  if kc_present pv "$PV"; then
-    [[ "$(kc get pv "$PV" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')" == "$SAMPLE" ]] ||
-      die "volume $PV exists and is not marked as this blueprint's; not reusing it"
-  else
-    render "$SAMPLE_DIR/deploy/workspace-pv.yaml" | kc create -f -
-  fi
-  echo "  developer $DEVELOPER: access point $ap, volume $PV"
+  echo "  developer $DEVELOPER: access point $ap"
 }
 
 # s3f_down: removes, in order, the access points, the mount targets, the file system, the security
-# group, the synchronization role and the bucket, each only when it carries the mark. The pods and
-# the volumes that use them are removed before this runs. Returns non-zero when something was skipped.
+# group, the synchronization role and the bucket, each only when it carries the mark. The releases (and so the
+# volumes that use them) are removed before this runs. Returns non-zero when something was skipped.
 s3f_down() {
   s3f_names
   local rc=0 fs mark id sg vpc

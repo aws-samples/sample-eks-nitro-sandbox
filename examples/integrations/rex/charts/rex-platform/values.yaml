@@ -1,0 +1,31 @@
+# AWS Region the gateway signs for (bedrock.region and the Mantle host).
+region: us-west-2
+
+# The model names the coding CLIs can ask the gateway for, and the Bedrock model each is served by.
+# kind: Claude models use Bedrock Runtime (RuntimeOnly); GPT models use Bedrock Mantle (MantleOnly).
+# short/long is the rex/name label. One entry per AgentgatewayModel.
+models:
+  - {name: opus, match: "opus", label: short, target: us.anthropic.claude-opus-5-5, mantle: false}
+  - {name: claude-opus-5-5, match: "claude-opus-5-5", label: long, target: us.anthropic.claude-opus-5-5, mantle: false}
+  - {name: anthropic-claude-opus-5-5, match: "anthropic.claude-opus-5-5", label: long, target: us.anthropic.claude-opus-5-5, mantle: false}
+  - {name: us-anthropic-claude-opus-5-5, match: "us.anthropic.claude-opus-5-5", label: long, target: us.anthropic.claude-opus-5-5, mantle: false}
+  - {name: sonnet, match: "sonnet", label: short, target: us.anthropic.claude-sonnet-5-5, mantle: false}
+  - {name: claude-sonnet-5-5, match: "claude-sonnet-5-5", label: long, target: us.anthropic.claude-sonnet-5-5, mantle: false}
+  - {name: anthropic-claude-sonnet-5-5, match: "anthropic.claude-sonnet-5-5", label: long, target: us.anthropic.claude-sonnet-5-5, mantle: false}
+  - {name: us-anthropic-claude-sonnet-5-5, match: "us.anthropic.claude-sonnet-5-5", label: long, target: us.anthropic.claude-sonnet-5-5, mantle: false}
+  - {name: haiku, match: "haiku", label: short, target: us.anthropic.claude-haiku-5-5, mantle: false}
+  - {name: claude-haiku-5-5, match: "claude-haiku-5-5", label: long, target: us.anthropic.claude-haiku-5-5, mantle: false}
+  - {name: anthropic-claude-haiku-5-5, match: "anthropic.claude-haiku-5-5", label: long, target: us.anthropic.claude-haiku-5-5, mantle: false}
+  - {name: us-anthropic-claude-haiku-5-5, match: "us.anthropic.claude-haiku-5-5", label: long, target: us.anthropic.claude-haiku-5-5, mantle: false}
+  - {name: terra, match: "terra", label: short, target: openai.gpt-5.6-terra, mantle: true}
+  - {name: gpt-5-6-terra, match: "gpt-5.6-terra", label: long, target: openai.gpt-5.6-terra, mantle: true}
+  - {name: openai-gpt-5-6-terra, match: "openai.gpt-5.6-terra", label: long, target: openai.gpt-5.6-terra, mantle: true}
+  - {name: luna, match: "luna", label: short, target: openai.gpt-5.6-luna, mantle: true}
+  - {name: gpt-5-6-luna, match: "gpt-5.6-luna", label: long, target: openai.gpt-5.6-luna, mantle: true}
+  - {name: openai-gpt-5-6-luna, match: "openai.gpt-5.6-luna", label: long, target: openai.gpt-5.6-luna, mantle: true}
+  - {name: astra, match: "astra", label: short, target: openai.gpt-6-astra, mantle: true}
+  - {name: gpt-6-astra, match: "gpt-6-astra", label: long, target: openai.gpt-6-astra, mantle: true}
+  - {name: openai-gpt-6-astra, match: "openai.gpt-6-astra", label: long, target: openai.gpt-6-astra, mantle: true}
+  - {name: gpt-5.4, match: "gpt-5.4", label: short, target: openai.gpt-5.4-2026-03-05, mantle: true}
+  - {name: gpt-5-4-2026-03-05, match: "gpt-5.4-2026-03-05", label: long, target: openai.gpt-5.4-2026-03-05, mantle: true}
+  - {name: openai-gpt-5-4-2026-03-05, match: "openai.gpt-5.4-2026-03-05", label: long, target: openai.gpt-5.4-2026-03-05, mantle: true}

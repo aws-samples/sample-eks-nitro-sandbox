@@ -13,20 +13,30 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 skip() { printf 'SKIPPED: %s\n' "$*" >&2; }
 
 load_env() {
+  # A DEVELOPER given on the command line (DEVELOPER=dev2 ./scripts/setup.sh, or clean.sh for each exposed
+  # developer) wins over the one in .env.
+  local caller_developer="${DEVELOPER:-}"
   [[ -f "$SAMPLE_DIR/.env" ]] && { set -a; source "$SAMPLE_DIR/.env"; set +a; }
+  [[ -z "$caller_developer" ]] || DEVELOPER="$caller_developer"
   : "${CLUSTER_NAME:=sandbox-demo}" "${AWS_REGION:=us-west-2}" "${NAMESPACE:=rex}" "${DEVELOPER:=dev1}"
   : "${DEFAULT_MODEL:=sonnet}" "${CODEX_MODEL:=gpt-5.6-terra}"
-  : "${POD_CPU:=2}" "${POD_MEMORY:=4Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
-  : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}"
+  : "${POD_CPU:=2}" "${POD_MEMORY:=8Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
+  : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}" "${EDNS_ROLE:=rex-external-dns-$CLUSTER_NAME}"
   [[ -z "${MODEL_ID:-}" ]] ||
-    die "MODEL_ID is no longer used: the gateway maps model names (deploy/models.yaml); set DEFAULT_MODEL to opus, sonnet or haiku"
-  [[ "$DEVELOPER" =~ ^[a-z0-9]([a-z0-9-]{0,20}[a-z0-9])?$ ]] ||
-    die "DEVELOPER '$DEVELOPER' must be lower case letters, digits and dashes, 22 characters at most"
+    die "MODEL_ID is no longer used: the gateway maps model names (charts/rex-platform/values.yaml); set DEFAULT_MODEL to opus, sonnet or haiku"
+  # The same rule as the developer chart's schema, so a bad name stops before anything is created.
+  [[ "$DEVELOPER" =~ ^[a-z]([a-z0-9-]{0,20}[a-z0-9])?$ ]] ||
+    die "DEVELOPER '$DEVELOPER' must be lower case letters, digits and dashes, start with a letter, 22 characters at most"
+  # Names whose objects would share a name with another object of the blueprint: the platform's release
+  # (rex-platform), the gateway's objects (rex-gateway), and another developer's Services and ConfigMap
+  # (rex-<name>-ssh, -ssh-public, -ssh-keys). The same rule is in the chart's schema.
+  [[ ! "$DEVELOPER" =~ ^(rex-platform|gateway)$ && ! "$DEVELOPER" =~ -ssh(-public|-keys)?$ ]] ||
+    die "DEVELOPER '$DEVELOPER' would share object names with the platform or another developer (rex-platform, gateway, or a name ending in -ssh, -ssh-public or -ssh-keys); choose another"
   # These values are written into the pod's manifest (and from there into sshd's configuration), so
   # each is held to the characters its kind of value uses.
   [[ "$NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "NAMESPACE '$NAMESPACE' is not a Kubernetes namespace name"
   [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS_REGION '$AWS_REGION' is not a Region name"
-  # The CLIs ask the gateway for these names, so each must be one the gateway serves (deploy/models.yaml).
+  # The CLIs ask the gateway for these names, so each must be one the gateway serves (charts/rex-platform/values.yaml).
   [[ "$DEFAULT_MODEL" =~ ^(opus|sonnet|haiku)$ ]] || die "DEFAULT_MODEL '$DEFAULT_MODEL' is not opus, sonnet or haiku"
   # Whether the gateway serves these names is checked against its objects (models_ok).
   [[ "$CODEX_MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "CODEX_MODEL '$CODEX_MODEL' is not a model name, such as gpt-5.6-terra"
@@ -125,14 +135,13 @@ aws_exists() {
 # require_mark <what> <value of the ManagedBy tag>: only a resource this blueprint marked is touched.
 require_mark() { [[ "$2" == "$SAMPLE" ]] || die "$1 exists and is not marked ManagedBy=$SAMPLE; not touching it"; }
 
-# Render a file from deploy/ with the run's values.
+# Render a file from deploy/ with the run's values (the IAM documents, the namespace, the optional NLB).
 render() {
   sed -e "s|<NAMESPACE>|$NAMESPACE|g" -e "s|<AWS_REGION>|$AWS_REGION|g" -e "s|<DEVELOPER>|$DEVELOPER|g" \
       -e "s|<ACCOUNT_ID>|${ACCOUNT_ID:-}|g" -e "s|<DEFAULT_MODEL>|$DEFAULT_MODEL|g" -e "s|<CODEX_MODEL>|$CODEX_MODEL|g" \
       -e "s|<GATEWAY_URL>|$GATEWAY_URL|g" \
       -e "s|<CPU>|$POD_CPU|g" -e "s|<MEMORY>|$POD_MEMORY|g" -e "s|<IMAGE>|${IMAGE:-}|g" \
-      -e "s|<S3F_FS_ID>|${S3F_FS_ID:-}|g" -e "s|<S3F_AP_ID>|${S3F_AP_ID:-}|g" \
-      -e "s|<SOURCE_RANGES>|${SOURCE_RANGES_YAML:-}|g" "$1"
+      -e "s|<S3F_FS_ID>|${S3F_FS_ID:-}|g" -e "s|<S3F_AP_ID>|${S3F_AP_ID:-}|g" "$1"
 }
 
 # model_ids <file>: the Bedrock model of each AgentgatewayModel in <file>, one per line, sorted. The
@@ -163,7 +172,7 @@ model_ids() {
               and .spec.policies.auth.aws.serviceName == "bedrock-mantle"
            then "ID \($id)" else "BAD \($n): a GPT model needs MantleOnly, baseURL https://bedrock-mantle.\($region).api.aws and auth.aws.serviceName bedrock-mantle" end
          else "BAD \($n): model \($id) is neither a us.anthropic.claude-* profile nor an openai.* model" end)
-  ' "$1")" || { echo "could not read $1 as the dry run of deploy/models.yaml" >&2; return 1; }
+  ' "$1")" || { echo "could not read $1 as the dry run of charts/rex-platform/values.yaml" >&2; return 1; }
   if grep -q '^BAD ' <<<"$out"; then
     sed -n 's/^BAD /  /p' <<<"$out" >&2
     return 1
@@ -184,22 +193,22 @@ served_ok() {
      | .spec.policies.transformations[0].expression
      | select(type == "string" and test($p))] | length == 1' "$file" >/dev/null
 }
-# The CLIs start on these two names (deploy/sandbox.yaml), so each must be one the gateway serves.
+# The CLIs start on these two names (the rex-developer chart), so each must be one the gateway serves.
 models_ok() {
   served_ok CODEX_MODEL '\A"openai\.[a-z0-9.-]+"\z' "$1" ||
-    die "CODEX_MODEL '$CODEX_MODEL' is not a GPT name the gateway serves (deploy/models.yaml), such as gpt-5.6-terra"
+    die "CODEX_MODEL '$CODEX_MODEL' is not a GPT name the gateway serves (charts/rex-platform/values.yaml), such as gpt-5.6-terra"
   served_ok DEFAULT_MODEL '\A"us\.anthropic\.claude-[a-z0-9.-]+"\z' "$1" ||
-    die "DEFAULT_MODEL '$DEFAULT_MODEL' is not a Claude name the gateway serves (deploy/models.yaml), such as sonnet"
+    die "DEFAULT_MODEL '$DEFAULT_MODEL' is not a Claude name the gateway serves (charts/rex-platform/values.yaml), such as sonnet"
 }
 
 # gateway_policy <dry-run file>: the gateway role's policy, filled in from the name table (see
-# model_ids), so the role may invoke exactly the Bedrock models that deploy/models.yaml maps a name
+# model_ids), so the role may invoke exactly the Bedrock models that charts/rex-platform/values.yaml maps a name
 # to: each US Claude inference profile, its foundation models only through that profile, and each
 # GPT model on Bedrock Mantle.
 gateway_policy() {
   local ids profiles fms gpts
-  ids="$(model_ids "$1")" || die "deploy/models.yaml is not a table this blueprint can write a policy for (above)"
-  [[ -n "$ids" ]] || die "deploy/models.yaml maps no model"
+  ids="$(model_ids "$1")" || die "charts/rex-platform/values.yaml is not a table this blueprint can write a policy for (above)"
+  [[ -n "$ids" ]] || die "charts/rex-platform/values.yaml maps no model"
   profiles="$({ grep '^us\.' <<<"$ids" || true; } | jq -R --arg p "arn:aws:bedrock:$AWS_REGION:$ACCOUNT_ID:inference-profile/" '$p + .' | jq -s -c .)"
   fms="$({ grep '^us\.' <<<"$ids" || true; } | jq -R '"arn:aws:bedrock:*::foundation-model/" + ltrimstr("us.")' | jq -s -c .)"
   gpts="$({ grep '^openai\.' <<<"$ids" || true; } | jq -R . | jq -s -c .)"
@@ -215,11 +224,11 @@ gateway_policy() {
 state_get() { [[ -f "$STATE_FILE" ]] && sed -n "s/^$1=//p" "$STATE_FILE" | tail -1 || true; }
 state_put() { printf '%s=%s\n' "$1" "$2" >> "$STATE_FILE"; }
 
-# ns_label <namespace>: the managed-by label of the namespace ("NONE" when it has none), or "ABSENT"
+# ns_label <namespace>: the part-of label of the namespace ("NONE" when it has none), or "ABSENT"
 # when the namespace is confirmed missing. Any failure of kubectl stops the script.
 ns_label() {
   local out
-  out="$(kc get namespace "$1" --ignore-not-found -o jsonpath='{.metadata.name}{" "}{.metadata.labels.app\.kubernetes\.io/managed-by}')" ||
+  out="$(kc get namespace "$1" --ignore-not-found -o jsonpath='{.metadata.name}{" "}{.metadata.labels.app\.kubernetes\.io/part-of}')" ||
     die "could not determine whether namespace $1 exists"
   [[ -n "$out" ]] || { echo ABSENT; return; }
   out="${out#* }"
@@ -259,6 +268,108 @@ sandbox_mode() {
     *) die "Sandbox $SANDBOX has operatingMode '$out', which this blueprint does not know" ;;
   esac
 }
+# Helm 4 is required: the suspend and resume steps rely on its server-side apply (Helm 3 is not covered).
+PLATFORM_RELEASE=rex-platform
+PLATFORM_CHART="$SAMPLE_DIR/charts/rex-platform"
+DEVELOPER_CHART="$SAMPLE_DIR/charts/rex-developer"
+require_helm4() {
+  local v
+  v="$(helm version --template '{{.Version}}' 2>/dev/null)" || die "helm is not installed; this blueprint needs Helm 4 or newer"
+  [[ "${v#v}" =~ ^([0-9]+)\. && "${BASH_REMATCH[1]}" -ge 4 ]] ||
+    die "Helm $v is too old: this blueprint needs Helm 4 or newer (it relies on server-side apply). Install it, then run this again:
+  https://helm.sh/docs/intro/install/"
+}
+# hm <helm args>: helm against this run's context and namespace. The charts set no metadata.namespace
+# (the Helm convention), so every object goes where --namespace puts it.
+hm() { helm --kube-context "$KUBE_CONTEXT" --namespace "$NAMESPACE" "$@"; }
+# hm_install <release> <chart> <helm args>: every install, in the blueprint's one form,
+# helm upgrade --install --create-namespace --namespace <ns> <release> <chart>. The scripts create and label
+# the namespace themselves and check the label before any helm call (setup.sh step 2, require_namespace),
+# so --create-namespace never creates it here: it only keeps the command the same everywhere.
+hm_install() {
+  local release="$1" chart="$2"; shift 2
+  helm --kube-context "$KUBE_CONTEXT" upgrade --install --create-namespace --namespace "$NAMESPACE" "$release" "$chart" "$@"
+}
+# release_present <name>: 0 when the Helm release exists in the namespace (in any status, which it puts
+# in RELEASE_STATUS: deployed, failed, pending-install, ...), 1 when it is confirmed absent.
+release_present() {
+  local out
+  out="$(hm list --filter "^$1\$" --output json)" || die "could not list the Helm releases of $NAMESPACE"
+  RELEASE_STATUS="$(jq -r '.[0].status // ""' <<<"$out")"
+  [[ "$(jq length <<<"$out")" != 0 ]]
+}
+# write_values <suspended: true|false>: the developer's values file, the one source of the release's
+# values for start, suspend, resume, expose and unexpose. Public keys come from SSH_PUBLIC_KEY_FILE, one per line.
+# expose.sh records the exposed domain and source ranges in the state file; unexpose.sh empties them.
+write_values() {
+  local img ap dom rng
+  img="${IMAGE:-$(state_get IMAGE)}"; [[ -n "$img" ]] || die "no image recorded; run setup.sh first"
+  # The expose values come from the state file. When it has no record of them at all for this developer
+  # (another checkout, or a deleted state file) and the release exists, the release's own values are
+  # kept, so an upgrade never removes a public address by accident.
+  if grep -q "^EXPOSE_DOMAIN_$DEVELOPER=" "$STATE_FILE" 2>/dev/null; then
+    dom="$(state_get "EXPOSE_DOMAIN_$DEVELOPER")" rng="$(state_get "EXPOSE_RANGES_$DEVELOPER")"
+  elif release_present "$DEVELOPER"; then
+    local cur
+    cur="$(hm get values "$DEVELOPER" --output json)" ||
+      die "the state file has no record of release $DEVELOPER's expose values, and the release's values could not be read; not upgrading it"
+    if [[ "$(jq -r '.expose.enabled // false' <<<"$cur")" == true ]]; then
+      dom="$(jq -r '.expose.domain' <<<"$cur")" rng="$(jq -r '.expose.sourceRanges | join(",")' <<<"$cur")"
+      echo "  the state file has no record of release $DEVELOPER's address; keeping the release's own (expose.domain $dom)" >&2
+    else
+      dom="" rng=""
+    fi
+  else
+    dom="" rng=""
+  fi
+  ap="$(state_get "S3F_AP_$DEVELOPER")"; [[ -n "$ap" ]] || die "no access point recorded for $DEVELOPER; run setup.sh first"
+  [[ -s "$SSH_PUBLIC_KEY_FILE" ]] || die "no SSH public key at $SSH_PUBLIC_KEY_FILE; set SSH_PUBLIC_KEY_FILE in .env"
+  VALUES_FILE="$TMP_DIR/values-$DEVELOPER.json"
+  jq -n --arg name "$DEVELOPER" --arg image "$img" --arg fs "$(state_get S3F_FS_ID)" --arg ap "$ap" \
+    --arg cpu "$POD_CPU" --arg mem "$POD_MEMORY" --arg dm "$DEFAULT_MODEL" --arg cm "$CODEX_MODEL" \
+    --arg dom "$dom" --arg rng "$rng" \
+    --argjson susp "$1" --rawfile keys "$SSH_PUBLIC_KEY_FILE" '
+    {name: $name, image: $image, suspended: $susp, defaultModel: $dm, codexModel: $cm,
+     expose: (if $dom == "" then {enabled: false} else {enabled: true, domain: $dom, sourceRanges: ($rng | split(","))} end),
+     sshKeys: ($keys | split("\n") | map(select(length > 0))),
+     s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem}}' >"$VALUES_FILE"
+}
+# hm_upgrade <helm upgrade args>: helm upgrade of the developer's release. No --wait: a suspended Sandbox
+# is never Ready (reason SandboxSuspended), so Helm would wait until its timeout and leave the release
+# failed; the scripts wait for the pod themselves. When the upgrade stops on a field-manager conflict (a
+# Sandbox that an older version of this blueprint patched with kubectl), it is run once more with
+# --force-conflicts, which takes the field over, and says so.
+hm_upgrade() {
+  local out rc=0
+  out="$(hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" "$@" 2>&1)" || rc=$?
+  [[ $rc == 0 ]] && return 0
+  if grep -q 'conflict' <<<"$out"; then
+    echo "  $(grep -m1 -o 'conflict with "[^"]*"' <<<"$out") on release $DEVELOPER; taking the fields over with --force-conflicts" >&2
+    hm upgrade "$DEVELOPER" "$DEVELOPER_CHART" "$@" --force-conflicts >/dev/null && return 0
+  else
+    printf '%s\n' "$out" >&2
+  fi
+  return 1
+}
+# helm_set <suspended: true|false>: upgrade the developer's release with its values file and the new
+# suspended value (expose.sh uses it too, for the expose values). Nothing else writes the Sandbox's
+# operatingMode.
+helm_set() {
+  write_values "$1"
+  hm_upgrade --values "$VALUES_FILE" >/dev/null
+}
+# volume_ok: the developer's PV, when it exists, carries the mark and belongs to this Helm release.
+# Returns 1 when the volume is absent. Anything else stops the script.
+volume_ok() {
+  local out mark rel relns
+  kc_present pv "$PV" || return 1
+  out="$(kc get pv "$PV" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}|{.metadata.annotations.meta\.helm\.sh/release-name}|{.metadata.annotations.meta\.helm\.sh/release-namespace}')" ||
+    die "could not read volume $PV"
+  IFS='|' read -r mark rel relns <<<"$out"
+  [[ "$mark" == "$SAMPLE" && "$rel" == "$DEVELOPER" && "$relns" == "$NAMESPACE" ]] ||
+    die "volume $PV exists and is not this blueprint's (part-of '$mark', release '$rel' in '$relns'); not touching it"
+}
+
 # ts: a timestamp for log lines that cron keeps.
 ts() { date -u +%FT%TZ; }
 

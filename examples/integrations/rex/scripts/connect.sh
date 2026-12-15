@@ -10,5 +10,5 @@ require_namespace
 [[ "$(sandbox_mode)" != Suspended ]] || die "Sandbox $SANDBOX is suspended and has no pod; run resume.sh first"
 port="${1:-2222}"
 [[ "$port" =~ ^[0-9]+$ ]] || die "the local port must be a number"
-echo "In Rex for Mac, add the host ssh://rex1@127.0.0.1:$port (key: the one for $SSH_PUBLIC_KEY_FILE)"
+echo "In Rex for Mac, add the host ssh://rex@127.0.0.1:$port (key: the one for $SSH_PUBLIC_KEY_FILE)"
 exec kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" port-forward --address 127.0.0.1 "service/$SANDBOX-ssh" "$port:2222"

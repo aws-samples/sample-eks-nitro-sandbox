@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Suspend the developer's pod: set the Sandbox's operatingMode to Suspended. The agent-sandbox
+# Suspend the developer's pod: helm upgrade with suspended=true, which sets the Sandbox's operatingMode to Suspended. The agent-sandbox
 # controller deletes the pod; the Sandbox, the claim of the workspace and the volume stay. On SIGTERM
 # Rex saves its sessions and the pod copies its state to S3 Files, as on stop.sh. resume.sh brings the
 # pod back. Safe to run again and from cron: no prompt, one line per step with a time, exit 0 when the
@@ -7,16 +7,17 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 load_env
+require_helm4
 [[ -n "${ACCOUNT_ID:-}" ]] || preflight >/dev/null
 require_namespace
+release_present "$DEVELOPER" || die "$(ts) release $DEVELOPER is not installed; start.sh installs it"
 mode="$(sandbox_mode)"
 case "$mode" in
   ABSENT) die "$(ts) no Sandbox $SANDBOX in $NAMESPACE; start.sh creates it" ;;
   Suspended) echo "$(ts) Sandbox $SANDBOX is already suspended" ;;
   Running)
     start=$(date +%s)
-    kc -n "$NAMESPACE" patch sandbox "$SANDBOX" --type=merge -p '{"spec":{"operatingMode":"Suspended"}}' >/dev/null ||
-      die "$(ts) could not set Sandbox $SANDBOX to Suspended"
+    helm_set true || die "$(ts) could not set Sandbox $SANDBOX to Suspended"
     echo "$(ts) Sandbox $SANDBOX set to Suspended"
     ;;
 esac
