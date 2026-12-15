@@ -26,8 +26,17 @@ pod:
 defaultModel: sonnet
 codexModel: gpt-5.6-terra
 
+# Annotations added to the developer's pod, as strings. The chart sets karpenter.sh/do-not-disrupt: "true";
+# the same key here replaces it. For a pod with no network at all:
+#   podAnnotations:
+#     sandbox.amazonaws.com/network-isolated: "true"
+podAnnotations: {}
+
 # Optional: an internet-facing NLB for Rex for iOS, and the name external-dns publishes for it.
 expose:
   enabled: false
   sourceRanges: []   # IPv4 CIDRs, /1 to /32, such as 203.0.113.10/32 (one address)
   domain: ""         # a zone external-dns manages, such as example.com; the host is <name>.<domain>
+  # Annotations added to the load balancer's Service, as strings. The chart sets the aws-load-balancer-scheme,
+  # -nlb-target-type and -additional-resource-tags annotations and external-dns's hostname; the same key here replaces it.
+  annotations: {}

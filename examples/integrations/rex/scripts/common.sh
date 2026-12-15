@@ -333,6 +333,14 @@ write_values() {
      expose: (if $dom == "" then {enabled: false} else {enabled: true, domain: $dom, sourceRanges: ($rng | split(","))} end),
      sshKeys: ($keys | split("\n") | map(select(length > 0))),
      s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem}}' >"$VALUES_FILE"
+  # EXTRA_VALUES_FILE (optional, in .env): your own Helm values file, such as podAnnotations or
+  # expose.annotations. It comes after the generated file, so it wins; a relative path is from this folder.
+  VALUES_ARGS=(--values "$VALUES_FILE")
+  if [[ -n "${EXTRA_VALUES_FILE:-}" ]]; then
+    [[ "$EXTRA_VALUES_FILE" == /* ]] || EXTRA_VALUES_FILE="$SAMPLE_DIR/$EXTRA_VALUES_FILE"
+    [[ -s "$EXTRA_VALUES_FILE" ]] || die "EXTRA_VALUES_FILE $EXTRA_VALUES_FILE is not a file"
+    VALUES_ARGS+=(--values "$EXTRA_VALUES_FILE")
+  fi
 }
 # hm_upgrade <helm upgrade args>: helm upgrade of the developer's release. No --wait: a suspended Sandbox
 # is never Ready (reason SandboxSuspended), so Helm would wait until its timeout and leave the release
@@ -356,7 +364,7 @@ hm_upgrade() {
 # operatingMode.
 helm_set() {
   write_values "$1"
-  hm_upgrade --values "$VALUES_FILE" >/dev/null
+  hm_upgrade "${VALUES_ARGS[@]}" >/dev/null
 }
 # volume_ok: the developer's PV, when it exists, carries the mark and belongs to this Helm release.
 # Returns 1 when the volume is absent. Anything else stops the script.

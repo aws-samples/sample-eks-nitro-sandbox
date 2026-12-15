@@ -2,6 +2,14 @@
 sshKeys:
   - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderPlaceholderPlaceholderPlace dev@example
 image: registry.example.com/rex:placeholder   # a reference in the form <ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/rex:<TAG>
+podAnnotations:
+  example.com/test: "pod"
+expose:
+  enabled: true
+  sourceRanges: [203.0.113.10/32]
+  domain: example.com
+  annotations:
+    example.com/test: "svc"
 s3files:
   fileSystemId: fs-0123456789abcdef0
   accessPointId: fsap-0123456789abcdef0

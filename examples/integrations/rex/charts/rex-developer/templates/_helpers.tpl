@@ -25,3 +25,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: rex
 rex/developer: {{ .Values.name }}
 {{- end -}}
+
+{{/* rex.annotations: the maps of a list merged in order, a later map replacing an earlier one key by key
+(an empty string included), written as YAML. Call: include "rex.annotations" (list $defaults $values). */}}
+{{- define "rex.annotations" -}}
+{{- $m := dict -}}
+{{- range . }}{{ range $k, $v := . }}{{ $_ := set $m $k $v }}{{ end }}{{ end -}}
+{{ toYaml $m }}
+{{- end -}}
