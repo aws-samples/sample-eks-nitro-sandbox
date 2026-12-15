@@ -3,7 +3,6 @@
 """Tests for the mark checks of bench.py and disk_test.py. A stub replaces kubectl.
 Run: python3.12 -m unittest discover -s load"""
 
-import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -15,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "disk-test"))
 import disk_test
 
 
-def reply(code: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess([], code, out, err)
+def reply(code: int, out: str = "", err: str = "") -> bench.Completed:
+    return bench.Completed([], code, out, err)
 
 
 class RequireMarkTest(unittest.TestCase):
@@ -66,7 +65,7 @@ class StorageClassTest(unittest.TestCase):
     def test_cleanup_leaves_a_class_with_no_mark(self) -> None:
         calls: list[list[str]] = []
 
-        def fake(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        def fake(args: list[str], **_: object) -> bench.Completed:
             calls.append(args)
             return reply(0, "")
 

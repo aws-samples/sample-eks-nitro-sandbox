@@ -1,7 +1,7 @@
 #!/usr/bin/env python3.12
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
-"""Measure one runtime with community tools, and the pod density of one node.
+"""Measure one runtime with community tools.
 
     python3 load/bench.py run --runtime kata-qemu --image <load-tools image by digest>
     python3 load/bench.py summarize
@@ -12,8 +12,6 @@ Every sandbox pod requests and limits 2 vCPU and 4 GiB, like the app pod. The te
     cpu      sysbench cpu, 1, 2 and 4 threads, 10 s each (events/s, higher is better)
     disk     fio, direct I/O on a 40 GiB file, 4 jobs of 15 s (IOPS and MiB/s, higher is better)
     net      iperf3 between two pods of the runtime, 10 s, both ways (Gbit/s, higher is better)
-    start    a new sandbox pod with the image on the node, create to Ready (ms, lower is better)
-    density  pods added one by one until one is not Ready, up to 40 (pods per node, higher better)
 
 Each test runs --reps times. Raw output goes to results/raw/bench/<runtime>/, and summarize writes
 one CSV per table to results/out/. kubectl runs with a list of arguments and no shell.
@@ -25,7 +23,6 @@ import json
 import re
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -57,7 +54,6 @@ FIO_JOBS = {
 }
 FIO_FILE = "/scratch/fio.dat"
 FIO_SIZE = "40g"
-MAX_PODS = 40
 # A writable scratch directory for iperf3 (the root file system is read-only). TMPDIR points to it.
 TMP_MOUNT = "/bench-tmp"
 # Terraform labels the namespace ManagedBy=MARK. The tests run only in a namespace that has it.
@@ -67,6 +63,7 @@ NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 
 
 Completed = subprocess.CompletedProcess[str]
+CommandError = subprocess.CalledProcessError
 
 
 def say(message: str) -> None:
@@ -260,127 +257,9 @@ def net(ns: str, name: str, server_ip: str, out: Path, reps: int) -> None:
         say(f"net rep {rep}")
 
 
-def start_one(ns: str, manifest: dict[str, Any], timeout: int = 600) -> float:
-    """Milliseconds from just before the create call until the watch sees Ready=True."""
-    name = manifest["metadata"]["name"]
-    watch = subprocess.Popen(
-        [
-            "/usr/bin/env",
-            "kubectl",
-            "--namespace",
-            ns,
-            "get",
-            "pods",
-            "--selector",
-            f"tool-runner/role={manifest['metadata']['labels']['tool-runner/role']}",
-            "--watch",
-            "-o",
-            'jsonpath={.metadata.name} {.status.conditions[?(@.type=="Ready")].status}{"\\n"}',
-        ],
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    timer = threading.Timer(timeout, watch.kill)
-    timer.start()
-    try:
-        time.sleep(1.0)  # let the watch connect before the pod exists
-        t0 = time.monotonic()
-        create(ns, manifest)
-        if watch.stdout is None:
-            sys.exit("kubectl watch has no output stream")
-        for line in watch.stdout:
-            if line.split() == [name, "True"]:
-                return (time.monotonic() - t0) * 1000.0
-        sys.exit(f"pod {name} did not become Ready in {timeout} s, or the watch ended")
-    finally:
-        timer.cancel()
-        watch.kill()
-        watch.wait()
-
-
-def start(ns: str, runtime: str, image: str, out: Path, reps: int) -> None:
-    rows = []
-    for rep in range(1, reps + 1):
-        ms = start_one(ns, pod_manifest(f"start-{rep:02d}", runtime, image, "bench-start"))
-        rows.append({"rep": rep, "ms": round(ms, 1)})
-        say(f"start rep {rep}: {ms:.0f} ms")
-        delete_pods(ns, [f"start-{rep:02d}"])
-    write(out / "start.json", json.dumps(rows, indent=2) + "\n")
-
-
 def pod_state(ns: str, name: str) -> dict[str, Any]:
     parsed: dict[str, Any] = json.loads(kubectl(["get", "pod", name, "-o", "json"], ns).stdout)
     return parsed
-
-
-def why_not_ready(state: dict[str, Any]) -> str:
-    status = state.get("status", {})
-    for cond in status.get("conditions", []):
-        if cond.get("type") == "PodScheduled" and cond.get("status") != "True":
-            return f"{cond.get('reason', 'NotScheduled')}: {cond.get('message', '')}"
-    for cs in status.get("containerStatuses", []):
-        for key in ("waiting", "terminated"):
-            if key in cs.get("state", {}):
-                detail = cs["state"][key]
-                return f"{detail.get('reason', key)}: {detail.get('message', '')}"
-        last = cs.get("lastState", {}).get("terminated")
-        if last:
-            return f"{last.get('reason', 'Terminated')} (restarted): {last.get('message', '')}"
-    return f"phase {status.get('phase', 'unknown')}"
-
-
-def density(args: argparse.Namespace, out: Path) -> None:
-    ns, runtime, image, reps, grace = (
-        args.namespace,
-        args.runtime,
-        args.image,
-        args.reps,
-        args.grace,
-    )
-    for rep in range(1, reps + 1):
-        ready = 0
-        reason = f"reached the limit of {MAX_PODS} pods"
-        node = ""
-        created: list[str] = []
-        for i in range(1, MAX_PODS + 1):
-            name = f"dens-{i:02d}"
-            created.append(name)
-            create(ns, pod_manifest(name, runtime, image, "bench-density"))
-            # The first pod may wait for a new Auto Mode node; later pods get the grace time.
-            wait = 600 if i == 1 else grace
-            done = kubectl(
-                ["wait", "--for=condition=Ready", f"pod/{name}", f"--timeout={wait}s"],
-                ns,
-                check=False,
-                timeout=wait + 30,
-            )
-            state = pod_state(ns, name)
-            if done.returncode != 0:
-                reason = why_not_ready(state)
-                break
-            ready += 1
-            node = state["spec"].get("nodeName", node)
-        nodes = kubectl(
-            [
-                "get",
-                "pod",
-                "-l",
-                "tool-runner/role=bench-density",
-                "-o",
-                'jsonpath={range .items[*]}{.spec.nodeName}{"\\n"}{end}',
-            ],
-            ns,
-        ).stdout.split()
-        result = {
-            "rep": rep,
-            "ready": ready,
-            "next_pod_reason": reason,
-            "node": node,
-            "nodes_used": sorted({n for n in nodes if n}),
-        }
-        write(out / "density" / f"rep-{rep:02d}.json", json.dumps(result, indent=2) + "\n")
-        say(f"density rep {rep}: {ready} Ready; next pod: {reason}")
-        delete_pods(ns, created)
 
 
 def run(args: argparse.Namespace) -> None:
@@ -394,12 +273,12 @@ def run(args: argparse.Namespace) -> None:
     write(
         out / "config.json",
         json.dumps(
-            {"reps": args.reps, "image": image, "tests": sorted(tests), "grace_s": args.grace},
+            {"reps": args.reps, "image": image, "tests": sorted(tests)},
             indent=2,
         )
         + "\n",
     )
-    if tests & {"guest", "cpu", "disk", "net"}:
+    if tests:
         create(ns, pod_manifest("bench-client", runtime, image, "bench-client", scratch_gib=44))
         wait_ready(ns, "bench-client")
         exec_ready(ns, "bench-client")
@@ -420,10 +299,6 @@ def run(args: argparse.Namespace) -> None:
                 net(ns, "bench-client", ip, out, args.reps)
         finally:
             delete_pods(ns, ["bench-client", "bench-server"])
-    if "start" in tests:
-        start(ns, runtime, image, out, args.reps)
-    if "density" in tests:
-        density(args, out)
 
 
 def stats(values: list[float]) -> list[str | int]:
@@ -456,15 +331,7 @@ def summarize(_: argparse.Namespace) -> None:
     base = ROOT / "raw" / "bench"
     runtimes = [r for r in RUNTIME_CLASS if (base / r).is_dir()]
     cols = ["n", "mean", "median", "min", "max"]
-    cpu_rows, disk_rows, net_rows, start_rows, dens_rows, dens_reps, node_rows = (
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-    )
+    cpu_rows, disk_rows, net_rows, node_rows = [], [], [], []
     for rt in runtimes:
         d = base / rt
         node = d / "node.json"
@@ -504,19 +371,6 @@ def summarize(_: argparse.Namespace) -> None:
                 j = json.loads(f.read_text(encoding="utf-8"))
                 gbit.append(float(j["end"]["sum_received"]["bits_per_second"]) / 1e9)
             net_rows.append([rt, direction, *stats(gbit)])
-        if (d / "start.json").exists():
-            ms = [
-                float(r["ms"]) for r in json.loads((d / "start.json").read_text(encoding="utf-8"))
-            ]
-            start_rows.append([rt, *stats(ms)])
-        counts = []
-        for f in sorted((d / "density").glob("rep-*.json")):
-            r = json.loads(f.read_text(encoding="utf-8"))
-            counts.append(float(r["ready"]))
-            dens_reps.append(
-                [rt, r["rep"], r["ready"], ";".join(r["nodes_used"]), r["next_pod_reason"]]
-            )
-        dens_rows.append([rt, *stats(counts)])
     save(
         "bench-node.csv",
         [
@@ -540,11 +394,6 @@ def summarize(_: argparse.Namespace) -> None:
         ["runtime", "direction", *[f"{c}_gbit_s" if c != "n" else c for c in cols]],
         net_rows,
     )
-    save("bench-start.csv", ["runtime", *[f"{c}_ms" if c != "n" else c for c in cols]], start_rows)
-    save("density.csv", ["runtime", *[f"{c}_pods" if c != "n" else c for c in cols]], dens_rows)
-    save(
-        "density-reps.csv", ["runtime", "rep", "ready_pods", "nodes", "next_pod_reason"], dens_reps
-    )
 
 
 def main() -> None:
@@ -555,12 +404,11 @@ def main() -> None:
     r.add_argument("--image", required=True, help="the load-tools image, by digest")
     r.add_argument("--namespace", default="tool-runner")
     r.add_argument("--reps", type=int, default=10)
-    r.add_argument("--grace", type=int, default=90, help="seconds a density pod gets to be Ready")
     r.add_argument(
         "--tests",
         nargs="+",
-        default=["guest", "cpu", "disk", "net", "start", "density"],
-        choices=["guest", "cpu", "disk", "net", "start", "density"],
+        default=["guest", "cpu", "disk", "net"],
+        choices=["guest", "cpu", "disk", "net"],
     )
     r.set_defaults(func=run)
     s = sub.add_parser("summarize")

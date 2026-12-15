@@ -130,7 +130,7 @@ Table note: each row is one runtime in this sample, as of December 2026. The col
 |---|---|
 | `terraform/` | Reads your existing cluster. Adds a managed node group of one nested-virtualization instance for Kata, the `kata-deploy` Helm release (RuntimeClass `kata-qemu`), a managed node group of one ordinary instance for gVisor with the `gvisor` RuntimeClass, two Auto Mode node pools (`nitro`, `loadgen`), two ECR repositories, the namespace and an API token Secret. For the disk test it also adds the `eks-pod-identity-agent` and `aws-ebs-csi-driver` add-ons, so the managed node groups can mount an EBS volume, unless you set `install_ebs_csi_addons=false` because the cluster has them. It creates no cluster. |
 | `app/` | The `tool-runner` image. Python standard library only, no database. |
-| `load/` | The load tools image (`hey`, `stress-ng`, `iperf3`, `fio` and `sysbench`), the driver `run_load.py`, `summarize.py`, `bench.py` for the runtime tests and the density test, and `disk-test/disk_test.py` for the EBS volume test. |
+| `load/` | The load tools image (`hey`, `stress-ng`, `iperf3`, `fio` and `sysbench`), the driver `run_load.py`, `summarize.py`, `bench.py` for the runtime tests, and `disk-test/disk_test.py` with `disk-test/disk_report.py` for the EBS volume test. |
 | `manifests/` | `base` (the workload), `kata-qemu` and `gvisor` (the source phases), `nitro-sandbox` (the Nitro phase, and the patch files `migrate.sh` applies). |
 | `scripts/migrate.sh` | The migration from either source runtime, and the removal of both node groups, with a `--dry-run` flag. |
 
@@ -280,7 +280,7 @@ python3 load/run_load.py --phase gvisor
 The raw output goes to `results/raw/gvisor/`. The driver checks the Deployment's
 `runtimeClassName` before it sends anything, so a run cannot be stored under the wrong phase.
 
-## Runtime tests and pod density
+## Runtime tests
 
 Run this section and the disk test that follows it before [the migration](#the-migration), because the
 migration deletes the Kata and gVisor node groups. The Nitro sandbox commands work at any time, because Terraform
@@ -293,9 +293,9 @@ the same for every runtime. Pass the load tools image by digest:
 
 ```bash
 LT_IMAGE=<load-tools repository>@sha256:<digest>
-python3 load/bench.py run --runtime kata-qemu --image "$LT_IMAGE" --grace 60
-python3 load/bench.py run --runtime gvisor --image "$LT_IMAGE" --grace 60
-python3 load/bench.py run --runtime nitro-sandbox --image "$LT_IMAGE" --grace 90
+python3 load/bench.py run --runtime kata-qemu --image "$LT_IMAGE"
+python3 load/bench.py run --runtime gvisor --image "$LT_IMAGE"
+python3 load/bench.py run --runtime nitro-sandbox --image "$LT_IMAGE"
 python3 load/bench.py summarize
 ```
 
@@ -305,14 +305,12 @@ python3 load/bench.py summarize
 | cpu | `sysbench cpu`, 1, 2 and 4 threads, 10 s | events/s | higher |
 | disk | `fio`, direct I/O on a 40 GiB file, 4k random and 1 MiB sequential, 15 s | IOPS, MiB/s | higher |
 | net | `iperf3` between two pods of the runtime on its node, 10 s, both ways | Gbit/s | higher |
-| start | a new pod, from the create call until the watch sees Ready | ms | lower |
-| density | idle pods added one at a time on one node until one is not Ready, at most 40 | pods per node | higher |
 
 Table note: each row is one test in one run of `bench.py`, in the window of that run. A run has 10 repetitions per runtime by default (`--reps`), on one node of the same instance type. The raw output goes to `results/raw/bench/<runtime>/`. `summarize` writes one CSV per test to `results/out/`.
 
-A density pod that is not Ready after `--grace` seconds ends the repetition, and the script
-saves the reason, for example `Unschedulable` with the scheduler's message. The `nitro` pool
-holds at most one node, so a pod that does not fit cannot start a second node.
+The sample has no pod start test and no pod density test. An earlier version of `bench.py` had both,
+with the options `--grace`, `start` and `density`. The disk test no longer records how long the pod
+takes to become Ready. Its `disk-test-pvc-check.csv` has no `ready_ms` and no `scheduled_to_ready_s` column.
 
 The repository holds no results. Run the tests to get numbers for your cluster.
 
@@ -444,8 +442,8 @@ uvx mypy
 python3.12 -m unittest discover -s load
 ```
 
-`uvx ruff check app load` prints four `S603` findings, one for each `subprocess` call in
-`app/server.py` (line 78) and `load/bench.py` (lines 80, 95 and 266). Ruff reports `S603` for any call
+`uvx ruff check app load` prints three `S603` findings, one for each `subprocess` call in
+`app/server.py` (line 78) and `load/bench.py` (lines 77 and 92). Ruff reports `S603` for any call
 whose argument list holds a value that is not a literal, such as a variable. Each of these calls passes a list, starts no
 shell and names an absolute path (`/usr/bin/env` or `/bin/sh`). The values in the list come from fixed
 sets. The sample adds no exception for the findings. Name the folders `app` and `load`. Ruff checks every
@@ -752,8 +750,6 @@ Run these steps in order:
    kubectl --namespace tool-runner delete pod bench-client bench-server --ignore-not-found
    kubectl --namespace tool-runner get pods
    ```
-
-   If the list shows a `start-NN` or `dens-NN` pod, delete it by name.
 
 3. Remove the workload and the infrastructure. If you set `install_ebs_csi_addons=false`, add the
    same `-var` to the `destroy` command:
