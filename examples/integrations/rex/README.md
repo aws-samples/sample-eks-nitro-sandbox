@@ -181,10 +181,10 @@ deletes or overwrites a file that is already in `/workspace/.home`.
 | `~/.bashrc`, `~/.profile`, shell history, `known_hosts` and the developer's own SSH keys | `~/` and `~/.ssh` | yes |
 | `git config --global` | `/workspace/.home/gitconfig` | yes |
 | `npm install -g` and `pip install --user` | `~/.local/bin` and `~/.local/lib` (the image sets `npm_config_prefix`; `~/.local/bin` is last on `PATH`) | yes |
-| `go install` and `cargo install` | `~/.local/bin` (the image sets `GOBIN` and `CARGO_INSTALL_ROOT`) | set, not tested on the volume: `go install` ran in a container on local disk, `cargo install` was not run |
+| `go install` and `cargo install` | `~/.local/bin` (the image sets `GOBIN` and `CARGO_INSTALL_ROOT`) | yes, the programs; Cargo's own list of what it installed (`~/.local/.crates.toml`) stays local |
 | `~/.config/gh`, `git`, `uv`, `pip` | `~/.config` | yes, links only |
 | Package and build caches | `/cache` | no, local on purpose: regenerable, and many small files |
-| Tools installed with `uv tool install` | `~/.local/share/uv` | no: `uv` places files with a hard link, and S3 Files refuses it |
+| Tools installed with `uv tool install` | `~/.local/share/uv`, with a link in `~/.local/bin` | no: the tool is on local disk and is gone after a restart, and its link in `~/.local/bin` then points at nothing; install it again |
 | Tools installed with `mise use` | `/opt/mise` | no: it is in the image and read-only |
 | Everything else in `~/.config`, `~/.local/share` and `~/.local/state` | `~/` | no |
 | Kiro CLI's workspace trust, the gateway provider settings, the Playwright and Rex entries | generated | written again at every start |
@@ -439,13 +439,16 @@ Each CLI reads its MCP configuration when it starts, so a session that was open 
 started needs a new session. To see the server: `claude mcp list`, `codex mcp list`, `opencode mcp
 list`, `pi mcp list` and `kiro-cli mcp list` print it (Claude Code only from a folder it trusts); in
 Oh My Pi, type `/mcp list` (`omp mcp list` is not a command: omp reads it as a prompt).
+In a folder OpenCode has not opened yet, the first `opencode mcp list` can print "No MCP servers
+configured" while its background service starts; run it again a few seconds later.
 
 terminal-browser adds no hook to any CLI, so nothing needs approving in Codex. (If `rex skill setup`
 is run for Codex, Codex asks for approval of the Rex hook it adds: type `/hooks` in Codex and press
 `t`. The hook, in `hooks.json`, and the approval, in `config.toml`, are both kept on S3 Files.)
 
-A browser needs memory: the default pod size ([Pod size](#pod-size)) leaves room for one browser beside the
-agents. Playwright runs `--isolated`, so each CLI session has its own temporary profile.
+A browser needs memory. On the default pod size ([Pod size](#pod-size)), with twelve coding-CLI sessions
+open, each terminal-browser added about 75 MiB, and five of them brought the pod's working set to about
+7 GiB of its 8 GiB. Playwright runs `--isolated`, so each CLI session has its own temporary profile.
 
 ### The Sandbox lifecycle
 
