@@ -42,17 +42,34 @@ done
 
 If a command says the add-on already exists, the cluster has it, and you can go on.
 
-The sample also installs two more add-ons for the disk test, `eks-pod-identity-agent` and
-`aws-ebs-csi-driver`. It does not change an add-on that the cluster has already. If the cluster has either one,
-`terraform apply` fails. Check before you apply:
+The disk test on Kata and gVisor needs two more add-ons, `eks-pod-identity-agent` and
+`aws-ebs-csi-driver`. Other workloads on the cluster may use them, so the sample never changes or
+removes an add-on that the cluster has already. Check which of the two the cluster has:
 
 ```bash
 aws eks list-addons --cluster-name $CLUSTER_NAME --region $AWS_REGION \
   --query "addons[?@=='eks-pod-identity-agent' || @=='aws-ebs-csi-driver']"
 ```
 
-If the list is empty, go on. If it names an add-on, remove that add-on, or run Terraform with
-`-var enable_kata=false -var enable_gvisor=false` and skip the Kata and gVisor phases.
+If the list is empty, go on. Terraform installs both add-ons and the IAM role of the driver. They
+are the sample's, so `terraform destroy` removes them.
+
+If the list names both add-ons, leave them alone. Before you go on, check that the driver has an IAM role, from
+Pod Identity or from IAM roles for service accounts:
+
+```bash
+aws eks list-pod-identity-associations --cluster-name $CLUSTER_NAME --region $AWS_REGION \
+  --namespace kube-system --service-account ebs-csi-controller-sa --query 'associations[].associationArn'
+aws eks describe-addon --cluster-name $CLUSTER_NAME --region $AWS_REGION \
+  --addon-name aws-ebs-csi-driver --query addon.serviceAccountRoleArn
+```
+
+If neither command prints a role, stop. The sample does not change the add-on. The disk test on Kata
+and gVisor does not work without a role. If a role is there, add `-var install_ebs_csi_addons=false` to
+every `terraform plan`, `apply` and `destroy` command. Terraform then installs no add-on and creates no role.
+
+If the list names one add-on, add `-var install_ebs_csi_addons=false` and skip the disk test on Kata and
+gVisor. The test needs both add-ons.
 
 ### Step 3: Check the cluster
 
@@ -111,7 +128,7 @@ Table note: each row is one runtime in this sample, as of December 2026. The col
 
 | Piece | What it is |
 |---|---|
-| `terraform/` | Reads your existing cluster. Adds a managed node group of one nested-virtualization instance for Kata, the `kata-deploy` Helm release (RuntimeClass `kata-qemu`), a managed node group of one ordinary instance for gVisor with the `gvisor` RuntimeClass, two Auto Mode node pools (`nitro`, `loadgen`), two ECR repositories, the namespace and an API token Secret. For the disk test it also adds the `eks-pod-identity-agent` and `aws-ebs-csi-driver` add-ons, so the managed node groups can mount an EBS volume. It creates no cluster. |
+| `terraform/` | Reads your existing cluster. Adds a managed node group of one nested-virtualization instance for Kata, the `kata-deploy` Helm release (RuntimeClass `kata-qemu`), a managed node group of one ordinary instance for gVisor with the `gvisor` RuntimeClass, two Auto Mode node pools (`nitro`, `loadgen`), two ECR repositories, the namespace and an API token Secret. For the disk test it also adds the `eks-pod-identity-agent` and `aws-ebs-csi-driver` add-ons, so the managed node groups can mount an EBS volume, unless you set `install_ebs_csi_addons=false` because the cluster has them. It creates no cluster. |
 | `app/` | The `tool-runner` image. Python standard library only, no database. |
 | `load/` | The load tools image (`hey`, `stress-ng`, `iperf3`, `fio` and `sysbench`), the driver `run_load.py`, `summarize.py`, `bench.py` for the runtime tests and the density test, and `disk-test/disk_test.py` for the EBS volume test. |
 | `manifests/` | `base` (the workload), `kata-qemu` and `gvisor` (the source phases), `nitro-sandbox` (the Nitro phase, and the patch files `migrate.sh` applies). |
@@ -297,14 +314,14 @@ A density pod that is not Ready after `--grace` seconds ends the repetition, and
 saves the reason, for example `Unschedulable` with the scheduler's message. The `nitro` pool
 holds at most one node, so a pod that does not fit cannot start a second node.
 
-The sample's authors changed `load/bench.py` after they produced the published results. Those numbers do not come from this version of the file. Run it again to get numbers for your cluster. The repository holds no results.
+The repository holds no results. Run the tests to get numbers for your cluster.
 
 ## Disk test on an EBS volume
 
 `load/disk-test/disk_test.py` gives each runtime one pod and one 20 GiB gp3 PersistentVolumeClaim
 (3000 IOPS, 125 MiB/s, ext4, mounted at `/data`). It runs `fio` on the volume. The pod is the same size as
 the app pod, which keeps the runtimes comparable. Nitro sandbox pods use the EKS Auto Mode storage driver. Pods on the managed node
-groups use the `aws-ebs-csi-driver` add-on that Terraform installs. Run one runtime at a time:
+groups use the `aws-ebs-csi-driver` add-on, which Terraform installs or which your cluster already has. Run one runtime at a time:
 
 ```bash
 python3 load/disk-test/disk_test.py run --runtime kata-qemu --image "$LT_IMAGE" --reps 10
@@ -314,6 +331,12 @@ python3 load/disk-test/disk_test.py cw
 python3 load/disk-test/disk_test.py csv
 python3 load/disk-test/disk_test.py cleanup
 ```
+
+The test runs only in a namespace that has the label `ManagedBy=migrate-to-eks-nitro-sandbox`, which
+Terraform sets. Pass `--namespace` if you changed the namespace name. It creates the StorageClasses
+`migrate-nitro-gp3-auto` and `migrate-nitro-gp3-addon` with the same label, only when they are absent. It stops
+if a class of that name exists without the label. `cleanup` deletes the pods and claims by name, and a
+StorageClass only when it has the label.
 
 Each run first records whether the pod starts and the volume mounts, and what the guest sees.
 It then runs reads and writes with 4 KiB, 1 MiB and 64 MiB blocks, with and without `fsync`,
@@ -412,12 +435,21 @@ spread across repetitions in the raw files.
 The load driver, the summary script and the app are Python 3.12 with the standard library
 only. The Python code runs `sh -c` with fixed strings, and it passes each value as an argument.
 The only shell script outside the app image is `scripts/migrate.sh`.
-`ruff.toml` and `mypy.ini` hold the settings. `mypy` runs in strict mode:
+`ruff.toml` and `mypy.ini` hold the settings. `mypy` runs in strict mode. These three commands
+pass:
 
 ```bash
-uvx ruff check . && uvx ruff format --check . && uvx mypy
+uvx ruff format --check app load
+uvx mypy
 python3.12 -m unittest discover -s load
 ```
+
+`uvx ruff check app load` prints four `S603` findings, one for each `subprocess` call in
+`app/server.py` (line 78) and `load/bench.py` (lines 80, 95 and 266). Ruff reports `S603` for any call
+whose argument list holds a value that is not a literal, such as a variable. Each of these calls passes a list, starts no
+shell and names an absolute path (`/usr/bin/env` or `/bin/sh`). The values in the list come from fixed
+sets. The sample adds no exception for the findings. Name the folders `app` and `load`. Ruff checks every
+`.py` file under the folder you give it, so `ruff check .` also reads scripts that you keep in `results/`.
 
 ## Security of the sample
 
@@ -723,16 +755,31 @@ Run these steps in order:
 
    If the list shows a `start-NN` or `dens-NN` pod, delete it by name.
 
-3. Remove the workload and the infrastructure:
+3. Remove the workload and the infrastructure. If you set `install_ebs_csi_addons=false`, add the
+   same `-var` to the `destroy` command:
 
    ```bash
    kubectl delete -k manifests/nitro-sandbox
    terraform -chdir=terraform destroy
    ```
 
+4. Check that the EBS volumes of the disk test are gone. This command only reads. It lists any
+   volume that EBS CSI created for the claims `disk-kata-qemu`, `disk-gvisor` and `disk-nitro-sandbox`:
+
+   ```bash
+   aws ec2 describe-volumes --region $AWS_REGION \
+     --filters "Name=tag:kubernetes.io/created-for/pvc/name,Values=disk-kata-qemu,disk-gvisor,disk-nitro-sandbox" \
+     --query 'Volumes[].[VolumeId,State]' --output text
+   ```
+
+   No output means no volume is left. A volume in the state `available` or `in-use` is left. Delete it
+   in the console or with `aws ec2 delete-volume` after you check that it is yours. This check has not run on a cluster. The Auto Mode driver may
+   tag its volumes in another way, and then the command prints nothing for them. If you are not sure, list
+   the volumes of the cluster in the EC2 console.
+
 If you have not run the migration, run `terraform destroy` without changes. It deletes both node
 groups too. Auto Mode removes the empty `nitro` and `loadgen` nodes after about a minute.
 `terraform destroy` deletes the two ECR repositories with their images.
 
-Clean up does not remove your cluster, the add-ons you created in the prerequisites, or the results
-on your computer in `results/`.
+Clean up does not remove your cluster, the add-ons you created in the prerequisites, any add-on the cluster had
+before this sample, or the results on your computer in `results/`.

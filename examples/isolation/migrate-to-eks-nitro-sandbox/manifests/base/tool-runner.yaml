@@ -26,8 +26,8 @@ metadata:
 spec:
   replicas: 1
   revisionHistoryLimit: 2
-  # The new pod starts and passes its probe before the old one goes, so the migration has
-  # no gap. The new pod needs room on another node, and Auto Mode adds it.
+  # The old pod stays until the new pod passes its probe (maxUnavailable 0). The new pod needs
+  # room on another node, and Auto Mode adds it.
   strategy:
     type: RollingUpdate
     rollingUpdate:

@@ -6,7 +6,7 @@ See the README, section "Disk test on an EBS volume".
   python3 load/disk-test/disk_test.py run     --runtime nitro-sandbox --image <load-tools by digest>
   python3 load/disk-test/disk_test.py cw      # CloudWatch VolumeWriteBytes for every volume
   python3 load/disk-test/disk_test.py csv     # rebuild results/out/disk-test.csv from the raw JSON
-  python3 load/disk-test/disk_test.py cleanup # delete pods, PVCs and the StorageClass
+  python3 load/disk-test/disk_test.py cleanup # delete pods, PVCs, marked StorageClasses
 
 Run one runtime at a time. Each pod has 2 vCPU and 4 GiB. Each PVC is gp3, 20 GiB, 3000 IOPS,
 125 MiB/s. fio uses buffered I/O (direct=0) in every cell of the matrix.
@@ -26,8 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bench
 
 NS = "tool-runner"
-SC_AUTO = "gp3-3000-125-auto"  # Auto Mode driver, for nitro-sandbox
-SC_ADDON = "gp3-3000-125-addon"  # aws-ebs-csi-driver add-on, for the managed node groups
+SC_AUTO = "migrate-nitro-gp3-auto"  # Auto Mode driver, for nitro-sandbox
+SC_ADDON = "migrate-nitro-gp3-addon"  # aws-ebs-csi-driver add-on, for the managed node groups
 PVC_GIB = 20
 P95_MIN_N = 20  # fewer I/Os than this give no p95
 P99_MIN_N = 100  # fewer I/Os than this give no p99
@@ -41,12 +41,28 @@ def storage_class(name: str, provisioner: str) -> dict[str, Any]:
     return {
         "apiVersion": "storage.k8s.io/v1",
         "kind": "StorageClass",
-        "metadata": {"name": name},
+        "metadata": {"name": name, "labels": {"ManagedBy": bench.MARK}},
         "provisioner": provisioner,
         "volumeBindingMode": "WaitForFirstConsumer",
         "reclaimPolicy": "Delete",
         "parameters": {"type": "gp3", "iops": "3000", "throughput": "125", "encrypted": "true"},
     }
+
+
+def ensure_storage_class(runtime: str) -> None:
+    """Create the StorageClass only when it is absent. Reuse one that has the mark, else stop."""
+    name = sc_name(runtime)
+    got = k(["get", "storageclass", name, "-o", "jsonpath={.metadata.labels.ManagedBy}"])
+    if got.returncode == 0:
+        if got.stdout != bench.MARK:
+            sys.exit(f"StorageClass {name} exists and is not the sample's; stopping")
+        return
+    if "NotFound" not in got.stderr:
+        sys.exit(f"could not read StorageClass {name}: {got.stderr.strip()}")
+    manifest = storage_class(name, PROVISIONER[name])
+    made = bench.kubectl(["create", "-f", "-"], NS, stdin=json.dumps(manifest), check=False)
+    if made.returncode != 0:
+        sys.exit(f"could not create StorageClass {name}: {made.stderr.strip()}")
 
 
 def sc_name(runtime: str) -> str:
@@ -274,7 +290,7 @@ def direct_check(runtime: str, out: Path) -> None:
 def run(runtime: str, image: str, reps: int) -> None:
     out = RAW / runtime
     out.mkdir(parents=True, exist_ok=True)
-    bench.create(NS, storage_class(sc_name(runtime), PROVISIONER[sc_name(runtime)]))
+    ensure_storage_class(runtime)
     res = pvc_check(runtime, image, out)
     if "volume_id" in res:
         ec2_volume(res["volume_id"], out)
@@ -547,10 +563,24 @@ def cw() -> None:
 
 
 def cleanup() -> None:
-    k(["delete", "pod", "-l", "tool-runner/role=disk-test", "--wait=true", "--timeout=10m"])
-    k(["delete", "pvc", "-l", "tool-runner/role=disk-test", "--wait=true", "--timeout=10m"])
+    """Delete the pods and claims by exact name, and each StorageClass that has the mark."""
+    for runtime in sorted(bench.POOL):
+        for kind in ("pod", "pvc"):
+            done = k(["delete", kind, pod_name(runtime), "--ignore-not-found", "--wait=true"])
+            if done.returncode != 0:
+                sys.exit(f"could not delete {kind} {pod_name(runtime)}: {done.stderr.strip()}")
     for sc in (SC_AUTO, SC_ADDON):
-        k(["delete", "storageclass", sc, "--ignore-not-found"])
+        got = k(["get", "storageclass", sc, "-o", "jsonpath={.metadata.labels.ManagedBy}"])
+        if got.returncode != 0:
+            if "NotFound" in got.stderr:
+                continue
+            sys.exit(f"could not read StorageClass {sc}: {got.stderr.strip()}")
+        if got.stdout != bench.MARK:
+            bench.say(f"StorageClass {sc} is not the sample's; left in place")
+            continue
+        done = k(["delete", "storageclass", sc])
+        if done.returncode != 0:
+            sys.exit(f"could not delete StorageClass {sc}: {done.stderr.strip()}")
 
 
 if __name__ == "__main__":
@@ -562,7 +592,12 @@ if __name__ == "__main__":
     r.add_argument("--reps", type=int, default=1)
     for c in ("cw", "csv", "summary", "cleanup"):
         sp.add_parser(c)
+    for sub in sp.choices.values():
+        sub.add_argument("--namespace", default="tool-runner")
     a = ap.parse_args()
+    NS = a.namespace
+    if a.cmd in ("run", "cleanup"):
+        bench.require_mark(NS)
     if a.cmd == "run":
         run(a.runtime, a.image, a.reps)
     elif a.cmd == "summary":

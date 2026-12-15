@@ -81,3 +81,9 @@ variable "associate_public_ip" {
   default     = false
   description = "Give the Auto Mode nodes a public IP address. Set true only when the subnets are public and the VPC has no NAT gateway. Nothing accepts inbound traffic from the internet either way."
 }
+
+variable "install_ebs_csi_addons" {
+  type        = bool
+  default     = true
+  description = "Install the eks-pod-identity-agent and aws-ebs-csi-driver add-ons, and the IAM role of the driver, for the Kata and gVisor node groups. Set false when the cluster has both add-ons already: the sample then uses them as they are and never changes or removes them."
+}

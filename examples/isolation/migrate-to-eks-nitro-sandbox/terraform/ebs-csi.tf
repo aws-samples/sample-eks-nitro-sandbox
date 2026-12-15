@@ -6,7 +6,7 @@
 # The controller gets its AWS permissions through EKS Pod Identity.
 
 locals {
-  ebs_csi_enabled = var.enable_kata || var.enable_gvisor
+  ebs_csi_enabled = var.install_ebs_csi_addons && (var.enable_kata || var.enable_gvisor)
 }
 
 resource "aws_iam_role" "ebs_csi" {
@@ -30,8 +30,9 @@ resource "aws_iam_role_policy_attachment" "ebs_csi" {
 }
 
 # The two add-ons are shared installs, and Terraform has no way to test that they are absent. If
-# the cluster has one already, the apply fails. The README, Prerequisites, has a check to run
-# first. The sample does not change a shared add-on.
+# the cluster has them already, set install_ebs_csi_addons=false: the sample then uses them as
+# they are and creates no role. If it has them and the variable stays true, the apply fails. The
+# README, Prerequisites, has the check to run first.
 resource "aws_eks_addon" "pod_identity_agent" {
   count        = local.ebs_csi_enabled ? 1 : 0
   cluster_name = var.cluster_name

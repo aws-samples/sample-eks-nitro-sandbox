@@ -60,6 +60,8 @@ FIO_SIZE = "40g"
 MAX_PODS = 40
 # A writable scratch directory for iperf3 (the root file system is read-only). TMPDIR points to it.
 TMP_MOUNT = "/bench-tmp"
+# Terraform labels the namespace ManagedBy=MARK. The tests run only in a namespace that has it.
+MARK = "migrate-to-eks-nitro-sandbox"
 ROOT = Path(__file__).resolve().parent.parent / "results"
 NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 
@@ -156,6 +158,17 @@ def pod_manifest(
     if runtime == "nitro-sandbox":
         metadata["annotations"] = NITRO_ANNOTATIONS
     return {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
+
+
+def require_mark(ns: str) -> None:
+    """Stop unless the namespace has the label ManagedBy=MARK. A failed lookup also stops."""
+    got = kubectl(
+        ["get", "namespace", ns, "-o", "jsonpath={.metadata.labels.ManagedBy}"], ns, check=False
+    )
+    if got.returncode != 0:
+        sys.exit(f"could not read namespace '{ns}': {got.stderr.strip()}")
+    if got.stdout != MARK:
+        sys.exit(f"namespace '{ns}' does not have the label ManagedBy={MARK}; stopping")
 
 
 def create(ns: str, manifest: dict[str, Any]) -> None:
@@ -372,6 +385,7 @@ def density(args: argparse.Namespace, out: Path) -> None:
 
 def run(args: argparse.Namespace) -> None:
     ns, runtime, image = args.namespace, args.runtime, args.image
+    require_mark(ns)
     out = ROOT / "raw" / "bench" / runtime
     tests = set(args.tests)
     found = kubectl(["get", "runtimeclass", RUNTIME_CLASS[runtime], "-o", "name"], ns, check=False)
