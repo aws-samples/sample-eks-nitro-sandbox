@@ -665,8 +665,8 @@ global_settings:
       expiration: '2027-12-31'
     - rule_id: SECRET-SECRET-KEYWORD
       path: 'examples/integrations/rex/image/entrypoint.sh'
-      line_start: 230
-      line_end: 230
+      line_start: 270
+      line_end: 270
       reason: 'apiKey "not-a-key" is a placeholder the CLI requires; the AI gateway removes the header and signs with its own role (entrypoint.sh, the comment before the Codex config)'
       expiration: '2027-12-31'
     - rule_id: CKV2_K8S_6
