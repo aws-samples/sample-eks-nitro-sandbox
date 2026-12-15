@@ -121,8 +121,13 @@ mkdir -p "$HOME/.kiro"; link /tmp/kiro-sessions "$HOME/.kiro/sessions"   # its s
 # generated files (below) are written into these, never over what the developer put there.
 for n in skills prompts rules memories; do persist "codex/$n" "$HOME/.codex/$n"; done
 persist_file codex/config.toml "$HOME/.codex/config.toml"
+# The hook `rex skill setup` adds; Codex keeps its approval in config.toml. An empty hooks.json makes Codex warn, so a
+# new one starts as {}.
+[[ -e "$KEEP/codex/hooks.json" ]] || { mkdir -p "$KEEP/codex" && echo '{}' >"$KEEP/codex/hooks.json"; } 2>/dev/null || :
+persist_file codex/hooks.json "$HOME/.codex/hooks.json"
 for n in skills agents steering prompts; do persist "kiro/$n" "$HOME/.kiro/$n"; done
 persist kiro/settings "$HOME/.kiro/settings" 700
+/opt/rex/rex-kiro-engine.sh                                      # Kiro CLI starts on V3 without asking
 persist agents "$HOME/.agents"                                  # the skills folder shared by OpenCode, Pi, Oh My Pi, Codex
 persist config/opencode "$HOME/.config/opencode"
 for n in gh git uv pip; do persist "config/$n" "$HOME/.config/$n"; done

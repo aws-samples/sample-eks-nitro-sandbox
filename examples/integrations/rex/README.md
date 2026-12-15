@@ -174,7 +174,7 @@ deletes or overwrites a file that is already in `/workspace/.home`.
 | What | Where in the pod | Kept |
 |---|---|---|
 | Claude Code, Pi and Oh My Pi settings, skills and sessions | `$CLAUDE_CONFIG_DIR`, `~/.pi`, `$PI_CONFIG_DIR` | yes |
-| Codex: `config.toml`, `skills/`, `prompts/`, `rules/`, `memories/`, sessions | `~/.codex` | yes |
+| Codex: `config.toml`, `hooks.json`, `skills/`, `prompts/`, `rules/`, `memories/`, sessions | `~/.codex` | yes |
 | OpenCode: `opencode.json`, skills, agents; sessions | `~/.config/opencode`; `~/.local/share/opencode` | yes |
 | Kiro CLI: `skills/`, `agents/`, `steering/`, `prompts/`, `settings/`; sign-in | `~/.kiro`; `~/.local/share/kiro-cli` | yes |
 | The skills folder Codex, OpenCode, Pi and Oh My Pi share | `~/.agents` | yes |
@@ -437,7 +437,8 @@ list`, `pi mcp list` and `kiro-cli mcp list` print it (Claude Code only from a f
 Oh My Pi, type `/mcp list` (`omp mcp list` is not a command: omp reads it as a prompt).
 
 terminal-browser adds no hook to any CLI, so nothing needs approving in Codex. (If `rex skill setup`
-is run for Codex, Codex asks for approval of the Rex hook it adds: type `/hooks` in Codex.)
+is run for Codex, Codex asks for approval of the Rex hook it adds: type `/hooks` in Codex and press
+`t`. The hook, in `hooks.json`, and the approval, in `config.toml`, are both kept on S3 Files.)
 
 A browser needs memory: the default pod size ([Pod size](#pod-size)) leaves room for one browser beside the
 agents. Playwright runs `--isolated`, so each CLI session has its own temporary profile.

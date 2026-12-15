@@ -184,7 +184,8 @@ run_persist; run_persist
 [[ ! -L "$scratch9/home/.local/bin" && -e "$scratch9/home/.local/bin/local-only" ]] || fail "persist replaced a non-empty local folder"
 [[ -L "$scratch9/home/.bashrc" && "$(cat "$scratch9/home/.bashrc")" == mine ]] || fail "persist_file overwrote the kept file with the pod's copy"
 [[ -L "$scratch9/home/.bashrc2" && -e "$scratch9/keep/dotfiles/bashrc2" ]] || fail "persist_file does not make an absent kept file"
-for want in 'persist_file codex/config.toml "$HOME/.codex/config.toml"' 'for n in skills prompts rules memories; do persist "codex/$n"' \
+for want in 'persist_file codex/config.toml "$HOME/.codex/config.toml"' 'persist_file codex/hooks.json "$HOME/.codex/hooks.json"' \
+  "echo '{}' >\"\$KEEP/codex/hooks.json\"" 'for n in skills prompts rules memories; do persist "codex/$n"' \
   'for n in skills agents steering prompts; do persist "kiro/$n"' 'persist kiro/settings "$HOME/.kiro/settings" 700' \
   'persist agents "$HOME/.agents"' 'persist config/opencode "$HOME/.config/opencode"' 'for n in bin lib; do persist "local/$n"' \
   'persist ssh "$HOME/.ssh" 700' '$KEEP/local/$n/.keep' 'persist_file dotfiles/bashrc "$HOME/.bashrc"' 'persist_file dotfiles/profile "$HOME/.profile"' \
@@ -200,5 +201,20 @@ grep -q "^codex_table tools " "$ep" && grep -q "^codex_table notice.model_migrat
 ! grep -qE '^cat >"\$HOME/.codex/config.toml"|^cat >"\$HOME/.config/opencode/opencode.json"' "$ep" || fail "the entrypoint writes Codex's or OpenCode's config over the developer's"
 ! grep -qF '; : >"$codex_cfg"' "$ep" && ! grep -qF 'echo "{}" >"$oc"' "$ep" || fail "the entrypoint empties Codex's or OpenCode's config"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files"
+# 9. Kiro CLI always starts on V3: rex-kiro-engine.sh saves chat.agentEngine = "v3" in ~/.kiro/settings/cli.json at every
+# start, whether the file is missing, holds other settings, or holds "v2", keeps the other settings, and leaves a
+# file that is not JSON alone; the Dockerfile ships it and the entrypoint runs it.
+scratch5="$scratch/kiro-engine"; mkdir -p "$scratch5/a" "$scratch5/b/.kiro/settings" "$scratch5/c/.kiro/settings"
+printf '{"chat.agentEngine":"v2","chat.theme":"dark"}' >"$scratch5/b/.kiro/settings/cli.json"
+printf 'not json' >"$scratch5/c/.kiro/settings/cli.json"
+for h in a b c; do for _ in 1 2; do HOME="$scratch5/$h" bash "$DIR/image/rex-kiro-engine.sh" >/dev/null || true; done; done
+[[ "$(jq -c . "$scratch5/a/.kiro/settings/cli.json" 2>/dev/null)" == '{"chat.agentEngine":"v3"}' ]] ||
+  fail "rex-kiro-engine.sh does not save chat.agentEngine v3 into a new settings file"
+[[ "$(jq -cS . "$scratch5/b/.kiro/settings/cli.json" 2>/dev/null)" == '{"chat.agentEngine":"v3","chat.theme":"dark"}' ]] ||
+  fail "rex-kiro-engine.sh does not switch a saved v2 to v3 and keep the other settings"
+[[ "$(cat "$scratch5/c/.kiro/settings/cli.json")" == 'not json' ]] || fail "rex-kiro-engine.sh changed a settings file that is not JSON"
+grep -q '^COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/$' "$df" && grep -q '^/opt/rex/rex-kiro-engine.sh ' "$ep" ||
+  fail "the Dockerfile does not ship rex-kiro-engine.sh or the entrypoint does not run it"
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files"
 exit $rc
