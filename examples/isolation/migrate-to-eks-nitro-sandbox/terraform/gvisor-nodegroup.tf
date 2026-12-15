@@ -3,10 +3,10 @@
 # The gVisor node group: a managed node group of one ordinary instance. gVisor (runsc) runs
 # in user space and needs no /dev/kvm, so the launch template has no nested virtualization.
 #
-# The user data (userdata-gvisor.mime) downloads the release tarball, checks its sha512 file,
-# installs runsc and containerd-shim-runsc-v1, and registers the runsc handler with
-# containerd. The URL is the "latest" release of the gVisor project, so the version is not
-# pinned. The log of the install is /var/log/gvisor-install.log on the node.
+# The user data (userdata-gvisor.mime) downloads the release tarball named in gvisor_release,
+# checks it against the SHA-512 in gvisor.tar.bz2.sha512, installs runsc and
+# containerd-shim-runsc-v1, and registers the runsc handler with containerd.
+# The log of the install is /var/log/gvisor-install.log on the node.
 
 resource "aws_iam_role" "gvisor_node" {
   count = var.enable_gvisor ? 1 : 0
@@ -40,7 +40,7 @@ resource "aws_launch_template" "gvisor" {
   name_prefix = "${var.cluster_name}-gvisor-"
   user_data = base64encode(replace(
     replace(file("${path.module}/userdata-gvisor.mime"), "@@GVISOR_RELEASE@@", var.gvisor_release),
-    "@@GVISOR_SHA512@@", var.gvisor_sha512,
+    "@@GVISOR_SHA512_LINE@@", trimspace(file("${path.module}/gvisor.tar.bz2.sha512")),
   ))
 
   block_device_mappings {

@@ -165,8 +165,8 @@ kubectl get nodes -l pool=kata
 
 Terraform creates the gVisor node group from a second launch template. Its user data
 (`terraform/userdata-gvisor.mime`) downloads `gvisor.tar.bz2` for the release in the variable
-`gvisor_release`, checks it against the SHA-512 in the variable `gvisor_sha512`, and installs `runsc` and
-`containerd-shim-runsc-v1`. Both values are in this repository, so the check does not depend on a file from the download bucket. The node runs the script as root at boot. Check a new release and its SHA-512 before you change either variable. The user data puts the helper binaries in
+`gvisor_release`, checks it against the SHA-512 in `terraform/gvisor.tar.bz2.sha512`, and installs `runsc` and
+`containerd-shim-runsc-v1`. Both values are in this repository, so the check does not depend on a file from the download bucket. The node runs the script as root at boot. Check a new release and its SHA-512 before you change the variable or the file. The user data puts the helper binaries in
 `/usr/local/bin/gvisor-bin`, where `runsc` looks for them, and links the shim into `/usr/bin`, which is on the path
 containerd uses. A `NodeConfig` section then registers the `runsc` handler in the containerd settings.
 The sample supports x86_64 nodes only.
@@ -684,7 +684,7 @@ Table note: the rows group the actions of the policy above. The cells hold actio
 | Terraform | 1.9 or later |
 | Terraform providers | `aws` 6.75.0, `kubernetes` 3.6.0, `helm` 3.3.0, `random` 3.9.1 |
 | `kata-deploy` chart | 4.4.0 |
-| gVisor (`runsc`) | `release-20261207.4` (`gvisor_release` and `gvisor_sha512` in `terraform/variables-gvisor.tf`) |
+| gVisor (`runsc`) | `release-20261207.4` (`gvisor_release` in `terraform/variables-gvisor.tf`, SHA-512 in `terraform/gvisor.tar.bz2.sha512`) |
 | `hey` | 0.1.4 |
 | `stress-ng` | 0.18.08 |
 | `iperf3`, `fio`, `sysbench` | 3.19.1, 3.39, 1.0.20 |
