@@ -1227,10 +1227,11 @@ Set `EXTRA_VALUES_FILE=~/rex-values.yaml` in `.env`; `start.sh`, `suspend.sh`, `
 `helm upgrade`. A pod with `network-isolated` has no network, so it cannot reach the AI gateway or
 the package registries: it is not tested here and is not a setting for a working Rex pod.
 
-*Tested:* a test annotation set in a values file reached the live pod and Service after the
-upgrade ([Verified on a cluster](#verified-on-a-cluster) below is not part of this page; the run
-is in the pull request). *Not tested:* `network-isolated` on a Rex pod, changing a load balancer
-annotation on a live load balancer (some of them replace it), and ports other than 443 outbound.
+*Tested:* a harmless annotation in a values file reached the live pod and the load balancer's
+Service. Removing it from the file and running `helm upgrade` took it off both, without
+replacing the pod. *Not tested:* `network-isolated` on a Rex pod, changing a load balancer
+annotation that the load balancer controller applies to the running load balancer (some replace
+it), and outbound ports other than 443.
 
 ## Good to know
 
