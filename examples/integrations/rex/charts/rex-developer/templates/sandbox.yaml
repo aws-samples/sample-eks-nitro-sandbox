@@ -13,9 +13,10 @@ spec:
     metadata:
       labels:
         {{- include "rex.labels" . | nindent 8 }}
+      # A developer's pod runs for hours; Auto Mode's consolidation must not move it (the default below).
+      # podAnnotations in values adds to these and, for the same key, replaces them.
       annotations:
-        # A developer's pod runs for hours; Auto Mode's consolidation must not move it.
-        karpenter.sh/do-not-disrupt: "true"
+        {{- include "rex.annotations" (list (dict "karpenter.sh/do-not-disrupt" "true") .Values.podAnnotations) | nindent 8 }}
     spec:
       runtimeClassName: isolated-sandbox
       serviceAccountName: rex               # no Pod Identity association: no AWS role

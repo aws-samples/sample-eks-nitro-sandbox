@@ -268,5 +268,77 @@ grep -q '^COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume$' "$df" 
 grep -qxF 'mkdir -p "$HOME/.kiro"; link "$LIVE/kiro-sessions" "$HOME/.kiro/sessions"' "$ep" && ! grep -q '/tmp/kiro-sessions' "$ep" ||
   fail "the entrypoint does not keep ~/.kiro/sessions in the Rex state (LIVE/kiro-sessions)"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files"
+# 12. cargo install works: mise exports CARGO_HOME=/opt/rustup-cargo (read-only), so the entrypoint must put
+# CARGO_HOME=/cache/cargo back in ~/.rex-pod-env AFTER the `mise env` write, while mise.toml keeps rust.cargo_home
+# (the rustup proxies). Each condition also runs on a copy with one mistake put in, which must fail.
+cargo_ok() {  # cargo_ok <entrypoint> <mise.toml>
+  local m c
+  m="$(grep -n '^mise env -s bash >"\$HOME/.rex-pod-env"$' "$1" | cut -d: -f1)"
+  c="$(grep -n "^echo 'export CARGO_HOME=/cache/cargo' >>\"\$HOME/.rex-pod-env\"\$" "$1" | cut -d: -f1)"
+  [[ -n "$m" && -n "$c" && "$c" -gt "$m" ]] && grep -q '^rust.cargo_home = "/opt/rustup-cargo"$' "$2"
+}
+cargo_ok "$ep" "$DIR/image/mise.toml" || fail "the entrypoint does not set CARGO_HOME=/cache/cargo after the mise env write, or mise.toml lost rust.cargo_home"
+for e in 's#export CARGO_HOME=/cache/cargo#export CARGO_HOME=/opt/rustup-cargo#' '/export CARGO_HOME=\/cache\/cargo/d'; do
+  m="$(mutate "$ep" "$e")" || { fail "mutant $e is stale"; continue; }
+  ! cargo_ok "$m" "$DIR/image/mise.toml" || fail "cargo mutant not caught: $e"
+done
+m="$(mutate "$DIR/image/mise.toml" '/^rust.cargo_home/d')" && { ! cargo_ok "$ep" "$m" || fail "cargo mutant not caught: rust.cargo_home removed"; }
+
+# 13. Annotations are values: podAnnotations and expose.annotations are merged over the chart's defaults (a key in
+# values replaces the default, the other defaults stay), nothing else appears, the schema accepts strings only,
+# and expose.sourceRanges stays required with 0.0.0.0/0 refused. Each check runs on a chart copy with one mistake in it.
+annot_ok() {  # annot_ok <chart folder>: 0 when the chart behaves
+  local c="$1" lv="$1/ci/lint-values.yaml" out
+  out="$(helm template dev1 "$c" -f "$lv" 2>&1)" || return 1
+  # the lint values add one annotation each; the defaults stay
+  [[ "$(grep -c 'example.com/test: pod' <<<"$out")" == 1 && "$(grep -c 'example.com/test: svc' <<<"$out")" == 1 ]] || return 1
+  grep -q 'karpenter.sh/do-not-disrupt: "true"' <<<"$out" || return 1
+  grep -q 'aws-load-balancer-scheme: internet-facing' <<<"$out" && grep -q 'external-dns.alpha.kubernetes.io/hostname: dev1.example.com' <<<"$out" || return 1
+  # a key in values replaces the default, and an empty string counts
+  out="$(helm template dev1 "$c" -f "$lv" --set-string 'podAnnotations.karpenter\.sh/do-not-disrupt=false' \
+    --set-string 'expose.annotations.service\.beta\.kubernetes\.io/aws-load-balancer-scheme=internal' 2>&1)" || return 1
+  grep -q 'karpenter.sh/do-not-disrupt: "false"' <<<"$out" && grep -q 'aws-load-balancer-scheme: internal' <<<"$out" || return 1
+  ! grep -q 'scheme: internet-facing' <<<"$out" || return 1
+  # an empty string replaces a default too, in both maps
+  out="$(helm template dev1 "$c" -f "$lv" --set-string 'podAnnotations.karpenter\.sh/do-not-disrupt=' \
+    --set-string 'expose.annotations.service\.beta\.kubernetes\.io/aws-load-balancer-scheme=' 2>&1)" || return 1
+  grep -q 'karpenter.sh/do-not-disrupt: ""' <<<"$out" && grep -q 'aws-load-balancer-scheme: ""' <<<"$out" || return 1
+  # the schema refuses a value that is not a string, and 0.0.0.0/0
+  ! helm template dev1 "$c" -f "$lv" --set podAnnotations.a=1 >/dev/null 2>&1 || return 1
+  ! helm template dev1 "$c" -f "$lv" --set expose.annotations.a=true >/dev/null 2>&1 || return 1
+  ! helm template dev1 "$c" -f "$lv" --set 'expose.sourceRanges={0.0.0.0/0}' >/dev/null 2>&1 || return 1
+  ! helm template dev1 "$c" -f "$lv" --set 'expose.sourceRanges=null' >/dev/null 2>&1 || return 1
+}
+if command -v helm >/dev/null; then
+  annot_ok "$DIR/charts/rex-developer" || fail "the developer chart does not merge podAnnotations and expose.annotations over its defaults, or accepts a bad value"
+  chart_copy() {  # chart_copy <file in the chart> <sed expression>: a copy of the chart with one edit; prints its folder
+    local d="$scratch/chart.$RANDOM"; cp -r "$DIR/charts/rex-developer" "$d"
+    sed -i "$2" "$d/$1"; cmp -s "$DIR/charts/rex-developer/$1" "$d/$1" && { echo "mutant did not change $1" >&2; return 1; }; echo "$d"
+  }
+  for e in 'templates/sandbox.yaml|s/ .Values.podAnnotations//' 'templates/ssh-nlb.yaml|s/ .Values.expose.annotations//' \
+      'templates/_helpers.tpl|s/{{ \$_ := set \$m \$k \$v }}//' \
+      'templates/_helpers.tpl|s/{{ \$_ := set \$m \$k \$v }}/{{ if \$v }}{{ \$_ := set \$m \$k \$v }}{{ end }}/' 'templates/_helpers.tpl|s/{{- range \. }}/{{- range (reverse .) }}/' \
+      'values.schema.json|/"podAnnotations": {/,/}/s/"type": "string"/"type": ["string","number"]/' \
+      'values.schema.json|/"annotations": {/,/}/s/"type": "string"/"type": ["string","boolean"]/' \
+      'values.schema.json|s#(\[1-9\]|\[12\]\[0-9\]|3\[0-2\])\$"#([0-9]|[12][0-9]|3[0-2])$"#'; do
+    m="$(chart_copy "${e%%|*}" "${e#*|}")" || { fail "annotation mutant $e is stale"; continue; }
+    ! annot_ok "$m" || fail "annotation mutant not caught: $e"
+  done
+fi
+
+# 14. EXTRA_VALUES_FILE goes to Helm before the generated values, so the user's file cannot change what the scripts manage
+# (suspended, expose.*, image, keys): Helm lets the later file win. The mutant moves it after.
+extra_first_ok() {  # extra_first_ok <common.sh>
+  local e g
+  e="$(grep -n '^    VALUES_ARGS+=(--values "\$EXTRA_VALUES_FILE")$' "$1" | cut -d: -f1)"
+  g="$(grep -n '^  VALUES_ARGS+=(--values "\$VALUES_FILE")$' "$1" | cut -d: -f1)"
+  [[ -n "$e" && -n "$g" && "$e" -lt "$g" ]]
+}
+extra_first_ok "$DIR/scripts/common.sh" || fail "common.sh does not put EXTRA_VALUES_FILE before the generated values file"
+m="$(mutate "$DIR/scripts/common.sh" '/^    VALUES_ARGS+=(--values "\$EXTRA_VALUES_FILE")$/d;/^  VALUES_ARGS+=(--values "\$VALUES_FILE")$/a\    VALUES_ARGS+=(--values "$EXTRA_VALUES_FILE")')" &&
+  { ! extra_first_ok "$m" || fail "EXTRA_VALUES_FILE order mutant not caught"; }
+grep -q 'VALUES_ARGS\[@\]' "$DIR/scripts/start.sh" && grep -q 'hm_upgrade "${VALUES_ARGS\[@\]}"' "$DIR/scripts/common.sh" ||
+  fail "start.sh or helm_set does not pass VALUES_ARGS"
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values"
 exit $rc
