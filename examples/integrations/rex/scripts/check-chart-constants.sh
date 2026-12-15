@@ -159,5 +159,41 @@ grep -q 'sha256sum -c' "$df" && grep -q '^ARG TB_SHA256_AMD64=[0-9a-f]\{64\}$' "
 grep -q 'pw-mcp.sh /opt/rex/pw-mcp' "$df" && grep -q 'rex-browser.sh /opt/rex/' "$df" && grep -q '^/opt/rex/rex-browser.sh$' "$ep" ||
   fail "the Dockerfile or the entrypoint does not install or run the browser tools' start-up config"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; browser tools wired for six CLIs"
+# 9. What the developer sets up or installs persists on S3 Files: the entrypoint links each CLI's skills and settings
+# folders, the shell and SSH files and the install prefixes into /workspace/.home, and never overwrites what is there.
+# The two helpers are run here on a scratch folder; the links are checked in the entrypoint.
+scratch9="$scratch/persist"; mkdir -p "$scratch9/keep/ssh" "$scratch9/home/.config/real" "$scratch9/home/.local/bin"
+echo kept >"$scratch9/keep/ssh/known_hosts"; echo mine >"$scratch9/keep/dotfiles-bashrc"; echo 'x' >"$scratch9/home/.config/real/file"
+echo skel >"$scratch9/home/.bashrc"; echo old >"$scratch9/home/.local/bin/local-only"
+fns="$(sed -n '/^persist() {$/,/^link "\$KEEP\/pi"/p' "$ep" | sed '$d')"
+[[ -n "$fns" ]] || fail "the entrypoint has no persist and persist_file helpers"
+run_persist() {
+  KEEP="$scratch9/keep" HOME="$scratch9/home" bash -c 'log() { echo "$*"; }; '"$fns"'
+    persist ssh "$HOME/.ssh" 700; persist config/real "$HOME/.config/real"; persist local/bin "$HOME/.local/bin"
+    persist_file dotfiles-bashrc "$HOME/.bashrc"; persist_file dotfiles/bashrc2 "$HOME/.bashrc2"' >/dev/null 2>&1
+}
+run_persist; run_persist
+[[ -L "$scratch9/home/.ssh" && "$(cat "$scratch9/home/.ssh/known_hosts")" == kept ]] || fail "persist does not link ~/.ssh to the kept folder, or changed what is in it"
+[[ -d "$scratch9/home/.config/real" && ! -L "$scratch9/home/.config/real" && "$(cat "$scratch9/home/.config/real/file")" == x ]] ||
+  fail "persist replaced a folder that has files in it"
+[[ ! -L "$scratch9/home/.local/bin" && -e "$scratch9/home/.local/bin/local-only" ]] || fail "persist replaced a non-empty local folder"
+[[ -L "$scratch9/home/.bashrc" && "$(cat "$scratch9/home/.bashrc")" == mine ]] || fail "persist_file overwrote the kept file with the pod's copy"
+[[ -L "$scratch9/home/.bashrc2" && -e "$scratch9/keep/dotfiles/bashrc2" ]] || fail "persist_file does not make an absent kept file"
+for want in 'persist_file codex/config.toml "$HOME/.codex/config.toml"' 'for n in skills prompts rules memories; do persist "codex/$n"' \
+  'for n in skills agents steering prompts; do persist "kiro/$n"' 'persist kiro/settings "$HOME/.kiro/settings" 700' \
+  'persist agents "$HOME/.agents"' 'persist config/opencode "$HOME/.config/opencode"' 'for n in bin lib; do persist "local/$n"' \
+  'persist ssh "$HOME/.ssh" 700' '$KEEP/local/$n/.keep' 'persist_file dotfiles/bashrc "$HOME/.bashrc"' 'persist_file dotfiles/profile "$HOME/.profile"' \
+  'persist_file dotfiles/bash_history "$HOME/.bash_history"' 'export PATH="$PATH:$HOME/.local/bin"'; do
+  grep -qF -- "$want" "$ep" || fail "the entrypoint does not persist: $want"
+done
+grep -q '^    npm_config_prefix=\$HOME/.local \\$' "$df" && grep -q '^    GOBIN=\$HOME/.local/bin \\$' "$df" && grep -q '^    CARGO_INSTALL_ROOT=\$HOME/.local$' "$df" &&
+  grep -q 'npm_config_prefix' "$ep" || fail "the install prefixes (npm, go, cargo) do not point at ~/.local, or SSH shells do not get them"
+# The generated files are written into the kept ones without replacing the developer's entries.
+grep -q "^codex_table tools " "$ep" && grep -q "^codex_table notice.model_migrations " "$ep" && grep -qF "codex_top model " "$ep" &&
+  grep -q '^# >>> rex-pod:' "$ep" && grep -qF "'. as \$u | (\$bp * \$u) | .provider = ((\$u.provider // {}) * \$bp.provider)'" "$ep" ||
+  fail "the entrypoint does not merge Codex's config.toml and OpenCode's opencode.json"
+! grep -qE '^cat >"\$HOME/.codex/config.toml"|^cat >"\$HOME/.config/opencode/opencode.json"' "$ep" || fail "the entrypoint writes Codex's or OpenCode's config over the developer's"
+! grep -qF '; : >"$codex_cfg"' "$ep" && ! grep -qF 'echo "{}" >"$oc"' "$ep" || fail "the entrypoint empties Codex's or OpenCode's config"
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files"
 exit $rc

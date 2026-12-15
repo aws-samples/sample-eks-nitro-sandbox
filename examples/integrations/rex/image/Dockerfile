@@ -211,7 +211,10 @@ ENV REX_CONFIG=/opt/rex/init.lua \
     PI_CONFIG_FILES=$HOME/.config/omp/gateway.yml \
     PI_CONFIG_DIR=../../workspace/.home/omp \
     XDG_STATE_HOME=$HOME/.local/state \
-    GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig
+    GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig \
+    npm_config_prefix=$HOME/.local \
+    GOBIN=$HOME/.local/bin \
+    CARGO_INSTALL_ROOT=$HOME/.local
 
 USER 1000:1000
 WORKDIR /workspace

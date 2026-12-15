@@ -165,6 +165,59 @@ and Rex for Mac connects to it without a host key warning. A stop that is not gr
 Rex changes since the pod started; [Limitation: Rex state on S3 Files](#limitation-rex-state-on-s3-files)
 explains why.
 
+### What persists and what does not
+
+Whatever the developer sets up or installs in the places below is kept in `/workspace/.home` on S3
+Files and is there after a stop and start. The entrypoint links each place at every start and never
+deletes or overwrites a file that is already in `/workspace/.home`.
+
+| What | Where in the pod | Kept |
+|---|---|---|
+| Claude Code, Pi and Oh My Pi settings, skills and sessions | `$CLAUDE_CONFIG_DIR`, `~/.pi`, `$PI_CONFIG_DIR` | yes |
+| Codex: `config.toml`, `skills/`, `prompts/`, `rules/`, `memories/`, sessions | `~/.codex` | yes |
+| OpenCode: `opencode.json`, skills, agents; sessions | `~/.config/opencode`; `~/.local/share/opencode` | yes |
+| Kiro CLI: `skills/`, `agents/`, `steering/`, `prompts/`, `settings/`; sign-in | `~/.kiro`; `~/.local/share/kiro-cli` | yes |
+| The skills folder Codex, OpenCode, Pi and Oh My Pi share | `~/.agents` | yes |
+| `~/.bashrc`, `~/.profile`, shell history, `known_hosts` and the developer's own SSH keys | `~/` and `~/.ssh` | yes |
+| `git config --global` | `/workspace/.home/gitconfig` | yes |
+| `npm install -g` and `pip install --user` | `~/.local/bin` and `~/.local/lib` (the image sets `npm_config_prefix`; `~/.local/bin` is last on `PATH`) | yes |
+| `go install` and `cargo install` | `~/.local/bin` (the image sets `GOBIN` and `CARGO_INSTALL_ROOT`) | set, not tested on the volume: `go install` ran in a container on local disk, `cargo install` was not run |
+| `~/.config/gh`, `git`, `uv`, `pip` | `~/.config` | yes, links only |
+| Package and build caches | `/cache` | no, local on purpose: regenerable, and many small files |
+| Tools installed with `uv tool install` | `~/.local/share/uv` | no: `uv` places files with a hard link, and S3 Files refuses it |
+| Tools installed with `mise use` | `/opt/mise` | no: it is in the image and read-only |
+| Everything else in `~/.config`, `~/.local/share` and `~/.local/state` | `~/` | no |
+| Kiro CLI's workspace trust, the gateway provider settings, the Playwright and Rex entries | generated | written again at every start |
+
+How the generated entries and the developer's files share a file:
+
+- **Codex.** `config.toml` is written whole on the first start. After that the pod adds `model`,
+  `model_provider`, `sandbox_mode` and `check_for_update_on_startup` only when the file has no such key
+  before its first table, adds `[tools]` and `[notice.model_migrations]` only when they are absent,
+  and rewrites the gateway's `[model_providers.agentgateway]` table between two `# >>> rex-pod` and
+  `# <<< rex-pod` marker lines at every start (so a change of the gateway address reaches it). Every other
+  key, table and comment is left alone, and the trust and Playwright tables are added once.
+- **OpenCode.** `opencode.json` is merged with `jq`: the developer's top-level keys win, the two
+  gateway providers are the pod's, and the developer's own providers and `mcp` entries stay.
+- **Claude Code, Pi, Oh My Pi, Kiro CLI.** Unchanged: an entry is added only when there is none.
+
+What the S3 Files volume does, measured on the running pod:
+
+- It refuses a hard link (`Too many links`), accepts `chmod 600`, symbolic links, `flock` and a Unix
+  socket, and keeps the mode of `~/.ssh` at `700`.
+- Creating a small file took about 10 ms and reading one about 3 ms (500 files). `pip install pyfiglet`
+  (596 files) into the volume took 29 s, `npm install -g semver` (65 entries) 4 s. A first install of a large
+  package is therefore slower than on local disk, and later starts do not copy it again.
+- The pod starts Rex about 5 s after it starts (4.7 to 5.4 s over eight starts with these links); the example
+  start log further down was taken before them and shows 2.1 s.
+- `sed -i` on a linked file (`~/.bashrc`, `~/.codex/config.toml`) replaces the link with a local file, and
+  the change is then lost at the next start. Use `sed -i --follow-symlinks`, or an editor that writes in
+  place. Appending (`>>`) is safe.
+- npm removes an empty `~/.local/bin` when its last global package goes, so the entrypoint keeps a `.keep`
+  file in it.
+- `npm install -g` prints `mise ERROR failed to create shim staging directory` after it finishes, because the
+  mise shims are in the read-only image. The package is installed and the command exits 0.
+
 ### The AI gateway
 
 The coding CLIs do not call Amazon Bedrock themselves. Each one asks the blueprint's AI gateway
@@ -362,11 +415,11 @@ What each CLI gets:
 | CLI | Playwright MCP server | terminal-browser skill | Where it lives |
 |---|---|---|---|
 | Claude Code | `mcpServers.playwright` in `.claude.json` | `skills/terminal-browser` in its config folder | `/workspace/.home/claude`, kept on S3 Files |
-| Codex | `[mcp_servers.playwright]` in `config.toml` | `terminal-browser setup` | local, written at every start |
-| OpenCode | `mcp.playwright` in `opencode.json` | `terminal-browser setup` (`~/.agents/skills`) | local, written at every start |
+| Codex | `[mcp_servers.playwright]` in `config.toml` | `terminal-browser setup` | `/workspace/.home/codex`, kept on S3 Files |
+| OpenCode | `mcp.playwright` in `opencode.json` | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/config/opencode` and `/workspace/.home/agents`, kept on S3 Files |
 | Pi | `mcpServers.playwright` in `~/.pi/agent/mcp.json` | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/pi`, kept on S3 Files |
 | Oh My Pi | `mcpServers.playwright` in its `mcp.json`, and `browser.enabled: false` in the pod's overlay | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/omp/agent`, kept on S3 Files; the overlay is local, written at every start |
-| Kiro CLI | `mcpServers.playwright` in `~/.kiro/settings/mcp.json` | copied to `~/.kiro/skills` | local, written at every start |
+| Kiro CLI | `mcpServers.playwright` in `~/.kiro/settings/mcp.json` | copied to `~/.kiro/skills` | `/workspace/.home/kiro`, kept on S3 Files |
 
 The files on S3 Files hold the developer's own settings, so the pod adds the `playwright` entry only
 when there is none, leaves any other setting alone, and leaves a file that is not valid JSON as it is.
