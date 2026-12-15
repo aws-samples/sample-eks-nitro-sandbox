@@ -606,7 +606,7 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `CODEX_MODEL` | `gpt-5.6-terra` | The model Codex starts on: a GPT name the gateway serves |
 | `AWS_PROFILE`, `KUBE_CONTEXT` | unset | The AWS CLI profile and `kubectl` context the scripts use |
 | `SOURCE_RANGES`, `DOMAIN`, `HOSTED_ZONE_ID` | unset | Optional: who may reach the load balancer, and the zone its name goes in ([Optional: an address for Rex for iOS](#optional-an-address-for-rex-for-ios)) |
-| `EXTRA_VALUES_FILE` | unset | Optional: your own Helm values file, added after the generated one, such as `podAnnotations` or `expose.annotations` ([Network and annotations](#network-and-annotations)). A relative path is from this folder |
+| `EXTRA_VALUES_FILE` | unset | Optional: your own Helm values file, added before the generated one, so it cannot change what the scripts manage, such as `podAnnotations` or `expose.annotations` ([Network and annotations](#network-and-annotations)). A relative path is from this folder |
 | `S3F_BUCKET`, `S3F_ROLE`, `S3F_SG_NAME`, `ROLE_NAME`, `REPOSITORY`, `EDNS_ROLE` | `rex-s3f`, `rex-s3f-sync`, `rex-s3f-nfs`, `rex-bedrock`, `rex`, `rex-external-dns-<CLUSTER_NAME>` | The names of the AWS resources the blueprint creates |
 
 `setup.sh` and `start.sh` stop if `DEFAULT_MODEL` is not a Claude name or `CODEX_MODEL` is not a
@@ -1223,7 +1223,7 @@ expose:
 ```
 
 Set `EXTRA_VALUES_FILE=~/rex-values.yaml` in `.env`; `start.sh`, `suspend.sh`, `resume.sh` and
-`expose.sh` pass it to Helm after the values they generate, or pass the file with `-f` to your own
+`expose.sh` pass it to Helm before the values they generate, or pass the file with `-f` to your own
 `helm upgrade`. A pod with `network-isolated` has no network, so it cannot reach the AI gateway or
 the package registries: it is not tested here and is not a setting for a working Rex pod.
 

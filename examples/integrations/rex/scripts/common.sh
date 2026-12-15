@@ -334,13 +334,15 @@ write_values() {
      sshKeys: ($keys | split("\n") | map(select(length > 0))),
      s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem}}' >"$VALUES_FILE"
   # EXTRA_VALUES_FILE (optional, in .env): your own Helm values file, such as podAnnotations or
-  # expose.annotations. It comes after the generated file, so it wins; a relative path is from this folder.
-  VALUES_ARGS=(--values "$VALUES_FILE")
+  # expose.annotations. It comes BEFORE the generated file, so it cannot change anything the scripts manage
+  # (name, suspended, image, keys, storage, expose.enabled/domain/sourceRanges); a relative path is from this folder.
+  VALUES_ARGS=()
   if [[ -n "${EXTRA_VALUES_FILE:-}" ]]; then
     [[ "$EXTRA_VALUES_FILE" == /* ]] || EXTRA_VALUES_FILE="$SAMPLE_DIR/$EXTRA_VALUES_FILE"
     [[ -s "$EXTRA_VALUES_FILE" ]] || die "EXTRA_VALUES_FILE $EXTRA_VALUES_FILE is not a file"
     VALUES_ARGS+=(--values "$EXTRA_VALUES_FILE")
   fi
+  VALUES_ARGS+=(--values "$VALUES_FILE")
 }
 # hm_upgrade <helm upgrade args>: helm upgrade of the developer's release. No --wait: a suspended Sandbox
 # is never Ready (reason SandboxSuspended), so Helm would wait until its timeout and leave the release
