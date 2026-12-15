@@ -1,0 +1,24 @@
+{{- if .Values.expose.enabled }}
+# Optional: an internet-facing Network Load Balancer in front of sshd, for Rex for iOS. Port 22 to the
+# pod's 2222. loadBalancerSourceRanges becomes the only inbound rule of the load balancer's security
+# group; sshd then accepts only the developer's keys.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rex-{{ .Values.name }}-ssh-public
+  labels:
+    {{- include "rex.labels" . | nindent 4 }}
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+    service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags: "ManagedBy=rex,auto-delete=no"
+    external-dns.alpha.kubernetes.io/hostname: {{ .Values.name }}.{{ .Values.expose.domain }}
+spec:
+  type: LoadBalancer
+  loadBalancerClass: eks.amazonaws.com/nlb
+  loadBalancerSourceRanges: {{ .Values.expose.sourceRanges | toJson }}
+  selector:
+    rex/developer: {{ .Values.name }}
+  ports:
+    - {name: ssh, port: 22, targetPort: 2222, protocol: TCP}
+{{- end }}

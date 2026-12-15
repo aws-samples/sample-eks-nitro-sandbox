@@ -9,7 +9,7 @@ metadata:
   name: rex-ordinary-pod
   namespace: <NAMESPACE>
   labels:
-    app.kubernetes.io/managed-by: rex
+    app.kubernetes.io/part-of: rex
 spec:
   # No runtimeClassName: this pod's containers run on the node's own kernel.
   nodeName: <NODE_NAME>

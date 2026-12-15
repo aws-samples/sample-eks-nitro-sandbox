@@ -1,0 +1,33 @@
+# The developer's name. It becomes the release's object names (rex-<name>, rex-<name>-ssh, ...), a label
+# value and, with expose.enabled, the first label of the public host name <name>.<domain>.
+name: dev1
+
+# The public keys that may log in over SSH, one entry per key, each one line (required).
+sshKeys: []
+
+# true: the Sandbox's operatingMode is Suspended, so the pod is gone and the claim and files stay.
+# Change it only with helm upgrade.
+suspended: false
+
+# The Rex image, built once and shared by every developer (required), such as <ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/rex:<tag>
+image: ""
+
+# The developer's workspace on S3 Files (required): the file system and this developer's access point.
+s3files:
+  fileSystemId: ""
+  accessPointId: ""
+
+# The pod's size. A sandbox is sized when it boots; changing it replaces the pod.
+pod:
+  cpu: "2"
+  memory: 4Gi
+
+# The model each CLI starts on, by a name the platform's gateway serves.
+defaultModel: sonnet
+codexModel: gpt-5.6-terra
+
+# Optional: an internet-facing NLB for Rex for iOS, and the name external-dns publishes for it.
+expose:
+  enabled: false
+  sourceRanges: []   # IPv4 CIDRs, /1 to /32, such as 203.0.113.10/32 (one address)
+  domain: ""         # a zone external-dns manages, such as example.com; the host is <name>.<domain>

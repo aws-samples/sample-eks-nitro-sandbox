@@ -1,0 +1,39 @@
+# The developer's workspace: one S3 Files access point, as a static volume, and the claim that binds
+# it. Retain keeps the files on S3 Files when the release is uninstalled: Helm deletes the PV object
+# and the claim, and the next install makes both again and binds at once. No helm.sh/resource-policy:
+# a kept PV is left Released with the old claim's uid and the new claim never binds.
+# claimRef names the claim and its namespace only, so no other claim can take the volume.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: rex-{{ .Release.Namespace }}-{{ .Values.name }}
+  labels:
+    {{- include "rex.labels" . | nindent 4 }}
+spec:
+  capacity:
+    storage: 5Gi   # S3 Files is elastic; Kubernetes requires the field and does not enforce it
+  volumeMode: Filesystem
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""   # static binding by volumeName: no StorageClass is created or changed
+  mountOptions: [tls, iam]   # IAM authorization is required by S3 Files
+  claimRef:
+    namespace: {{ .Release.Namespace }}
+    name: workspace-rex-{{ .Values.name }}
+  csi:
+    driver: efs.csi.aws.com
+    volumeHandle: s3files:{{ .Values.s3files.fileSystemId }}::{{ .Values.s3files.accessPointId }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: workspace-rex-{{ .Values.name }}
+  labels:
+    {{- include "rex.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: rex-{{ .Release.Namespace }}-{{ .Values.name }}
+  resources:
+    requests:
+      storage: 5Gi

@@ -3,4 +3,4 @@ kind: Namespace
 metadata:
   name: <NAMESPACE>
   labels:
-    app.kubernetes.io/managed-by: rex
+    app.kubernetes.io/part-of: rex

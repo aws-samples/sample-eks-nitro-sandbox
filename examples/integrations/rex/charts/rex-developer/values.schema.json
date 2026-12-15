@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "name",
+    "sshKeys",
+    "image",
+    "s3files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Lower case letters, digits and dashes; starts with a letter, ends with a letter or digit; 1 to 22 characters. Not rex-platform or gateway, and not ending in -ssh, -ssh-public or -ssh-keys, whose objects would share names with the platform's or another developer's.",
+      "pattern": "^[a-z]([a-z0-9-]{0,20}[a-z0-9])?$",
+      "not": {
+        "pattern": "^(rex-platform|gateway)$|-ssh(-public|-keys)?$"
+      }
+    },
+    "image": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]*$",
+      "description": "An image reference: no space, quote or #."
+    },
+    "s3files": {
+      "type": "object",
+      "required": [
+        "fileSystemId",
+        "accessPointId"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fileSystemId": {
+          "type": "string",
+          "pattern": "^fs-[0-9a-f]+$"
+        },
+        "accessPointId": {
+          "type": "string",
+          "pattern": "^fsap-[0-9a-f]+$"
+        }
+      }
+    },
+    "pod": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {
+          "type": "string",
+          "pattern": "^[0-9]+(m|\\.[0-9]+)?$"
+        },
+        "memory": {
+          "type": "string",
+          "pattern": "^[0-9]+(Mi|Gi)$"
+        }
+      }
+    },
+    "defaultModel": {
+      "type": "string",
+      "enum": [
+        "opus",
+        "sonnet",
+        "haiku"
+      ]
+    },
+    "codexModel": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]*$"
+    },
+    "expose": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "sourceRanges": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([1-9]|[12][0-9]|3[0-2])$",
+            "not": {
+              "const": "0.0.0.0/32"
+            }
+          }
+        },
+        "domain": {
+          "type": "string",
+          "pattern": "^$|^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
+        }
+      },
+      "if": {
+        "properties": {
+          "enabled": {
+            "const": true
+          }
+        },
+        "required": [
+          "enabled"
+        ]
+      },
+      "then": {
+        "required": [
+          "sourceRanges",
+          "domain"
+        ],
+        "properties": {
+          "sourceRanges": {
+            "minItems": 1
+          },
+          "domain": {
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "sshKeys": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/]+={0,3}( [ -~]*)?$"
+      }
+    },
+    "suspended": {
+      "type": "boolean"
+    }
+  }
+}

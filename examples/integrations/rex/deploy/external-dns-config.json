@@ -1,0 +1,7 @@
+{
+  "domainFilters": ["<DOMAIN>"],
+  "txtOwnerId": "<TXT_OWNER_ID>",
+  "policy": "sync",
+  "sources": ["service"],
+  "managedRecordTypes": ["A"]
+}

@@ -6,16 +6,17 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 load_env
+require_helm4
 [[ -n "${ACCOUNT_ID:-}" ]] || preflight >/dev/null
 require_namespace
+release_present "$DEVELOPER" || die "$(ts) release $DEVELOPER is not installed; start.sh installs it"
 mode="$(sandbox_mode)"
 case "$mode" in
   ABSENT) die "$(ts) no Sandbox $SANDBOX in $NAMESPACE; start.sh creates it" ;;
   Running) echo "$(ts) Sandbox $SANDBOX is already running" ;;
   Suspended)
     start=$(date +%s)
-    kc -n "$NAMESPACE" patch sandbox "$SANDBOX" --type=merge -p '{"spec":{"operatingMode":"Running"}}' >/dev/null ||
-      die "$(ts) could not set Sandbox $SANDBOX to Running"
+    helm_set false || die "$(ts) could not set Sandbox $SANDBOX to Running"
     echo "$(ts) Sandbox $SANDBOX set to Running"
     ;;
 esac
