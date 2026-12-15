@@ -138,7 +138,7 @@ Where the pod keeps what:
 | `/workspace` | a static Amazon S3 Files volume (`Retain`), one access point per developer | The developer's projects, and under `/workspace/.home` each CLI's settings and session history. It outlives the pod and the Helm release. |
 | `/data` | local `emptyDir` | The live Rex state, the pod's machine ID and SSH host key ([next section](#rex-state-on-local-disk-saved-at-shutdown)). |
 | `/home/rex` (`HOME`) | local `emptyDir` | Generated configuration, with links into `/workspace/.home` for what must persist. |
-| `/cache`, `/tmp` | local `emptyDir` | The runtimes' caches and temporary directories: Go, `uv` and pip, Maven, Gradle, Cargo, npm, pnpm, bun, mise. |
+| `/cache`, `/tmp` | local `emptyDir` | The runtimes' caches and temporary directories: Go, `uv` and pip, Maven, Gradle, Cargo, npm, pnpm, Yarn, bun, mise. |
 
 Playwright's browser is installed in the image, under `/opt/ms-playwright`. The cache variables are set in the image and kept for login shells by
 `/etc/profile.d/rex-pod.sh`, and Gradle's project cache and build directories go to `/cache` too
@@ -146,9 +146,8 @@ Playwright's browser is installed in the image, under `/opt/ms-playwright`. The 
 intermediate files to local disk instead of S3 Files. What stays in a project is its own build
 output by design, such as Maven's `target/`, `node_modules/` or a `uv` `.venv`.
 
-What the image has, from [`image/mise.toml`](image/mise.toml): Node.js with npm and pnpm, bun, Python with pip and `uv`, Java
-with Maven and Gradle, Go, and Rust with Cargo. It has no yarn (Node.js 26 ships no Corepack; `npx -y yarn@1.22.22`
-worked), no pipx, and no .NET, Ruby or PHP (not installed, not tested). The sections below say where each tool puts its
+What the image has, from [`image/mise.toml`](image/mise.toml): Node.js with npm, pnpm and Yarn Classic (1.22.22, from the npm registry at an exact version), bun, Python with pip and `uv`, Java
+with Maven and Gradle, Go, and Rust with Cargo. Node.js 26 ships no Corepack, so pnpm and Yarn come from `image/mise.toml`. It has no pipx, and no .NET, Ruby or PHP (not installed, not tested). The sections below say where each tool puts its
 files and what survives a restart; [Dependencies on S3 Files](#dependencies-on-s3-files) has the measurements.
 
 ### Rex state on local disk, saved at shutdown
@@ -189,6 +188,7 @@ file: the pod's block in `gradle.properties` and its Gradle init script (below).
 | `git config --global` | `/workspace/.home/gitconfig` | yes |
 | `npm install -g` and `pip install --user` | `~/.local/bin` and `~/.local/lib` (the image sets `npm_config_prefix`; `~/.local/bin` is last on `PATH`) | yes |
 | `bun add -g` | `~/.local/lib/bun-global` and `~/.local/bin` (the image sets `BUN_INSTALL_GLOBAL_DIR` and `BUN_INSTALL_BIN`; the cache is `BUN_INSTALL_CACHE_DIR=/cache/bun`) | yes; a tool installed before a restart ran after it |
+| `yarn global add` | `~/.local/lib/yarn-global` and `~/.local/bin` (the image sets `YARN_GLOBAL_FOLDER`; the cache is `YARN_CACHE_FOLDER=/cache/yarn`) | yes; a tool installed before a restart ran after it |
 | `go install` and `cargo install` | `~/.local/bin` (the image sets `GOBIN` and `CARGO_INSTALL_ROOT`) | yes, the programs; Cargo's own list of what it installed (`~/.local/.crates.toml`) stays local |
 | `~/.config/gh`, `git`, `uv`, `pip` | `~/.config` | yes, links only |
 | Package and build caches | `/cache` | no, local on purpose: regenerable, and many small files |
@@ -248,6 +248,7 @@ the tools of the image, with nothing overridden:
 | `python3 -m venv` on `/workspace` | 11 s, against 1.6 s on local disk. Its `bin/python3` is a symbolic link to `/opt/mise/installs/python/3.15.3/bin/python3`, a path of the image |
 | `uv pip install requests` into a venv on `/workspace` | no warning with `UV_LINK_MODE=copy`, which the image sets; without it `uv` prints `Failed to hardlink files; falling back to full copy` on every install |
 | `bun add lodash@4.17.21` into `/workspace` | 15 s with `BUN_INSTALL_CACHE_DIR=/cache/bun`, which the image sets. With the cache on S3 Files it fails with `EMLINK`, because bun hard-links from its cache into the project |
+| `yarn add lodash@4.17.21` into `/workspace` (Yarn Classic) | 32 s; cache in `/cache/yarn` (`YARN_CACHE_FOLDER`). With the default global folder under `~/.config` `yarn global add` fails (`ENOENT ... chmod`); the image points `YARN_GLOBAL_FOLDER` at `~/.local/lib` |
 | `pnpm add lodash@4.17.21` into `/workspace` | 10 s; the store is `/cache/pnpm-store` (`pnpm_config_store_dir`). `npm_config_store_dir` is ignored by pnpm 12 |
 
 `mvn package` (7 s) and `gradle build` (20 s) of a one-dependency project worked with their caches and Gradle's build
@@ -580,6 +581,7 @@ rust = { version = "1.100.1", profile = "minimal" }   # rustc, cargo and the sta
 node = "26.15.0"
 bun = "1.4.5"   # the Dockerfile checks the binary's SHA-256
 pnpm = "12.29.0"   # checked by mise against GitHub's artifact attestation
+"npm:yarn" = "1.22.22"   # Yarn Classic, from the npm registry at an exact version
 
 # Coding CLIs, as native binaries (checked by mise's aqua backend)
 claude = "2.1.341"
