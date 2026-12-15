@@ -22,6 +22,11 @@ ARG KIRO_CLI_SHA256_ARM64=c4fbbb7e18632c3fa054afcf00da84b0be42ef1fd82fc17dc37204
 # SHA-256 of the release assets omp-linux-x64 and omp-linux-arm64 of v19.5.0, checked after mise install.
 ARG OMP_SHA256_AMD64=121da09c31e57240efcad8d0de15bbd0f6274b8dc662eba7e37821d1f03424c9
 ARG OMP_SHA256_ARM64=133f47568ac5cdaa4490f1b4b4a62766a11f94d8674902efa518efcf77cc0345
+# bun's binary, which mise installs from the GitHub release (the version is in mise.toml): the SHA-256 of
+# the bun file inside bun-linux-x64.zip and bun-linux-aarch64.zip of v1.4.5 (the zips are listed in the
+# release's SHASUMS256.txt), checked after mise install.
+ARG BUN_SHA256_AMD64=f05d28a3862f4b84395c7fa32480b835dd47482e80b7e7a49a115227f0c06083
+ARG BUN_SHA256_ARM64=04778f1f42399a69d086853e9c7af4acf574b2f21a43d0dc673853d8b84a2923
 # terminal-browser's release tarballs: the SHA-256 of terminal-browser-linux-x64 and -linux-arm64 for v0.19.0
 # (the values its own installer checks, https://terminal-browser.sh/install).
 ARG TB_VERSION=0.19.0
@@ -91,7 +96,9 @@ ENV MISE_DATA_DIR=/opt/mise \
     MAVEN_ARGS=-Dmaven.repo.local=/cache/m2 \
     GRADLE_USER_HOME=/cache/gradle \
     npm_config_cache=/cache/npm \
-    COREPACK_HOME=/cache/corepack \
+    pnpm_config_store_dir=/cache/pnpm-store \
+    BUN_INSTALL_CACHE_DIR=/cache/bun \
+    UV_LINK_MODE=copy \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
     PATH=/opt/mise/shims:/opt/rustup-cargo/bin:/cache/go/bin:/cache/cargo/bin:/usr/local/bin:/usr/bin:/bin
 
@@ -103,6 +110,8 @@ RUN mkdir -p /cache; \
     mise reshim; mise ls; \
     case "$TARGETARCH" in amd64) s=$OMP_SHA256_AMD64 ;; arm64) s=$OMP_SHA256_ARM64 ;; esac; \
     echo "$s  $(mise which omp)" | sha256sum -c -; omp --version; \
+    case "$TARGETARCH" in amd64) s=$BUN_SHA256_AMD64 ;; arm64) s=$BUN_SHA256_ARM64 ;; esac; \
+    echo "$s  $(mise which bun)" | sha256sum -c -; bun --version; pnpm --version; \
     # omp reports its resume command with the path it finds itself at on PATH. /opt/rex/shims comes
     # first on PATH, so the path is this link, whatever the version: init.lua's rule names it.
     mkdir -p /opt/rex/shims; ln -s "$(mise which omp)" /opt/rex/shims/omp; \
@@ -216,7 +225,9 @@ ENV REX_CONFIG=/opt/rex/init.lua \
     GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig \
     npm_config_prefix=$HOME/.local \
     GOBIN=$HOME/.local/bin \
-    CARGO_INSTALL_ROOT=$HOME/.local
+    CARGO_INSTALL_ROOT=$HOME/.local \
+    BUN_INSTALL_BIN=$HOME/.local/bin \
+    BUN_INSTALL_GLOBAL_DIR=$HOME/.local/lib/bun-global
 
 USER 1000:1000
 WORKDIR /workspace
