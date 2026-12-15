@@ -138,6 +138,9 @@ persist kiro/settings "$HOME/.kiro/settings" 700
 /opt/rex/rex-kiro-engine.sh                                      # Kiro CLI starts on V3 without asking
 persist agents "$HOME/.agents"                                  # the skills folder shared by OpenCode, Pi, Oh My Pi, Codex
 persist config/opencode "$HOME/.config/opencode"
+# gh keeps its sign-in in GH_CONFIG_DIR (= $KEEP/config/gh, the folder ~/.config/gh links to): hosts.yml, mode 0600, because the pod
+# has no keyring for gh to use. The folder is made 0700 before the link below can make it with the default mode.
+mkdir -p -m 700 "$KEEP/config/gh" && chmod 700 "$KEEP/config/gh" || log "could not make $KEEP/config/gh with mode 700"
 for n in gh git uv pip; do persist "config/$n" "$HOME/.config/$n"; done
 for n in bin lib; do persist "local/$n" "$HOME/.local/$n"; done # npm -g, pip --user, go install, cargo install
 # npm removes an empty bin folder when the last global package goes, which would leave ~/.local/bin a dangling link.
@@ -154,6 +157,13 @@ persist_file dotfiles/bash_history "$HOME/.bash_history"
 # Claude Code and git take their directory or file from a variable (set in the image), so they write
 # there directly rather than replace a link to a file.
 [[ -e "$GIT_CONFIG_GLOBAL" ]] || : >"$GIT_CONFIG_GLOBAL"
+# git asks gh for the token of github.com, as `gh auth setup-git` sets it up. It is added only when the developer's git
+# config has no helper for that host yet, so a helper of their own, or one set earlier, is never changed or doubled.
+for h in https://github.com https://gist.github.com; do
+  git config --global --get-all "credential.$h.helper" >/dev/null 2>&1 ||
+    { git config --global --add "credential.$h.helper" '' && git config --global --add "credential.$h.helper" '!gh auth git-credential'; } ||
+    log "could not add the gh credential helper for $h"
+done
 # Maven's settings.xml (mirrors, credentials) is the developer's, kept on S3 Files; the repository stays on
 # local disk (MAVEN_ARGS). An empty settings.xml is a Maven error, so the first start seeds a valid one that
 # only says what it is for. A file that is there is never changed.
@@ -373,7 +383,7 @@ rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "re
       continue
     fi
     printf ' %s="%s"' "$name" "$value"
-  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|pnpm_config_store_dir|BUN_.*|YARN_.*|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
+  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|pnpm_config_store_dir|BUN_.*|YARN_.*|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL|GH_CONFIG_DIR)$' | sort)
   echo
 } >/tmp/sshd_config
 /usr/sbin/sshd -f /tmp/sshd_config -E /tmp/sshd.log || { log "sshd did not start"; cat /tmp/sshd.log; exit 1; }

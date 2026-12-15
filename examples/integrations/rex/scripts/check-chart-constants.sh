@@ -424,5 +424,46 @@ for e in 's/^if \[\[ ! -e "\$KEEP\/m2\/settings.xml" \]\]; then/if true; then/' 
   ! mvg_ok "$m" || fail "Maven/Gradle mutant not caught: $e"
 done
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept"
+# 16. The GitHub CLI: gh is pinned in mise.toml (and checked in the image build), GH_CONFIG_DIR is the folder ~/.config/gh links
+# to on S3 Files (so a sign-in is kept across a stop and start, for SSH logins too), that folder is made 0700, and git gets gh's
+# credential helper only where the developer's git config has none for the host. Each condition also runs on a copy with one
+# mistake put in, which must fail.
+gh_ok() {  # gh_ok <Dockerfile> <mise.toml> <entrypoint>
+  grep -q '^gh = "[0-9][0-9.]*"' "$2" && grep -qF 'yarn --version; gh --version;' "$1" &&
+  grep -q '^    GH_CONFIG_DIR=/workspace/.home/config/gh \\$' "$1" && grep -qF '|GIT_CONFIG_GLOBAL|GH_CONFIG_DIR)$' "$3" &&
+  grep -qF 'mkdir -p -m 700 "$KEEP/config/gh" && chmod 700 "$KEEP/config/gh"' "$3" && grep -qF 'for n in gh git uv pip; do persist "config/$n"' "$3"
+}
+gh_ok "$df" "$ml" "$ep" || fail "the image does not pin gh, or GH_CONFIG_DIR is not the kept ~/.config/gh folder (0700, passed to SSH shells)"
+for e in 's/^    GH_CONFIG_DIR=.*/    GH_X=1 \\/' 's#^    GH_CONFIG_DIR=.*#    GH_CONFIG_DIR=/home/rex/.config/gh \\#' 's/ gh --version;//'; do
+  m="$(mutate "$df" "$e")" || { fail "gh mutant $e is stale"; continue; }
+  ! gh_ok "$m" "$ml" "$ep" || fail "gh mutant not caught: $e"
+done
+m="$(mutate "$ml" '/^gh = /d')" && { ! gh_ok "$df" "$m" "$ep" || fail "gh mutant not caught: gh removed from mise.toml"; }
+m="$(mutate "$ml" 's/^gh = .*/gh = "latest"/')" && { ! gh_ok "$df" "$m" "$ep" || fail "gh mutant not caught: gh not pinned"; }
+for e in 's/|GH_CONFIG_DIR)\$/)$/' 's/mkdir -p -m 700 "\$KEEP\/config\/gh"/mkdir -p -m 755 "$KEEP\/config\/gh"/' 's/for n in gh git uv pip/for n in git uv pip/'; do
+  m="$(mutate "$ep" "$e")" || { fail "gh mutant $e is stale"; continue; }
+  ! gh_ok "$df" "$ml" "$m" || fail "gh mutant not caught: $e"
+done
+# The helper block, run on a scratch git config: it is added once however often the pod starts, next to what the developer has, and
+# never beside a helper of the developer's own for the same host.
+ghblk="$(sed -n '/^for h in https:\/\/github.com/,/^done$/p' "$ep")"
+gh_helper_ok() {  # gh_helper_ok <block>
+  local b="$1" r="$scratch/gh.$RANDOM"; mkdir -p "$r"
+  local run='log() { echo "$*"; }; '"$b"
+  printf '[user]\n\tname = Dev\n[credential "https://gist.github.com"]\n\thelper = store\n' >"$r/gc"
+  GIT_CONFIG_GLOBAL="$r/gc" bash -c "$run" >/dev/null 2>&1 && GIT_CONFIG_GLOBAL="$r/gc" bash -c "$run" >/dev/null 2>&1 || return 1
+  [[ "$(git config -f "$r/gc" --get-all credential.https://github.com.helper | grep -c 'gh auth git-credential')" == 1 ]] || return 1
+  [[ "$(git config -f "$r/gc" --get-all credential.https://github.com.helper | head -n1)" == "" ]] || return 1   # the empty entry first: no other helper runs
+  [[ "$(git config -f "$r/gc" --get-all credential.https://gist.github.com.helper)" == store ]] || return 1   # the developer's own helper stays alone
+  [[ "$(git config -f "$r/gc" user.name)" == Dev ]]
+}
+[[ -n "$ghblk" ]] || fail "the entrypoint has no gh credential helper block"
+gh_helper_ok "$ghblk" || fail "the gh credential helper block is not added once, or changed the developer's git config"
+for e in 's#^  git config --global --get-all .* ||$#  false ||#' "s#--add \"credential.\$h.helper\" '!gh auth git-credential'#--add \"credential.\$h.helper\" '!gh auth git-credential' \&\& git config --global --unset-all credential.https://gist.github.com.helper#" \
+    "s# git config --global --add \"credential.\$h.helper\" '' \&\&##" 's#!gh auth git-credential#!gh auth status#'; do
+  m="$(sed "$e" <<<"$ghblk")"; [[ "$m" != "$ghblk" ]] && bash -n <<<"$m" 2>/dev/null || { fail "gh helper mutant $e is stale or does not parse"; continue; }
+  ! gh_helper_ok "$m" || fail "gh helper mutant not caught: $e"
+done
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once"
 exit $rc

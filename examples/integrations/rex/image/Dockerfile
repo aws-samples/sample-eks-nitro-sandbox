@@ -112,7 +112,7 @@ RUN mkdir -p /cache; \
     case "$TARGETARCH" in amd64) s=$OMP_SHA256_AMD64 ;; arm64) s=$OMP_SHA256_ARM64 ;; esac; \
     echo "$s  $(mise which omp)" | sha256sum -c -; omp --version; \
     case "$TARGETARCH" in amd64) s=$BUN_SHA256_AMD64 ;; arm64) s=$BUN_SHA256_ARM64 ;; esac; \
-    echo "$s  $(mise which bun)" | sha256sum -c -; bun --version; pnpm --version; yarn --version; \
+    echo "$s  $(mise which bun)" | sha256sum -c -; bun --version; pnpm --version; yarn --version; gh --version; \
     # omp reports its resume command with the path it finds itself at on PATH. /opt/rex/shims comes
     # first on PATH, so the path is this link, whatever the version: init.lua's rule names it.
     mkdir -p /opt/rex/shims; ln -s "$(mise which omp)" /opt/rex/shims/omp; \
@@ -224,6 +224,7 @@ ENV REX_CONFIG=/opt/rex/init.lua \
     PI_CONFIG_DIR=../../workspace/.home/omp \
     XDG_STATE_HOME=$HOME/.local/state \
     GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig \
+    GH_CONFIG_DIR=/workspace/.home/config/gh \
     npm_config_prefix=$HOME/.local \
     GOBIN=$HOME/.local/bin \
     CARGO_INSTALL_ROOT=$HOME/.local \

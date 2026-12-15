@@ -185,12 +185,13 @@ file: the pod's block in `gradle.properties` and its Gradle init script (below).
 | Kiro CLI sessions | `~/.kiro/sessions`, a link into the Rex state (`/data/kiro-sessions`) | yes, saved with the Rex state when the pod stops gracefully |
 | The skills folder Codex, OpenCode, Pi and Oh My Pi share | `~/.agents` | yes |
 | `~/.bashrc`, `~/.profile`, shell history, `known_hosts` and the developer's own SSH keys | `~/` and `~/.ssh` | yes |
-| `git config --global` | `/workspace/.home/gitconfig` | yes |
+| `git config --global` | `/workspace/.home/gitconfig` | yes; the pod adds `gh`'s credential helper for `github.com` only if you have none ([GitHub CLI](#github-cli)) |
+| GitHub CLI sign-in (`gh auth login`) | `GH_CONFIG_DIR=/workspace/.home/config/gh` (`hosts.yml`) | yes |
 | `npm install -g` and `pip install --user` | `~/.local/bin` and `~/.local/lib` (the image sets `npm_config_prefix`; `~/.local/bin` is last on `PATH`) | yes |
 | `bun add -g` | `~/.local/lib/bun-global` and `~/.local/bin` (the image sets `BUN_INSTALL_GLOBAL_DIR` and `BUN_INSTALL_BIN`; the cache is `BUN_INSTALL_CACHE_DIR=/cache/bun`) | yes; a tool installed before a restart ran after it |
 | `yarn global add` | `~/.local/lib/yarn-global` and `~/.local/bin` (the image sets `YARN_GLOBAL_FOLDER`; the cache is `YARN_CACHE_FOLDER=/cache/yarn`) | yes; a tool installed before a restart ran after it |
 | `go install` and `cargo install` | `~/.local/bin` (the image sets `GOBIN` and `CARGO_INSTALL_ROOT`) | yes, the programs; Cargo's own list of what it installed (`~/.local/.crates.toml`) stays local |
-| `~/.config/gh`, `git`, `uv`, `pip` | `~/.config` | yes, links only |
+| `~/.config/gh` (the same folder as `GH_CONFIG_DIR`), `git`, `uv`, `pip` | `~/.config` | yes, links only |
 | Package and build caches | `/cache` | no, local on purpose: regenerable, and many small files |
 | Maven's `~/.m2/settings.xml` (mirrors, credentials) | a link to `/workspace/.home/m2/settings.xml`; the repository stays in `/cache/m2` (`MAVEN_ARGS`) | yes; Maven read the mirror in the file after a restart |
 | Gradle's `gradle.properties` and `init.d/` | links in `/cache/gradle` to `/workspace/.home/gradle`; the caches stay in `/cache/gradle` | yes; the pod adds its own entries without replacing yours (below) |
@@ -429,6 +430,20 @@ Kiro CLI 3.x asks a developer with saved V2 sessions to choose between V3 and V2
 `chat.agentEngine` as `v3` in `~/.kiro/settings/cli.json` at every start, so Kiro CLI opens on V3 without asking;
 `kiro-cli --v2` still runs V2 for one session.
 
+### GitHub CLI
+
+`gh` is in the image (a pinned release, installed by mise from its checksummed release). Sign in once from a Rex pane or an SSH login:
+
+```bash
+gh auth login --web
+```
+
+The command prints a one-time code and `https://github.com/login/device`; open the address in any browser and enter the code, so the pod needs no browser. Check it with `gh auth status`. `gh` keeps the sign-in in `hosts.yml` in `GH_CONFIG_DIR`, which the image sets to `/workspace/.home/config/gh` (the folder `~/.config/gh` links to), on S3 Files. The pod has no keyring, so `gh` writes the token to that file. The sign-in is therefore there after the pod is deleted and started again, in a Rex pane, an SSH login and a restored session alike. The entrypoint makes the folder mode 0700 and `gh` writes the file 0600.
+
+At every start the entrypoint also tells git to ask `gh` for the token of `github.com` and `gist.github.com` (what `gh auth setup-git` does), so HTTPS clones and pushes work after the sign-in. It adds this only for a host that has no credential helper in your git config (`/workspace/.home/gitconfig`), so a helper of your own and every other setting stay as they are, and it never adds the helper twice. To sign out, run `gh auth logout`. To remove the git helper, delete the `[credential "https://github.com"]` section from `/workspace/.home/gitconfig`; it is added again at the next start unless you put a helper of your own there.
+
+Anyone who can read `/workspace` (one S3 Files access point per developer) can read the token in `hosts.yml`, as with the Kiro CLI sign-in. Authorize a fine-grained token limited to the repositories and permissions you need. To sign in with a token, read it from a file or standard input (`gh auth login --with-token < token.txt`), never from the command line.
+
 ### Browser tools for the coding CLIs
 
 Every coding CLI can drive a browser two ways, and the pod sets both up at every start
@@ -555,6 +570,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 |---|---|
 | [Rex server](https://www.superlogical.com/rex/docs/linux/installation) | 1.0.1 stable |
 | [mise](https://github.com/jdx/mise) | 2026.12.6 |
+| [GitHub CLI](https://github.com/cli/cli) (`gh`) | 2.107.0 |
 | [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) | v1.0.10 (on the cluster, reused as it is) |
 | [Amazon EFS CSI driver](https://github.com/kubernetes-sigs/aws-efs-csi-driver) add-on | 3.6.0 (3.5.1 or newer for S3 Files) |
 | Docker Engine, sidecar (`docker:dind`) | 29.9.2 |
