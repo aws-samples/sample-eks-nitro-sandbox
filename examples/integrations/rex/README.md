@@ -311,13 +311,15 @@ the developers' pods reach it.
 
 The entrypoint points each CLI at the gateway on every start, and Rex's resume rules in
 [`image/init.lua`](image/init.lua) bring each one back to its conversation after a stop and
-start, or a suspend and resume:
+start, or a suspend and resume. Codex and OpenCode come back to the most recent conversation in the
+folder, so two panes of either one in the same folder can swap conversations; the others come back to
+their own session:
 
 | CLI | How it reaches the gateway | How Rex resumes it |
 |---|---|---|
 | Claude Code | `ANTHROPIC_BASE_URL`, set in the `Sandbox`; the Messages API | Claude Code reports its own session through Rex's hook; the rule trusts it under `/workspace`. |
 | Codex | the provider `agentgateway` in `~/.codex/config.toml`; the Responses API; starts on `CODEX_MODEL` | A rule detects Codex and restarts it as `codex resume --last`, the most recent conversation in that folder. |
-| OpenCode | the providers `gateway` (Claude names) and `gateway-gpt` (GPT names) in `opencode.json` | A rule restarts it through `image/opencode-resume.sh`, which waits up to 45 s until OpenCode lists a session for the folder, then runs `opencode --continue`. |
+| OpenCode | the providers `gateway` (Claude names) and `gateway-gpt` (GPT names) in `opencode.json` | A rule restarts it through `image/opencode-resume.sh`, which waits up to 45 s until OpenCode lists a session for the folder, then runs `opencode --continue`, the most recent conversation in that folder. |
 | Pi | the providers `gateway` and `gateway-gpt` in its `models.json` | Pi reports its own session; the rule trusts it under `/workspace`. |
 | Oh My Pi (`omp`) | the providers `gateway` and `gateway-gpt` in its `models.yml` | Oh My Pi reports `--restore <session file>`; a rule trusts it for a session file in the developer's settings. |
 | Kiro CLI | cannot use the gateway (below) | Kiro CLI reports `kiro-cli chat --agent-engine=v3 --resume-id sess_<uuid>`; a rule trusts it under `/workspace`. |
@@ -361,7 +363,7 @@ first keys typed into the pane, so the pod answers it: Oh My Pi reads its own se
 or provider option. It uses the models Kiro serves to a Kiro account. It stays in the image for a
 developer who has a Kiro account. Its model access is Kiro's own: its requests go to Kiro, not to
 the gateway or to this account's Bedrock, and the blueprint's gateway, model names and IAM role do
-not cover it. The pod holds no Kiro credential; sign in once from a Rex pane:
+not cover it. The blueprint injects no Kiro credential; sign in once from a Rex pane (the sign-in is then saved on the developer's volume and is available inside the pod):
 
 ```bash
 kiro-cli login --use-device-flow
