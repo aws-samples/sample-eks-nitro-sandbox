@@ -69,6 +69,10 @@ log "machine-id $(cat /etc/machine-id), host key $(ssh-keygen -lf "$LIVE/ssh/ssh
 mise env -s bash >"$HOME/.rex-pod-env"
 # /opt/rex/shims comes first: its claude and kiro-cli record the folder trust, then run the real one.
 echo 'export PATH="/opt/rex/shims:$PATH"' >>"$HOME/.rex-pod-env"
+# mise exports CARGO_HOME=/opt/rustup-cargo (rust.cargo_home in mise.toml, which the rustup proxies need and
+# which is read-only), so `cargo install` could not write its registry cache. The registry is a local cache:
+# put it back where the Dockerfile sets it. The proxies are found through PATH, not CARGO_HOME.
+echo 'export CARGO_HOME=/cache/cargo' >>"$HOME/.rex-pod-env"
 # What the developer installs (npm -g, pip --user, go install, cargo install) lands in ~/.local/bin,
 # on S3 Files. It comes last, so a tool the image has is not replaced by one of the same name.
 echo 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$PATH:$HOME/.local/bin" ;; esac' >>"$HOME/.rex-pod-env"

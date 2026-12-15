@@ -586,7 +586,7 @@ fd = "10.5.2"
 | [`scripts/connect.sh`](scripts/connect.sh) | `kubectl port-forward` to sshd on `127.0.0.1` |
 | [`scripts/expose.sh`](scripts/expose.sh), [`scripts/unexpose.sh`](scripts/unexpose.sh), [`scripts/external-dns.sh`](scripts/external-dns.sh) | Optional: set and unset `expose` on the release, and the ExternalDNS checks |
 | [`scripts/clean.sh`](scripts/clean.sh) | Removes everything the blueprint created |
-| [`scripts/check-chart-constants.sh`](scripts/check-chart-constants.sh) | No cluster, run by hand before a change goes in: fails when the old user name is used, when the chart's home directory and the image's `HOME` differ or the rendered Sandbox does not mount it, or when the scripts, `deploy/`, `image/` or the charts spell `/home/...` a second time |
+| [`scripts/check-chart-constants.sh`](scripts/check-chart-constants.sh) | No cluster, run by hand before a change goes in: fails when the old user name is used, when the chart's home directory and the image's `HOME` differ or the rendered Sandbox does not mount it, or when the scripts, `deploy/`, `image/` or the charts spell `/home/...` a second time, when `CARGO_HOME` is not put back after `mise env`, or when `podAnnotations` and `expose.annotations` do not merge over the defaults (each with mutants) |
 | [`rex-state-on-s3-files.md`](rex-state-on-s3-files.md) | Why Rex's state is copied rather than kept on S3 Files |
 
 ## Configuration
@@ -606,6 +606,7 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `CODEX_MODEL` | `gpt-5.6-terra` | The model Codex starts on: a GPT name the gateway serves |
 | `AWS_PROFILE`, `KUBE_CONTEXT` | unset | The AWS CLI profile and `kubectl` context the scripts use |
 | `SOURCE_RANGES`, `DOMAIN`, `HOSTED_ZONE_ID` | unset | Optional: who may reach the load balancer, and the zone its name goes in ([Optional: an address for Rex for iOS](#optional-an-address-for-rex-for-ios)) |
+| `EXTRA_VALUES_FILE` | unset | Optional: your own Helm values file, added before the generated one, so it cannot change what the scripts manage, such as `podAnnotations` or `expose.annotations` ([Network and annotations](#network-and-annotations)). A relative path is from this folder |
 | `S3F_BUCKET`, `S3F_ROLE`, `S3F_SG_NAME`, `ROLE_NAME`, `REPOSITORY`, `EDNS_ROLE` | `rex-s3f`, `rex-s3f-sync`, `rex-s3f-nfs`, `rex-bedrock`, `rex`, `rex-external-dns-<CLUSTER_NAME>` | The names of the AWS resources the blueprint creates |
 
 `setup.sh` and `start.sh` stop if `DEFAULT_MODEL` is not a Claude name or `CODEX_MODEL` is not a
@@ -1193,6 +1194,44 @@ ends with:
 ```text
   no record for dev1.<DOMAIN> is left in the zone
 ```
+
+## Network and annotations
+
+Be aware of what the blueprint limits on the network, and what it leaves open:
+
+- **Inbound: only the optional load balancer is limited.** With `expose.enabled`, `expose.sourceRanges`
+  is required, becomes the load balancer's `loadBalancerSourceRanges`, and the schema refuses
+  `0.0.0.0/0`. Without it, sshd is a `ClusterIP` Service.
+- **Outbound is open.** The pod carries no network annotation and the namespace has no network policy.
+  On the live pod, `proxy.golang.org`, `sum.golang.org`, `index.crates.io` and `github.com` answered
+  with HTTP 200, and `go install` and `cargo install` both work. That is why they work.
+- **No network policy ships with this blueprint.** To restrict where the pod connects, see the
+  [network policy](../../isolation/network-policy/README.md) blueprint.
+
+Every annotation the charts set is a values entry that you can add to or change. `podAnnotations`
+goes on the developer's pod and `expose.annotations` on the load balancer's Service. Each is merged
+over the chart's defaults (`karpenter.sh/do-not-disrupt` on the pod; the `aws-load-balancer-*`
+annotations and the `external-dns` hostname on the Service), and the same key in your file replaces
+the default. Values must be strings. For example, `~/rex-values.yaml`:
+
+```yaml
+podAnnotations:
+  sandbox.amazonaws.com/network-isolated: "true"   # a pod with no network at all
+expose:
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-name: my-rex-nlb
+```
+
+Set `EXTRA_VALUES_FILE=~/rex-values.yaml` in `.env`; `start.sh`, `suspend.sh`, `resume.sh` and
+`expose.sh` pass it to Helm before the values they generate, or pass the file with `-f` to your own
+`helm upgrade`. A pod with `network-isolated` has no network, so it cannot reach the AI gateway or
+the package registries: it is not tested here and is not a setting for a working Rex pod.
+
+*Tested:* a harmless annotation in a values file reached the live pod and the load balancer's
+Service. Removing it from the file and running `helm upgrade` took it off both, without
+replacing the pod. *Not tested:* `network-isolated` on a Rex pod, changing a load balancer
+annotation that the load balancer controller applies to the running load balancer (some replace
+it), and outbound ports other than 443.
 
 ## Good to know
 

@@ -22,7 +22,7 @@ models_ok "$TMP_DIR/models.json"
 write_values false
 start=$(date +%s.%N)
 # upgrade --install (the blueprint's one install form) on a release confirmed absent above, so it installs.
-hm_install "$DEVELOPER" "$DEVELOPER_CHART" --values "$VALUES_FILE" --wait --timeout 15m >"$TMP_DIR/install-$DEVELOPER.out" ||
+hm_install "$DEVELOPER" "$DEVELOPER_CHART" "${VALUES_ARGS[@]}" --wait --timeout 15m >"$TMP_DIR/install-$DEVELOPER.out" ||
   die "helm could not install $DEVELOPER (see $TMP_DIR/install-$DEVELOPER.out)"
 kc -n "$NAMESPACE" wait "sandbox/$SANDBOX" --for=condition=Ready --timeout=900s >/dev/null
 kc -n "$NAMESPACE" wait "pod/$SANDBOX" --for=condition=Ready --timeout=900s >/dev/null
