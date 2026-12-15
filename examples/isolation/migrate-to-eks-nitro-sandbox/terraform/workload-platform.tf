@@ -61,7 +61,8 @@ resource "kubernetes_namespace_v1" "tool_runner" {
   metadata {
     name = var.namespace
     labels = {
-      project = var.project_tag
+      project   = var.project_tag
+      ManagedBy = "migrate-to-eks-nitro-sandbox"
     }
   }
 }

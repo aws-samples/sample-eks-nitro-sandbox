@@ -184,7 +184,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, AttributeError):
             self.reply(400, {"error": 'send JSON like {"script": "git-clone"}'})
             return
-        if script_id not in SCRIPTS:
+        if not isinstance(script_id, str) or script_id not in SCRIPTS:
             self.reply(400, {"error": "unknown script", "scripts": sorted(SCRIPTS)})
             return
         with slots:

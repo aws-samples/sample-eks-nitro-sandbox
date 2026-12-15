@@ -38,7 +38,10 @@ resource "aws_launch_template" "gvisor" {
   count = var.enable_gvisor ? 1 : 0
 
   name_prefix = "${var.cluster_name}-gvisor-"
-  user_data   = filebase64("${path.module}/userdata-gvisor.mime")
+  user_data = base64encode(replace(
+    replace(file("${path.module}/userdata-gvisor.mime"), "@@GVISOR_RELEASE@@", var.gvisor_release),
+    "@@GVISOR_SHA512@@", var.gvisor_sha512,
+  ))
 
   block_device_mappings {
     device_name = "/dev/xvda"

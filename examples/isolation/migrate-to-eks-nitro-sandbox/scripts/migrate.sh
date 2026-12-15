@@ -11,6 +11,10 @@
 #      before the old pod goes (maxUnavailable 0).
 #   3. Cordon the nodes of each community node group, drain them, and delete the group.
 #
+# The script touches only what the sample created. It stops unless the namespace has the label
+# ManagedBy=migrate-to-eks-nitro-sandbox, and it deletes only a node group with the tag
+# ManagedBy=migrate-to-eks-nitro-sandbox. Terraform sets both.
+#
 # With --dry-run nothing changes: kubectl patches and drains use --dry-run=server, and the
 # other steps are printed and not run.
 #
@@ -69,6 +73,17 @@ if [ "$api_endpoint" != "$context_server" ]; then
   exit 1
 fi
 
+# Check the mark before any change: the namespace must carry the label Terraform sets.
+mark="migrate-to-eks-nitro-sandbox"
+ns_mark="$(kubectl get namespace "$namespace" -o jsonpath='{.metadata.labels.ManagedBy}')" || {
+  echo "could not read namespace '$namespace'; stopping" >&2
+  exit 1
+}
+if [ "$ns_mark" != "$mark" ]; then
+  echo "namespace '$namespace' does not have the label ManagedBy=$mark; stopping" >&2
+  exit 1
+fi
+
 if $dry_run; then say "dry run: nothing will change"; fi
 
 # ----------------------------------------------------------------------- 1. patch
@@ -96,10 +111,20 @@ fi
 say "3/3 cordon, drain and delete the community node groups: ${node_groups[*]}"
 for node_group in "${node_groups[@]}"; do
   echo "-- node group '$node_group'"
-  if ! aws eks describe-nodegroup --region "$region" --cluster-name "$cluster" \
-    --nodegroup-name "$node_group" >/dev/null 2>&1; then
-    echo "node group '$node_group' does not exist in cluster '$cluster'; skipped"
-    continue
+  if ! description="$(aws eks describe-nodegroup --region "$region" --cluster-name "$cluster" \
+    --nodegroup-name "$node_group" --query nodegroup.tags.ManagedBy --output text 2>&1)"; then
+    case "$description" in
+      *ResourceNotFoundException*)
+        echo "node group '$node_group' does not exist in cluster '$cluster'; skipped"
+        continue ;;
+      *)
+        echo "could not describe node group '$node_group': $description" >&2
+        exit 1 ;;
+    esac
+  fi
+  if [ "$description" != "$mark" ]; then
+    echo "node group '$node_group' does not have the tag ManagedBy=$mark; stopping" >&2
+    exit 1
   fi
   nodes="$(kubectl get nodes -l "eks.amazonaws.com/nodegroup=$node_group" -o name)"
   if [ -z "$nodes" ]; then
@@ -110,14 +135,14 @@ for node_group in "${node_groups[@]}"; do
   done
   for node in $nodes; do
     # --force is not used: a pod that no controller owns must stop the drain.
-      kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --timeout=10m ${dry_flag[@]+"${dry_flag[@]}"}
+    kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --timeout=10m ${dry_flag[@]+"${dry_flag[@]}"}
   done
   act aws eks delete-nodegroup --region "$region" --cluster-name "$cluster" --nodegroup-name "$node_group"
 done
 if ! $dry_run; then
   for node_group in "${node_groups[@]}"; do
     aws eks wait nodegroup-deleted --region "$region" --cluster-name "$cluster" \
-      --nodegroup-name "$node_group" 2>/dev/null || true
+      --nodegroup-name "$node_group"
   done
 fi
 

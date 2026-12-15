@@ -29,6 +29,9 @@ resource "aws_iam_role_policy_attachment" "ebs_csi" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"
 }
 
+# The two add-ons are shared installs, and Terraform has no way to test that they are absent. If
+# the cluster has one already, the apply fails. The README, Prerequisites, has a check to run
+# first. The sample does not change a shared add-on.
 resource "aws_eks_addon" "pod_identity_agent" {
   count        = local.ebs_csi_enabled ? 1 : 0
   cluster_name = var.cluster_name
