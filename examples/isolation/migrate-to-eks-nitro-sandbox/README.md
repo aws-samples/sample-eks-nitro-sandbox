@@ -42,6 +42,18 @@ done
 
 If a command says the add-on already exists, the cluster has it, and you can go on.
 
+The sample also installs two more add-ons for the disk test, `eks-pod-identity-agent` and
+`aws-ebs-csi-driver`. It does not change an add-on that the cluster has already. If the cluster has either one,
+`terraform apply` fails. Check before you apply:
+
+```bash
+aws eks list-addons --cluster-name $CLUSTER_NAME --region $AWS_REGION \
+  --query "addons[?@=='eks-pod-identity-agent' || @=='aws-ebs-csi-driver']"
+```
+
+If the list is empty, go on. If it names an add-on, remove that add-on, or run Terraform with
+`-var enable_kata=false -var enable_gvisor=false` and skip the Kata and gVisor phases.
+
 ### Step 3: Check the cluster
 
 The add-on list holds all three names, and Auto Mode is on:
@@ -70,9 +82,8 @@ Auto Mode node role for its own node class and creates a separate IAM role for e
 node group.
 
 A team that runs untrusted code in Kata Containers with QEMU, or in gVisor, already has
-a working sandbox. This sample runs one workload on both community runtimes, moves it to Nitro
-sandboxes without a gap, removes both community node groups, and measures the same load on
-each runtime. The move is a change to four fields of a Deployment, and it is the same change
+a working sandbox. This sample runs one workload on both community runtimes. It moves the workload to Nitro
+sandboxes with a rolling update, removes both community node groups, and measures the same load on each runtime. The move is a change to four fields of a Deployment, and it is the same change
 from either source runtime. The measurement shows what the change does to latency for this
 workload.
 
@@ -153,13 +164,12 @@ kubectl get nodes -l pool=kata
 ```
 
 Terraform creates the gVisor node group from a second launch template. Its user data
-(`terraform/userdata-gvisor.mime`) downloads `gvisor.tar.bz2` from the gVisor release bucket,
-checks it against the `gvisor.tar.bz2.sha512` file next to it, and installs `runsc` and
-`containerd-shim-runsc-v1`. It puts the helper binaries in `/usr/local/bin/gvisor-bin`, where
-`runsc` looks for them, and links the shim into `/usr/bin`, which is on the path containerd
-uses. A `NodeConfig` section then registers the `runsc` handler in the containerd settings.
-The URL is the `latest` release, so the version moves, and the checksum file comes from the
-same place as the tarball. Pin a dated release in the user data if you need a fixed version.
+(`terraform/userdata-gvisor.mime`) downloads `gvisor.tar.bz2` for the release in the variable
+`gvisor_release`, checks it against the SHA-512 in the variable `gvisor_sha512`, and installs `runsc` and
+`containerd-shim-runsc-v1`. Both values are in this repository, so the check does not depend on a file from the download bucket. The node runs the script as root at boot. Check a new release and its SHA-512 before you change either variable. The user data puts the helper binaries in
+`/usr/local/bin/gvisor-bin`, where `runsc` looks for them, and links the shim into `/usr/bin`, which is on the path
+containerd uses. A `NodeConfig` section then registers the `runsc` handler in the containerd settings.
+The sample supports x86_64 nodes only.
 Terraform also creates the `gvisor` RuntimeClass (handler `runsc`, scheduled to nodes labeled
 `pool=gvisor`). Check it:
 
@@ -200,13 +210,15 @@ The app pod has `runtimeClassName: kata-qemu` and requests equal to limits (2 vC
 has the Guaranteed QoS class. Check that a request works and that the token is needed:
 
 ```bash
+# No token
 kubectl --namespace tool-runner exec deploy/loadgen -- sh -c \
   'hey -n 1 -m POST -d "{\"script\":\"file-write\"}" http://tool-runner:8080/run' | grep -A1 'Status code'
-# [401] 1 responses    <- no token
+# With the token
 kubectl --namespace tool-runner exec deploy/loadgen -- sh -c \
   'hey -n 1 -m POST -d "{\"script\":\"file-write\"}" -H "Authorization: Bearer $(cat /run/secrets/api/token)" http://tool-runner:8080/run' | grep -A1 'Status code'
-# [200] 1 responses    <- with the token
 ```
+
+The app returns status 401 to the first request and status 200 to the second.
 
 ### Run the load test on Kata
 
@@ -228,8 +240,7 @@ the same runtime on the same node. It runs only while its level is measured.
 Table note: the figures are CPU in vCPUs and memory in GiB per neighbour pod, for one measurement window per level. The neighbour shares the node with the app.
 
 Each repetition's raw `hey` output goes to `results/raw/kata-qemu/<level>/<script>/rep-NN.csv`.
-The options are saved in `results/raw/kata-qemu/config.json`. Git ignores `results/raw/`. The
-folder `results/out/` holds the tables of the run this page describes.
+The options are saved in `results/raw/kata-qemu/config.json`. Git ignores `results/raw/` and `results/out/`. The repository holds no results of a run.
 
 ## Source phase two: gVisor
 
@@ -251,6 +262,67 @@ python3 load/run_load.py --phase gvisor
 
 The raw output goes to `results/raw/gvisor/`. The driver checks the Deployment's
 `runtimeClassName` before it sends anything, so a run cannot be stored under the wrong phase.
+
+## Runtime tests and pod density
+
+Run this section and the disk test that follows it before [the migration](#the-migration), because the
+migration deletes the Kata and gVisor node groups. The Nitro sandbox commands work at any time, because Terraform
+creates the `nitro` node pool.
+
+`load/bench.py` measures each runtime with community tools, in a pod with the same size as the
+app pod (2 vCPU and 4 GiB, requests equal to limits). Run it once per runtime while that
+runtime's node group is up. Run one at a time, because the pod names are
+the same for every runtime. Pass the load tools image by digest:
+
+```bash
+LT_IMAGE=<load-tools repository>@sha256:<digest>
+python3 load/bench.py run --runtime kata-qemu --image "$LT_IMAGE" --grace 60
+python3 load/bench.py run --runtime gvisor --image "$LT_IMAGE" --grace 60
+python3 load/bench.py run --runtime nitro-sandbox --image "$LT_IMAGE" --grace 90
+python3 load/bench.py summarize
+```
+
+| Test | Tool and method | Unit | Better |
+|---|---|---|---|
+| guest | `nproc`, `/proc/meminfo` and the pod cgroup limits | vCPU, MiB | not applicable |
+| cpu | `sysbench cpu`, 1, 2 and 4 threads, 10 s | events/s | higher |
+| disk | `fio`, direct I/O on a 40 GiB file, 4k random and 1 MiB sequential, 15 s | IOPS, MiB/s | higher |
+| net | `iperf3` between two pods of the runtime on its node, 10 s, both ways | Gbit/s | higher |
+| start | a new pod, from the create call until the watch sees Ready | ms | lower |
+| density | idle pods added one at a time on one node until one is not Ready, at most 40 | pods per node | higher |
+
+Table note: each row is one test in one run of `bench.py`, in the window of that run. A run has 10 repetitions per runtime by default (`--reps`), on one node of the same instance type. The raw output goes to `results/raw/bench/<runtime>/`. `summarize` writes one CSV per test to `results/out/`.
+
+A density pod that is not Ready after `--grace` seconds ends the repetition, and the script
+saves the reason, for example `Unschedulable` with the scheduler's message. The `nitro` pool
+holds at most one node, so a pod that does not fit cannot start a second node.
+
+The sample's authors changed `load/bench.py` after they produced the published results. Those numbers do not come from this version of the file. Run it again to get numbers for your cluster. The repository holds no results.
+
+## Disk test on an EBS volume
+
+`load/disk-test/disk_test.py` gives each runtime one pod and one 20 GiB gp3 PersistentVolumeClaim
+(3000 IOPS, 125 MiB/s, ext4, mounted at `/data`). It runs `fio` on the volume. The pod is the same size as
+the app pod, which keeps the runtimes comparable. Nitro sandbox pods use the EKS Auto Mode storage driver. Pods on the managed node
+groups use the `aws-ebs-csi-driver` add-on that Terraform installs. Run one runtime at a time:
+
+```bash
+python3 load/disk-test/disk_test.py run --runtime kata-qemu --image "$LT_IMAGE" --reps 10
+python3 load/disk-test/disk_test.py run --runtime gvisor --image "$LT_IMAGE" --reps 10
+python3 load/disk-test/disk_test.py run --runtime nitro-sandbox --image "$LT_IMAGE" --reps 10
+python3 load/disk-test/disk_test.py cw
+python3 load/disk-test/disk_test.py csv
+python3 load/disk-test/disk_test.py cleanup
+```
+
+Each run first records whether the pod starts and the volume mounts, and what the guest sees.
+It then runs reads and writes with 4 KiB, 1 MiB and 64 MiB blocks, with and without `fsync`,
+on cached and on cold data. `cw` reads the `AWS/EBS` metrics of each volume from CloudWatch, so
+you can compare the bytes `fio` wrote with the bytes EBS received. `cleanup` deletes the pods,
+the claims and the StorageClasses. The tables go to `results/out/` on your computer: `disk-test-pvc-check.csv`,
+`disk-test.csv`, `disk-test-summary.csv`, `disk-test-direct.csv` and `disk-test-cloudwatch.csv`.
+
+Table note: the data rate is in MiB/s and IOPS in operations per second. Higher is better for both, so 200 MiB/s beats 100 MiB/s. Latency is in ms. Lower is better for latency, and 5 ms beats 50 ms. Each runtime has one volume and 10 repetitions.
 
 ## The migration
 
@@ -320,7 +392,7 @@ python3 load/summarize.py
 
 Use the same options as in the source phases. The driver saves them, and `summarize.py`
 refuses to compare phases that ran with different ones. `summarize.py` writes two tables to
-`results/out/`:
+`results/out/` on your computer:
 
 | File | Rows |
 |---|---|
@@ -335,65 +407,11 @@ requests, so at most 200). `p99` is n/a where `n` is below 100. A ratio of 0.80 
 The node is in one Availability Zone. Treat a difference of 2 or 3% as noise, and look at the
 spread across repetitions in the raw files.
 
-## Runtime tests and pod density
-
-`load/bench.py` measures each runtime with community tools, in a pod with the same size as the
-app pod (2 vCPU and 4 GiB, requests equal to limits). Run it once per runtime while that
-runtime's node group is up, then scale the node group to 0. Run one at a time, because the pod names are
-the same for every runtime. Pass the load tools image by digest:
-
-```bash
-LT_IMAGE=<load-tools repository>@sha256:<digest>
-python3 load/bench.py run --runtime kata-qemu --image "$LT_IMAGE" --grace 60
-python3 load/bench.py run --runtime gvisor --image "$LT_IMAGE" --grace 60
-python3 load/bench.py run --runtime nitro-sandbox --image "$LT_IMAGE" --grace 90
-python3 load/bench.py summarize
-```
-
-| Test | Tool and method | Unit | Better |
-|---|---|---|---|
-| guest | `nproc`, `/proc/meminfo` and the pod cgroup limits | vCPU, MiB | not applicable |
-| cpu | `sysbench cpu`, 1, 2 and 4 threads, 10 s | events/s | higher |
-| disk | `fio`, direct I/O on a 40 GiB file, 4k random and 1 MiB sequential, 15 s | IOPS, MiB/s | higher |
-| net | `iperf3` between two pods of the runtime on its node, 10 s, both ways | Gbit/s | higher |
-| start | a new pod, from the create call until the watch sees Ready | ms | lower |
-| density | idle pods added one at a time on one node until one is not Ready, at most 40 | pods per node | higher |
-
-Table note: each row is one test in one run of `bench.py`, in the window of that run. A run has 10 repetitions per runtime by default (`--reps`), on one node of the same instance type. The raw output goes to `results/raw/bench/<runtime>/`. `summarize` writes one CSV per test to `results/out/`.
-
-A density pod that is not Ready after `--grace` seconds ends the repetition, and the script
-saves the reason, for example `Unschedulable` with the scheduler's message. The `nitro` pool
-holds at most one node, so a pod that does not fit cannot start a second node.
-
-## Disk test on an EBS volume
-
-`load/disk-test/disk_test.py` gives each runtime one pod and one 20 GiB gp3 PersistentVolumeClaim
-(3000 IOPS, 125 MiB/s, ext4, mounted at `/data`). It runs `fio` on the volume. The pod is the same size as
-the app pod, which keeps the runtimes comparable. Nitro sandbox pods use the EKS Auto Mode storage driver. Pods on the managed node
-groups use the `aws-ebs-csi-driver` add-on that Terraform installs. Run one runtime at a time:
-
-```bash
-python3 load/disk-test/disk_test.py run --runtime kata-qemu --image "$LT_IMAGE" --reps 10
-python3 load/disk-test/disk_test.py run --runtime gvisor --image "$LT_IMAGE" --reps 10
-python3 load/disk-test/disk_test.py run --runtime nitro-sandbox --image "$LT_IMAGE" --reps 10
-python3 load/disk-test/disk_test.py cw
-python3 load/disk-test/disk_test.py csv
-python3 load/disk-test/disk_test.py cleanup
-```
-
-Each run first records whether the pod starts and the volume mounts, and what the guest sees.
-It then runs reads and writes with 4 KiB, 1 MiB and 64 MiB blocks, with and without `fsync`,
-on cached and on cold data. `cw` reads the `AWS/EBS` metrics of each volume from CloudWatch, so
-you can compare the bytes `fio` wrote with the bytes EBS received. `cleanup` deletes the pods,
-the claims and the StorageClasses. The tables go to `results/out/`: `disk-test-pvc-check.csv`,
-`disk-test.csv`, `disk-test-summary.csv`, `disk-test-direct.csv` and `disk-test-cloudwatch.csv`.
-
-Table note: the data rate is in MiB/s and IOPS in operations per second. Higher is better for both. Latency is in ms. Lower is better. Each runtime has one volume and 10 repetitions. Large writes stop at the 125 MiB/s volume limit on every runtime.
-
 ## Check the Python code
 
 The load driver, the summary script and the app are Python 3.12 with the standard library
-only. There is no shell in them. The only shell script of the sample is `scripts/migrate.sh`.
+only. The Python code runs `sh -c` with fixed strings, and it passes each value as an argument.
+The only shell script outside the app image is `scripts/migrate.sh`.
 `ruff.toml` and `mypy.ini` hold the settings. `mypy` runs in strict mode:
 
 ```bash
@@ -404,30 +422,274 @@ python3.12 -m unittest discover -s load
 ## Security of the sample
 
 - The API needs a bearer token on every path except `/healthz`. The token is a file in a Secret volume, and no environment variable holds it.
-- A NetworkPolicy denies all traffic in the namespace. It lets the load generator reach the app. It lets
-  the app reach the echo service and DNS. Whether the node's network plugin enforces it on the Kata nodes is not tested here.
+- The sample ships no network policy and does not limit what a pod can reach on the network. For the mechanism, see [network-policy](../network-policy/README.md).
 - Every pod runs as a non-root user with a read-only root file system, no capabilities, no
   privilege escalation and the runtime default seccomp profile. No pod has a service account token,
   and requests equal limits. The images are pinned by digest. No Service is of type
   `LoadBalancer` or `NodePort`.
 - The scripts run only with fixed arguments. A request chooses a script by name from a fixed
   list, and nothing in it reaches a command line or a path.
+- The `kata-deploy` chart runs a privileged pod on the Kata nodes, because it installs the QEMU shim on the host. The workload pods are not privileged.
 - The app keeps the last 5,000 results in memory and writes each one to the container log. Both are gone when the pod is deleted.
+
+## AWS permissions
+
+The `tool-runner` pods and the neighbour pods have no AWS permissions. They have no service
+account token, and the sample creates no Pod Identity association for them.
+
+The sample creates one IAM role, `<cluster>-ebs-csi`, for the `aws-ebs-csi-driver` add-on. EKS
+Pod Identity gives it to the add-on's controller, the service account `ebs-csi-controller-sa`. The
+controller needs it to create, attach and delete the EBS volumes of the disk test on the managed
+node groups. Terraform creates the role only when `enable_kata` or `enable_gvisor` is true.
+
+The trust policy lets the Pod Identity service assume the role:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "sts:AssumeRole",
+        "sts:TagSession"
+      ],
+      "Principal": {
+        "Service": "pods.eks.amazonaws.com"
+      }
+    }
+  ]
+}
+```
+
+The role has one policy, the AWS managed policy `AmazonEBSCSIDriverPolicy`. This is its document,
+read with `aws iam get-policy-version` on December 15, 2026. AWS can change a managed policy, so read the current version
+before you rely on this copy.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeAvailabilityZones",
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceTypes",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeTags",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeVolumesModifications",
+        "ec2:DescribeVolumeStatus"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSnapshot",
+        "ec2:ModifyVolume"
+      ],
+      "Resource": "arn:aws:ec2:*:*:volume/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CopyVolumes"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:*:volume/vol-*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:AttachVolume",
+        "ec2:DetachVolume"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:*:volume/*",
+        "arn:aws:ec2:*:*:instance/*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateVolume",
+        "ec2:EnableFastSnapshotRestores"
+      ],
+      "Resource": "arn:aws:ec2:*:*:snapshot/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:*:volume/*",
+        "arn:aws:ec2:*:*:snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": [
+            "CreateVolume",
+            "CreateSnapshot",
+            "CopyVolumes"
+          ]
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteTags"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:*:volume/*",
+        "arn:aws:ec2:*:*:snapshot/*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateVolume",
+        "ec2:CopyVolumes"
+      ],
+      "Resource": "arn:aws:ec2:*:*:volume/*",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/ebs.csi.aws.com/cluster": "true"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateVolume",
+        "ec2:CopyVolumes"
+      ],
+      "Resource": "arn:aws:ec2:*:*:volume/*",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/CSIVolumeName": "*"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteVolume"
+      ],
+      "Resource": "arn:aws:ec2:*:*:volume/*",
+      "Condition": {
+        "StringLike": {
+          "ec2:ResourceTag/ebs.csi.aws.com/cluster": "true"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteVolume"
+      ],
+      "Resource": "arn:aws:ec2:*:*:volume/*",
+      "Condition": {
+        "StringLike": {
+          "ec2:ResourceTag/CSIVolumeName": "*"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteVolume"
+      ],
+      "Resource": "arn:aws:ec2:*:*:volume/*",
+      "Condition": {
+        "StringLike": {
+          "ec2:ResourceTag/kubernetes.io/created-for/pvc/name": "*"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSnapshot"
+      ],
+      "Resource": "arn:aws:ec2:*:*:snapshot/*",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/CSIVolumeSnapshotName": "*"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSnapshot"
+      ],
+      "Resource": "arn:aws:ec2:*:*:snapshot/*",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/ebs.csi.aws.com/cluster": "true"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteSnapshot",
+        "ec2:LockSnapshot"
+      ],
+      "Resource": "arn:aws:ec2:*:*:snapshot/*",
+      "Condition": {
+        "StringLike": {
+          "ec2:ResourceTag/CSIVolumeSnapshotName": "*"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteSnapshot",
+        "ec2:LockSnapshot"
+      ],
+      "Resource": "arn:aws:ec2:*:*:snapshot/*",
+      "Condition": {
+        "StringLike": {
+          "ec2:ResourceTag/ebs.csi.aws.com/cluster": "true"
+        }
+      }
+    }
+  ]
+}
+```
+
+| Permission | Why the add-on needs it |
+|---|---|
+| `ec2:Describe*` (instances, volumes, snapshots, tags, zones) | Find the node and the volume, and read their state |
+| `ec2:CreateVolume`, `ec2:CopyVolumes`, `ec2:DeleteVolume` | Create a volume for a claim, and delete it with the claim. The conditions limit them to volumes that carry the driver's tags |
+| `ec2:AttachVolume`, `ec2:DetachVolume` | Attach the volume to the node of the pod, and detach it |
+| `ec2:CreateTags`, `ec2:DeleteTags` | Tag the volumes and snapshots that the driver creates |
+| `ec2:ModifyVolume` | Resize a volume. The disk test does not use it |
+| `ec2:CreateSnapshot`, `ec2:DeleteSnapshot`, `ec2:LockSnapshot`, `ec2:EnableFastSnapshotRestores` | Volume snapshots. The disk test does not use them |
+
+Table note: the rows group the actions of the policy above. The cells hold action names and reasons, so no unit and no level apply. The permissions belong to the add-on. No pod of the sample holds them.
 
 ## Versions
 
 | Component | Version |
 |---|---|
-| Amazon EKS | 1.36 (Auto Mode) |
+| Amazon EKS | 1.36 or later (Auto Mode) |
 | Terraform | 1.9 or later |
 | Terraform providers | `aws` 6.75.0, `kubernetes` 3.6.0, `helm` 3.3.0, `random` 3.9.1 |
 | `kata-deploy` chart | 4.4.0 |
-| gVisor (`runsc`) | the `latest` release at node start |
+| gVisor (`runsc`) | `release-20261207.4` (`gvisor_release` and `gvisor_sha512` in `terraform/variables-gvisor.tf`) |
 | `hey` | 0.1.4 |
 | `stress-ng` | 0.18.08 |
 | `iperf3`, `fio`, `sysbench` | 3.19.1, 3.39, 1.0.20 |
 
-Table note: each row is a version number, current in December 2026, so no unit applies, and the level is exact. All are pinned exactly in `terraform/versions.tf` and `terraform/variables.tf`.
+Table note: each row is a version number, current in December 2026, so no unit applies, and the level is exact. The providers are pinned in `terraform/versions.tf`, the chart in `terraform/variables.tf`, gVisor in `terraform/variables-gvisor.tf` and the tools in `load/Dockerfile`. For Terraform and Amazon EKS the table gives the lowest version that works.
 
 ## Good to know
 
@@ -442,11 +704,35 @@ Table note: each row is a version number, current in December 2026, so no unit a
 
 ## Clean up
 
-```bash
-kubectl delete -k manifests/nitro-sandbox
-terraform -chdir=terraform destroy
-```
+Run these steps in order:
+
+1. Remove the disk test pods, claims and StorageClasses. The StorageClasses belong to the whole
+   cluster, so `terraform destroy` does not remove them:
+
+   ```bash
+   python3 load/disk-test/disk_test.py cleanup
+   ```
+
+2. Remove the helper pods of `bench.py`. A finished run deletes them. This command removes any
+   that a stopped run left. Pods that do not exist are skipped:
+
+   ```bash
+   kubectl --namespace tool-runner delete pod bench-client bench-server --ignore-not-found
+   kubectl --namespace tool-runner get pods
+   ```
+
+   If the list shows a `start-NN` or `dens-NN` pod, delete it by name.
+
+3. Remove the workload and the infrastructure:
+
+   ```bash
+   kubectl delete -k manifests/nitro-sandbox
+   terraform -chdir=terraform destroy
+   ```
 
 If you have not run the migration, run `terraform destroy` without changes. It deletes both node
 groups too. Auto Mode removes the empty `nitro` and `loadgen` nodes after about a minute.
 `terraform destroy` deletes the two ECR repositories with their images.
+
+Clean up does not remove your cluster, the add-ons you created in the prerequisites, or the results
+on your computer in `results/`.
