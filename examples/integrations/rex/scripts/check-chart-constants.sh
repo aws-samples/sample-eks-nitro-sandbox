@@ -354,7 +354,7 @@ deps_ok() {  # deps_ok <Dockerfile> <mise.toml>
   grep -q '^    pnpm_config_store_dir=/cache/pnpm-store \\$' "$1" && grep -q '^    BUN_INSTALL_CACHE_DIR=/cache/bun \\$' "$1" &&
   grep -q '^    UV_LINK_MODE=copy \\$' "$1" && grep -q '^    BUN_INSTALL_BIN=\$HOME/.local/bin \\$' "$1" &&
     grep -q '^    BUN_INSTALL_GLOBAL_DIR=\$HOME/.local/lib/bun-global$' "$1" && ! grep -q 'UV_TOOL' "$1" &&
-  ! grep -q 'COREPACK' "$1" && ! grep -q 'COREPACK' "$ep"
+  ! grep -q 'COREPACK' "$1" && ! grep -q 'COREPACK' "${3:-$ep}"
 }
 deps_ok "$df" "$ml" || fail "the image does not pin bun and pnpm (bun's binary checked), or lost a cache or install variable (bun, pnpm store, uv copy, bun -g, uv tool)"
 for e in 's/^ARG BUN_SHA256_AMD64=.*/ARG BUN_SHA256_AMD64=0/' 's/^    BUN_INSTALL_CACHE_DIR=.*/    BUN_X=1 \\/' 's/^    pnpm_config_store_dir=.*/    pnpm_config_x=1 \\/' \
@@ -399,18 +399,22 @@ mvg_ok() {  # mvg_ok <block>: 0 when the block behaves; works only inside $scrat
   [[ "$(cat "$k/gradle/init.d/rex-build-dir.init.gradle.kts")" == '// my own build dir script' ]] && cmp -s "$k/gradle/gradle.properties" "$r/props.before" || return 1
   printf '# >>> rex-pod: x\nb=2\n# <<< rex-pod <<<\n# >>> rex-pod: y\nc=3\n# <<< rex-pod <<<\n' >"$k/gradle/gradle.properties"; cp "$k/gradle/gradle.properties" "$r/props.before"
   rm "$g/init.d" "$g/gradle.properties"; mvg_run "$b" "$k" "$h" "$g" && cmp -s "$k/gradle/gradle.properties" "$r/props.before" || return 1
+  # a dangling link in place of the pod's script is not followed
+  rm "$g/init.d" "$g/gradle.properties"; rm -f "$k/gradle/init.d/rex-build-dir.init.gradle.kts"; ln -s "$r/outside" "$k/gradle/init.d/rex-build-dir.init.gradle.kts"
+  mvg_run "$b" "$k" "$h" "$g"; [[ ! -e "$r/outside" ]] || return 1; rm -f "$k/gradle/init.d/rex-build-dir.init.gradle.kts"
   # an init.d that is already a real folder with files in it keeps them, and still gets the pod's script
-  rm "$g/init.d" "$g/gradle.properties"; mkdir -p "$g/init.d"; echo '// local' >"$g/init.d/local.gradle"; rm "$k/gradle/init.d/rex-build-dir.init.gradle.kts"
+  rm "$g/init.d" "$g/gradle.properties"; mkdir -p "$g/init.d"; echo '// local' >"$g/init.d/local.gradle"; rm -f "$k/gradle/init.d/rex-build-dir.init.gradle.kts"
   mvg_run "$b" "$k" "$h" "$g" || return 1
   [[ -e "$g/init.d/local.gradle" && ! -L "$g/init.d" && -s "$g/init.d/rex-build-dir.init.gradle.kts" ]]
 }
 [[ -n "$mvg" ]] || fail "the entrypoint has no Maven and Gradle block"
 mvg_ok "$mvg" || fail "the Maven and Gradle block does not keep settings.xml, gradle.properties and init.d on S3 Files, or overwrote the developer's files"
+m="$(mutate "$ep" 's/npm_config_prefix|PLAYWRIGHT/npm_config_prefix|COREPACK_HOME|PLAYWRIGHT/')" && bash -n "$m" && { ! deps_ok "$df" "$ml" "$m" || fail "COREPACK mutant in the entrypoint not caught"; }
 head -n1 "$DIR/image/gradle/rex-build-dir.init.gradle.kts" | grep -q '^// rex-pod: ' || fail "the pod's Gradle init script has no marker first line"
 for e in 's/^if \[\[ ! -e "\$KEEP\/m2\/settings.xml" \]\]; then/if true; then/' '/persist_file m2\/settings.xml/d' '/^persist gradle\/init.d /d' \
     '/^persist_file gradle\/gradle.properties /d' 's#^  { awk .*#  { cat "$gp"#' 's#\&\& mv "\$gp.new" "\$gp"#\&\& cat "$gp.new" >"$gp.x"#' \
     's#^    cat .*gradle/gradle.properties#    : #' 's#^    echo .\# >>> rex-pod.*#    true#' 's#^\[\[ -f "\$gp" \]\] || : >"\$gp"#cp /dev/null "$gp"#' \
-    's#^if \[\[ ! -e "\$gi" || .*#if true; then#' 's#^if \[\[ "\$gs" == "\$ge" .*#if true; then#' ; do
+    's#^if \[\[ ! -L "\$gi" \]\] \&\& .*#if true; then#' 's#^if \[\[ "\$gs" == "\$ge" .*#if true; then#' ; do
   m="$(sed "$e" <<<"$mvg")"; [[ "$m" != "$mvg" ]] && bash -n <<<"$m" 2>/dev/null || { fail "Maven/Gradle mutant $e is stale or does not parse"; continue; }
   ! mvg_ok "$m" || fail "Maven/Gradle mutant not caught: $e"
 done

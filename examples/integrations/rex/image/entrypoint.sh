@@ -177,12 +177,13 @@ persist gradle/init.d "$GRADLE_USER_HOME/init.d"
 persist_file gradle/gradle.properties "$GRADLE_USER_HOME/gradle.properties"
 mkdir -p "$GRADLE_USER_HOME/init.d"
 gi="$GRADLE_USER_HOME/init.d/rex-build-dir.init.gradle.kts"
-if [[ ! -e "$gi" || "$(head -n1 "$gi" 2>/dev/null)" == "$(head -n1 /opt/rex/gradle/rex-build-dir.init.gradle.kts)" ]]; then
+if [[ ! -L "$gi" ]] && { [[ ! -e "$gi" ]] || [[ "$(head -n1 "$gi" 2>/dev/null)" == "$(head -n1 /opt/rex/gradle/rex-build-dir.init.gradle.kts)" ]]; }; then
   cp /opt/rex/gradle/rex-build-dir.init.gradle.kts "$gi"
 else
   log "$gi is not the pod's file; it stays as it is"
 fi
 gp="$(readlink -f "$GRADLE_USER_HOME/gradle.properties")"
+[[ -n "$gp" && -d "${gp%/*}" ]] || gp="$GRADLE_USER_HOME/gradle.properties.local"   # a link that leads nowhere: a local file, which Gradle does not read
 [[ -f "$gp" ]] || : >"$gp"
 gs="$(grep -c '^# >>> rex-pod' "$gp")"; ge="$(grep -c '^# <<< rex-pod' "$gp")"
 if [[ "$gs" == "$ge" && "$gs" -le 1 ]] && { [[ "$gs" == 0 ]] || [[ "$(grep -n '^# >>> rex-pod' "$gp" | cut -d: -f1)" -lt "$(grep -n '^# <<< rex-pod' "$gp" | cut -d: -f1)" ]]; }; then
