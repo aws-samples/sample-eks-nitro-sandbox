@@ -25,6 +25,11 @@ if command -v helm >/dev/null; then
     fail "helm template of the developer chart failed: $rendered"
   grep -q "{name: home, mountPath: ${chart_home}}" <<<"$rendered" ||
     fail "the rendered Sandbox does not mount the home volume at the chart's rex.home ($chart_home)"
+  # 10. terminal-browser keeps its frames in /dev/shm, which is 64 MiB in a container unless the pod mounts its own.
+  [[ "$(grep -c '{name: shm, mountPath: /dev/shm}' <<<"$rendered")" == 2 ]] &&
+    grep -q '{name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}' <<<"$rendered" &&
+    grep -qF '["chmod", "01777", "/tmp", "/dev/shm"]' <<<"$rendered" ||
+    fail "the rendered Sandbox does not give the rex container a 1Gi in-memory /dev/shm with mode 1777"
 else
   fail "helm is not installed; it renders the developer chart for this check"
 fi
@@ -54,7 +59,7 @@ done
 
 # 5. Kiro CLI stays in the image, with its sign-in kept on S3 Files: the Dockerfile installs it pinned and
 # checked, the entrypoint links its data folder (the sign-in is in data.sqlite3 there) under the
-# developer's settings, and init.lua restarts it as `kiro-cli chat --resume`.
+# developer's settings, and init.lua has a rule that resumes it (section 11).
 df="$DIR/image/Dockerfile"; ep="$DIR/image/entrypoint.sh"
 grep -q '^ARG KIRO_CLI_VERSION=' "$df" && grep -q 'sha256sum -c' "$df" && grep -q 'install .*/usr/local/bin/' "$df" &&
   grep -q 'kiro-cli --version' "$df" || fail "the Dockerfile no longer installs a pinned, checked kiro-cli into /usr/local/bin"
@@ -62,7 +67,6 @@ grep -q '^ARG KIRO_CLI_SHA256_AMD64=[0-9a-f]\{64\}$' "$df" && grep -q '^ARG KIRO
   fail "the Dockerfile has no SHA-256 for kiro-cli on both architectures"
 grep -q 'link "\$KEEP/kiro-cli" "\$HOME/.local/share/kiro-cli"' "$ep" ||
   fail "the entrypoint no longer links kiro-cli's data folder to \$KEEP/kiro-cli"
-grep -q '"kiro-cli", "chat", "--resume"' "$DIR/image/init.lua" || fail "init.lua has no rule that resumes kiro-cli"
 # 6. Codex's folder trust: rex-trust.sh at pod start adds one trusted [projects] table per folder.
 scratch2="$scratch/codex"; mkdir -p "$scratch2/home/.codex" "$scratch2/ws/repo/.git" "$scratch2/cl"
 : >"$scratch2/home/.codex/config.toml"
@@ -89,5 +93,180 @@ done
 grep -q 'ln -s claude /opt/rex/shims/kiro-cli' "$df" && grep -q 'kiro-cli) /opt/rex/rex-trust.sh --kiro' "$DIR/image/claude-shim.sh" ||
   fail "the kiro-cli shim is not installed or does not record the folder trust"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; kiro-cli installed and kept; Codex and Kiro CLI trust recorded"
+# 8. Browser tools: rex-browser.sh gives each of the six CLIs the Playwright MCP server and the terminal-browser skill
+# on every start. Run it twice on a scratch HOME that already holds settings: the second run changes nothing,
+# existing settings and an existing playwright entry stay, a file that is not JSON stays, and the skills land
+# in each CLI's folder. Then the Dockerfile and entrypoint wiring.
+scratch4="$scratch/browser"; keep="$scratch4/keep"
+mkdir -p "$scratch4/home/.codex" "$scratch4/home/.config/opencode" "$scratch4/home/.kiro/settings" "$scratch4/home/.pi/agent" \
+  "$scratch4/home/.agents/skills/rex" "$scratch4/cl" "$keep/omp/agent" "$scratch4/tb/skills/default/terminal-browser" "$scratch4/nobin"
+# A stub terminal-browser first on PATH, so the run does not depend on one installed on this machine; it does
+# nothing, so the skill folders below come from rex-browser.sh's own copies.
+printf '#!/bin/sh\nexit 0\n' >"$scratch4/nobin/terminal-browser"; chmod +x "$scratch4/nobin/terminal-browser"
+echo 'rex skill' >"$scratch4/home/.agents/skills/rex/SKILL.md"
+echo 'tb skill' >"$scratch4/tb/skills/default/terminal-browser/SKILL.md"
+printf '{"theme":"dark","mcpServers":{"other":{"command":"x"}}}\n' >"$scratch4/cl/.claude.json"
+printf '{"model":"m"}\n' >"$scratch4/home/.config/opencode/opencode.json"
+printf '{"mcpServers":{"playwright":{"command":"/mine"}}}\n' >"$keep/omp/agent/mcp.json"
+printf 'model = "m"\n' >"$scratch4/home/.codex/config.toml"
+# Oh My Pi's overlay as the entrypoint writes it, which rex-browser.sh extends.
+omp_overlay="$scratch4/home/.config/omp/gateway.yml"; mkdir -p "$(dirname "$omp_overlay")"
+printf 'modelRoles:\n  default: gateway/sonnet\nupdate:\n  auto: false\n' >"$omp_overlay"
+run_browser() {
+  HOME="$scratch4/home" CLAUDE_CONFIG_DIR="$scratch4/cl" KEEP="$keep" TB="$scratch4/tb" PATH="$scratch4/nobin:$PATH" PI_CONFIG_FILES="$omp_overlay" \
+    bash "$DIR/image/rex-browser.sh" >/dev/null 2>&1 || fail "rex-browser.sh exited non-zero"
+}
+state4() { (cd "$scratch4" && find home cl keep -type f ! -name '*.lock' -print0 | sort -z | xargs -0 sha256sum); }
+run_browser; first="$(state4)"; run_browser
+[[ "$(state4)" == "$first" ]] || fail "rex-browser.sh changed something on its second run"
+pwcmd=/opt/rex/pw-mcp
+# Each file's whole playwright entry, not only its command, and the settings beside it.
+entry_is() { jq -e --arg c "$pwcmd" "$2" "$1" >/dev/null 2>&1; } # entry_is <file> <jq test>
+entry_is "$scratch4/cl/.claude.json" '.mcpServers.playwright == {type: "stdio", command: $c, args: [], env: {}} and .mcpServers.other == {command: "x"} and .theme == "dark"' ||
+  fail "Claude Code's .claude.json lost a setting or its playwright entry is not the expected one"
+entry_is "$scratch4/home/.config/opencode/opencode.json" '.mcp.playwright == {type: "local", command: [$c], enabled: true} and .model == "m"' ||
+  fail "OpenCode's opencode.json lost a setting or its playwright entry is not the expected one"
+entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' || fail "Pi's playwright entry is not the expected one"
+entry_is "$keep/omp/agent/mcp.json" '.mcpServers.playwright == {command: "/mine"}' || fail "an existing playwright entry in Oh My Pi's mcp.json was changed"
+# omp skips a server named playwright while its own browser tool is on, so the overlay turns that tool off:
+# the whole overlay, so the entrypoint's settings stay and the block is there once.
+[[ "$(cat "$omp_overlay")" == $'modelRoles:\n  default: gateway/sonnet\nupdate:\n  auto: false\nbrowser:\n  enabled: false   # omp skips the Playwright MCP server while its own browser tool is on' ]] ||
+  fail "Oh My Pi's overlay does not turn its own browser tool off exactly once, or lost a setting"
+# The entrypoint writes the overlay afresh, so it must do that before it runs rex-browser.sh.
+ow="$(grep -n '^cat >"\$PI_CONFIG_FILES" <<YAML$' "$ep" | cut -d: -f1)"; rb="$(grep -n '^/opt/rex/rex-browser.sh$' "$ep" | cut -d: -f1)"
+[[ -n "$ow" && -n "$rb" && "$ow" -lt "$rb" ]] || fail "the entrypoint does not write Oh My Pi's overlay before it runs rex-browser.sh"
+entry_is "$scratch4/home/.kiro/settings/mcp.json" '.mcpServers.playwright == {command: $c, args: [], env: {}}' || fail "Kiro CLI's playwright entry is not the expected one"
+# A second pass with settings the developer changed: an own playwright entry and a file that is not JSON stay.
+jq '.mcpServers.playwright.command = "/mine"' "$scratch4/cl/.claude.json" >"$scratch4/cl/new" && mv "$scratch4/cl/new" "$scratch4/cl/.claude.json"
+printf 'not json\n' >"$scratch4/home/.kiro/settings/mcp.json"
+run_browser
+[[ "$(jq -r '.mcpServers.playwright.command' "$scratch4/cl/.claude.json")" == /mine ]] || fail "an existing playwright entry in Claude Code's .claude.json was replaced"
+[[ "$(cat "$scratch4/home/.kiro/settings/mcp.json")" == 'not json' ]] || fail "a Kiro CLI mcp.json that is not JSON was changed"
+[[ "$(grep -cxF '[mcp_servers.playwright]' "$scratch4/home/.codex/config.toml")" == 1 ]] || fail "Codex's config.toml does not hold the playwright table exactly once"
+for s in "$scratch4/cl/skills/terminal-browser" "$scratch4/home/.kiro/skills/terminal-browser" "$scratch4/home/.agents/skills/terminal-browser"; do
+  [[ "$(cat "$s/SKILL.md" 2>/dev/null)" == 'tb skill' ]] || fail "the terminal-browser skill is missing in $s"
+done
+# A settings file keeps its mode: a 0640 file with no playwright entry is merged and stays 0640 (mktemp makes 0600).
+jq 'del(.mcpServers.playwright)' "$scratch4/home/.pi/agent/mcp.json" >"$scratch4/pi.new" && cat "$scratch4/pi.new" >"$scratch4/home/.pi/agent/mcp.json"
+chmod 640 "$scratch4/home/.pi/agent/mcp.json"
+jq 'del(.mcpServers.playwright)' "$keep/omp/agent/mcp.json" >"$scratch4/omp.new" && cat "$scratch4/omp.new" >"$keep/omp/agent/mcp.json"
+run_browser
+entry_is "$keep/omp/agent/mcp.json" '.mcpServers.playwright == {type: "stdio", command: $c, args: []}' || fail "Oh My Pi's playwright entry is not the expected one"
+[[ "$(stat -c %a "$scratch4/home/.pi/agent/mcp.json")" == 640 ]] && entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' ||
+  fail "rex-browser.sh changed the mode of a 0640 mcp.json, or did not merge into it"
+[[ "$(cat "$scratch4/home/.kiro/skills/rex/SKILL.md" 2>/dev/null)" == 'rex skill' ]] || fail "the Rex skill is not in Kiro CLI's skills folder"
+grep -q 'sha256sum -c' "$df" && grep -q '^ARG TB_SHA256_AMD64=[0-9a-f]\{64\}$' "$df" && grep -q '^ARG TB_SHA256_ARM64=[0-9a-f]\{64\}$' "$df" &&
+  grep -q 'terminal-browser-linux-\$a.tar.gz' "$df" && grep -q '^ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1$' "$df" &&
+  grep -q 'TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|' "$ep" ||
+  fail "the Dockerfile does not install a pinned, checked terminal-browser with telemetry off"
+! grep -q 'terminal-browser.sh/install"\|install | *bash' "$df" || fail "the Dockerfile runs terminal-browser's installer script"
+grep -q 'pw-mcp.sh /opt/rex/pw-mcp' "$df" && grep -q 'rex-browser.sh /opt/rex/' "$df" && grep -q '^/opt/rex/rex-browser.sh$' "$ep" ||
+  fail "the Dockerfile or the entrypoint does not install or run the browser tools' start-up config"
+
+# 9. What the developer sets up or installs persists on S3 Files: the entrypoint links each CLI's skills and settings
+# folders, the shell and SSH files and the install prefixes into /workspace/.home, and never overwrites what is there.
+# The two helpers are run here on a scratch folder; the links are checked in the entrypoint.
+scratch9="$scratch/persist"; mkdir -p "$scratch9/keep/ssh" "$scratch9/home/.config/real" "$scratch9/home/.local/bin"
+echo kept >"$scratch9/keep/ssh/known_hosts"; echo mine >"$scratch9/keep/dotfiles-bashrc"; echo 'x' >"$scratch9/home/.config/real/file"
+echo skel >"$scratch9/home/.bashrc"; echo old >"$scratch9/home/.local/bin/local-only"
+fns="$(sed -n '/^persist() {$/,/^link "\$KEEP\/pi"/p' "$ep" | sed '$d')"
+[[ -n "$fns" ]] || fail "the entrypoint has no persist and persist_file helpers"
+run_persist() {
+  KEEP="$scratch9/keep" HOME="$scratch9/home" bash -c 'log() { echo "$*"; }; '"$fns"'
+    persist ssh "$HOME/.ssh" 700; persist config/real "$HOME/.config/real"; persist local/bin "$HOME/.local/bin"
+    persist_file dotfiles-bashrc "$HOME/.bashrc"; persist_file dotfiles/bashrc2 "$HOME/.bashrc2"' >/dev/null 2>&1
+}
+run_persist; run_persist
+[[ -L "$scratch9/home/.ssh" && "$(cat "$scratch9/home/.ssh/known_hosts")" == kept ]] || fail "persist does not link ~/.ssh to the kept folder, or changed what is in it"
+[[ -d "$scratch9/home/.config/real" && ! -L "$scratch9/home/.config/real" && "$(cat "$scratch9/home/.config/real/file")" == x ]] ||
+  fail "persist replaced a folder that has files in it"
+[[ ! -L "$scratch9/home/.local/bin" && -e "$scratch9/home/.local/bin/local-only" ]] || fail "persist replaced a non-empty local folder"
+[[ -L "$scratch9/home/.bashrc" && "$(cat "$scratch9/home/.bashrc")" == mine ]] || fail "persist_file overwrote the kept file with the pod's copy"
+[[ -L "$scratch9/home/.bashrc2" && -e "$scratch9/keep/dotfiles/bashrc2" ]] || fail "persist_file does not make an absent kept file"
+for want in 'persist_file codex/config.toml "$HOME/.codex/config.toml"' 'persist_file codex/hooks.json "$HOME/.codex/hooks.json"' \
+  "echo '{}' >\"\$KEEP/codex/hooks.json\"" 'for n in skills prompts rules memories; do persist "codex/$n"' \
+  'for n in skills agents steering prompts; do persist "kiro/$n"' 'persist kiro/settings "$HOME/.kiro/settings" 700' \
+  'persist agents "$HOME/.agents"' 'persist config/opencode "$HOME/.config/opencode"' 'for n in bin lib; do persist "local/$n"' \
+  'persist ssh "$HOME/.ssh" 700' '$KEEP/local/$n/.keep' 'persist_file dotfiles/bashrc "$HOME/.bashrc"' 'persist_file dotfiles/profile "$HOME/.profile"' \
+  'persist_file dotfiles/bash_history "$HOME/.bash_history"' 'export PATH="$PATH:$HOME/.local/bin"'; do
+  grep -qF -- "$want" "$ep" || fail "the entrypoint does not persist: $want"
+done
+grep -q '^    npm_config_prefix=\$HOME/.local \\$' "$df" && grep -q '^    GOBIN=\$HOME/.local/bin \\$' "$df" && grep -q '^    CARGO_INSTALL_ROOT=\$HOME/.local$' "$df" &&
+  grep -q 'npm_config_prefix' "$ep" || fail "the install prefixes (npm, go, cargo) do not point at ~/.local, or SSH shells do not get them"
+# The generated files are written into the kept ones without replacing the developer's entries.
+grep -q "^codex_table tools " "$ep" && grep -q "^codex_table notice.model_migrations " "$ep" && grep -qF "codex_top model " "$ep" &&
+  grep -q '^# >>> rex-pod:' "$ep" && grep -qF "'. as \$u | (\$bp * \$u) | .provider = ((\$u.provider // {}) * \$bp.provider)'" "$ep" ||
+  fail "the entrypoint does not merge Codex's config.toml and OpenCode's opencode.json"
+! grep -qE '^cat >"\$HOME/.codex/config.toml"|^cat >"\$HOME/.config/opencode/opencode.json"' "$ep" || fail "the entrypoint writes Codex's or OpenCode's config over the developer's"
+! grep -qF '; : >"$codex_cfg"' "$ep" && ! grep -qF 'echo "{}" >"$oc"' "$ep" || fail "the entrypoint empties Codex's or OpenCode's config"
+
+# 9. Kiro CLI always starts on V3: rex-kiro-engine.sh saves chat.agentEngine = "v3" in ~/.kiro/settings/cli.json at every
+# start, whether the file is missing, holds other settings, or holds "v2", keeps the other settings, and leaves a
+# file that is not JSON alone; the Dockerfile ships it and the entrypoint runs it.
+scratch5="$scratch/kiro-engine"; mkdir -p "$scratch5/a" "$scratch5/b/.kiro/settings" "$scratch5/c/.kiro/settings"
+printf '{"chat.agentEngine":"v2","chat.theme":"dark"}' >"$scratch5/b/.kiro/settings/cli.json"
+printf 'not json' >"$scratch5/c/.kiro/settings/cli.json"
+for h in a b c; do for _ in 1 2; do HOME="$scratch5/$h" bash "$DIR/image/rex-kiro-engine.sh" >/dev/null || true; done; done
+[[ "$(jq -c . "$scratch5/a/.kiro/settings/cli.json" 2>/dev/null)" == '{"chat.agentEngine":"v3"}' ]] ||
+  fail "rex-kiro-engine.sh does not save chat.agentEngine v3 into a new settings file"
+[[ "$(jq -cS . "$scratch5/b/.kiro/settings/cli.json" 2>/dev/null)" == '{"chat.agentEngine":"v3","chat.theme":"dark"}' ]] ||
+  fail "rex-kiro-engine.sh does not switch a saved v2 to v3 and keep the other settings"
+[[ "$(cat "$scratch5/c/.kiro/settings/cli.json")" == 'not json' ]] || fail "rex-kiro-engine.sh changed a settings file that is not JSON"
+grep -q '^COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/$' "$df" && grep -q '^/opt/rex/rex-kiro-engine.sh ' "$ep" ||
+  fail "the Dockerfile does not ship rex-kiro-engine.sh or the entrypoint does not run it"
+
+
+# 11. Resume rules for Kiro CLI and OpenCode (rules in image/init.lua, wrapper image/opencode-resume.sh).
+# Kiro CLI reports `kiro-cli chat --agent-engine=v3 --resume-id sess_<uuid>`: the `kiro` rule must name that
+# command word for word and take only a sess_ ID, and no rule may name plain `kiro-cli chat` (Rex trusted the report under
+# that rule and restarted a new conversation). OpenCode's rule must run /opt/rex/opencode-resume, which waits until
+# `opencode session list` shows a session, then runs `opencode --continue`, and falls back to plain `opencode`
+# after OPENCODE_RESUME_WAIT seconds. Each check also runs on a copy with one mistake put in, which must fail.
+init_ok() {  # init_ok <init.lua>
+  local f="$1"
+  grep -qF 'rex.set("resume.trust.kiro", {' "$f" &&
+    grep -qF 'command = { "kiro-cli", "chat", "--agent-engine=v3", "--resume-id", rex.match.uuid { prefix = "sess_" } },' "$f" &&
+    ! grep -qF 'command = { "kiro-cli", "chat" },' "$f" &&
+    grep -qF 'run     = { "/opt/rex/opencode-resume" },' "$f"
+}
+wrapper_ok() {  # wrapper_ok <script>: 0 when it behaves; the stub opencode records how it was run
+  local w="$1" d; d="$(mktemp -d "$scratch/ocr.XXXXXX")"; mkdir -p "$d/bin"
+  cat >"$d/bin/opencode" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == session ]]; then
+  n=$(( $(cat "$STUB_DIR/n" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$STUB_DIR/n"
+  if (( n > ${STUB_EMPTY_CALLS:-0} )); then echo '[{"id":"ses_x"}]'; else echo '[]'; fi
+  exit 0
+fi
+echo "ran: $*" >"$STUB_DIR/ran"
+STUB
+  chmod +x "$d/bin/opencode"
+  PATH="$d/bin:$PATH" STUB_DIR="$d" STUB_EMPTY_CALLS=2 OPENCODE_RESUME_WAIT=20 bash "$w" >/dev/null 2>&1 || return 1
+  [[ "$(cat "$d/ran")" == "ran: --continue" && "$(cat "$d/n")" == 3 ]] || return 1   # waited out two empty answers
+  rm -f "$d/n" "$d/ran"
+  PATH="$d/bin:$PATH" STUB_DIR="$d" STUB_EMPTY_CALLS=999 OPENCODE_RESUME_WAIT=2 bash "$w" >/dev/null 2>&1 || return 1
+  [[ "$(cat "$d/ran")" == "ran: " ]] || return 1                                     # no session: plain opencode after the bound
+}
+mutate() {  # mutate <file> <sed expression>: prints the path of a mutated copy
+  local m; m="$(mktemp "$scratch/mut.XXXXXX")"; sed "$2" "$1" >"$m"; cmp -s "$1" "$m" && { echo "mutant did not change $1" >&2; return 1; }; echo "$m"
+}
+init="$DIR/image/init.lua"; wrap="$DIR/image/opencode-resume.sh"
+init_ok "$init" || fail "init.lua lacks the kiro rule (sess_ ID, --agent-engine kept) or the OpenCode wrapper run"
+wrapper_ok "$wrap" || fail "opencode-resume.sh does not wait for a listed session before --continue, or does not fall back to plain opencode"
+for e in 's/prefix = "sess_"/prefix = "x_"/' 's/"--agent-engine=v3", //' 's#/opt/rex/opencode-resume#opencode#' \
+    '$a rex.set("resume.trust.kiro-continue", {\n  command = { "kiro-cli", "chat" },\n})'; do
+  m="$(mutate "$init" "$e")" || { fail "mutant $e is stale"; continue; }
+  ! init_ok "$m" || fail "init.lua mutant not caught: $e"
+done
+for e in 's/length > 0/length >= 0/' 's/exec opencode --continue/exec opencode/' 's/(( SECONDS < deadline )) ||/true ||/'; do
+  m="$(mutate "$wrap" "$e")" || { fail "mutant $e is stale"; continue; }
+  ! timeout 15 bash -c "$(declare -f wrapper_ok); scratch='$scratch'; wrapper_ok '$m'" || fail "opencode-resume.sh mutant not caught: $e"
+done
+grep -q '^COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume$' "$df" || fail "the Dockerfile does not ship opencode-resume.sh as /opt/rex/opencode-resume"
+# Kiro CLI's conversations are in the Rex state, which the entrypoint restores at start and saves on SIGTERM,
+# not in /tmp, which a restart empties.
+grep -qxF 'mkdir -p "$HOME/.kiro"; link "$LIVE/kiro-sessions" "$HOME/.kiro/sessions"' "$ep" && ! grep -q '/tmp/kiro-sessions' "$ep" ||
+  fail "the entrypoint does not keep ~/.kiro/sessions in the Rex state (LIVE/kiro-sessions)"
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files"
 exit $rc

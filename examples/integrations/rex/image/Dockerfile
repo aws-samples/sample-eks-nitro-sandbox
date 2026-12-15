@@ -22,6 +22,12 @@ ARG KIRO_CLI_SHA256_ARM64=c4fbbb7e18632c3fa054afcf00da84b0be42ef1fd82fc17dc37204
 # SHA-256 of the release assets omp-linux-x64 and omp-linux-arm64 of v19.5.0, checked after mise install.
 ARG OMP_SHA256_AMD64=121da09c31e57240efcad8d0de15bbd0f6274b8dc662eba7e37821d1f03424c9
 ARG OMP_SHA256_ARM64=133f47568ac5cdaa4490f1b4b4a62766a11f94d8674902efa518efcf77cc0345
+# terminal-browser's release tarballs: the SHA-256 of terminal-browser-linux-x64 and -linux-arm64 for v0.19.0
+# (the values its own installer checks, https://terminal-browser.sh/install).
+ARG TB_VERSION=0.19.0
+ARG TB_SHA256_AMD64=9244661b7905c52df1d54a7b1e8647b316ac81e3173c8b2971b6579772d1da7b
+ARG TB_SHA256_ARM64=3788d15c0c80c9db25e0acc4532a7f250b0c692079a8c9aaa517c4bf2d2d644f
+ARG PLAYWRIGHT_MCP_VERSION=0.0.87
 ARG DOCKER_VERSION=29.9.2
 ARG BUILDX_VERSION=0.39.1
 # Docker's release key (https://docs.docker.com/engine/install/debian/)
@@ -115,6 +121,35 @@ RUN apt-get update; \
 RUN ln -s "$(mise where npm:playwright)/node_modules" /node_modules; \
     cd /tmp; node -e "require('playwright')"; node --input-type=module -e "import 'playwright'"
 
+# The Playwright MCP server the coding CLIs run (through /opt/rex/pw-mcp), pinned. It brings its own
+# playwright-core and uses the headless shell above, which pw-mcp names.
+RUN npm install --prefix /opt/playwright-mcp --no-audit --no-fund "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}"; \
+    rm -rf /cache/* /root/.cache /root/.npm; chmod -R a+rX /opt/playwright-mcp; \
+    test "$(node -p "require('/opt/playwright-mcp/node_modules/@playwright/mcp/package.json').version")" = "$PLAYWRIGHT_MCP_VERSION"
+
+# terminal-browser: a browser that opens in a Rex pane. It is an Electron app that carries its own
+# Chromium, and Playwright drives Chromium builds, not an Electron app, so the image keeps the headless
+# shell for Playwright and this for the pane. The release tarball is checked against its SHA-256 and
+# unpacked under /opt; the installer script is not used. libgtk-3-0 is the one system library its
+# Electron binary needs that the image lacks (the ldd check stops the build if another is missing).
+# Telemetry is off. Crash-report upload was not tested.
+RUN case "$TARGETARCH" in amd64) a=x64 s=$TB_SHA256_AMD64 ;; arm64) a=arm64 s=$TB_SHA256_ARM64 ;; esac; \
+    apt-get update; apt-get install -y --no-install-recommends libgtk-3-0; rm -rf /var/lib/apt/lists/*; \
+    curl -fsSL -o /tmp/tb.tgz "https://terminal-browser.sh/install/dl/stable/v${TB_VERSION}/terminal-browser-linux-$a.tar.gz"; \
+    echo "$s  /tmp/tb.tgz" | sha256sum -c -; \
+    mkdir -p /opt/terminal-browser; tar -xzf /tmp/tb.tgz -C /opt/terminal-browser --strip-components 1; rm /tmp/tb.tgz; \
+    ln -s /opt/terminal-browser/bin/terminal-browser /usr/local/bin/terminal-browser; \
+    chmod -R a+rX /opt/terminal-browser; \
+    if ldd /opt/terminal-browser/electron/pixel | grep 'not found'; then exit 1; fi; \
+    test "$(terminal-browser --version)" = "terminal-browser v${TB_VERSION}"
+# Chromium's own sandbox needs unprivileged user namespaces or a root-owned setuid helper. The pod has
+# neither: the sandbox's guest kernel allows no user namespaces, and the container may not gain
+# privileges (allowPrivilegeEscalation: false), so Electron aborts at start. ELECTRON_DISABLE_SANDBOX
+# starts it without that inner sandbox, as Playwright starts its Chromium by default; the boundary is
+# the pod's Nitro sandbox. It is in the image, not set per command, because terminal-browser starts the
+# browser in a new Rex pane, which gets the server's environment, not the caller's.
+ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1
+
 # Kiro CLI, pinned, checked against the SHA-256 in its release manifest. It signs in with the
 # developer's own Kiro account, not through Amazon Bedrock.
 RUN case "$TARGETARCH" in amd64) a=x86_64 s=$KIRO_CLI_SHA256_AMD64 ;; arm64) a=aarch64 s=$KIRO_CLI_SHA256_ARM64 ;; esac; \
@@ -145,7 +180,10 @@ RUN rm -f /etc/machine-id; ln -s /data/machine-id /etc/machine-id
 # Each login shell (each Rex pane, an SSH login) reads this: the tools' PATH.
 COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 
-COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh /opt/rex/
+COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh rex-browser.sh /opt/rex/
+COPY --chmod=0755 pw-mcp.sh /opt/rex/pw-mcp
+COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/
+COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume
 COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
 RUN ln -s claude /opt/rex/shims/kiro-cli
 COPY --chmod=0644 gradle/ /opt/rex/gradle/
@@ -175,7 +213,10 @@ ENV REX_CONFIG=/opt/rex/init.lua \
     PI_CONFIG_FILES=$HOME/.config/omp/gateway.yml \
     PI_CONFIG_DIR=../../workspace/.home/omp \
     XDG_STATE_HOME=$HOME/.local/state \
-    GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig
+    GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig \
+    npm_config_prefix=$HOME/.local \
+    GOBIN=$HOME/.local/bin \
+    CARGO_INSTALL_ROOT=$HOME/.local
 
 USER 1000:1000
 WORKDIR /workspace

@@ -57,8 +57,8 @@ if [[ -d "$SAVED_FROM" ]]; then
 else
   log "no saved state in $SAVED: first start"
 fi
-mkdir -p "$LIVE/rex" "$LIVE/ssh"
-chmod 700 "$LIVE/rex" "$LIVE/ssh"
+mkdir -p "$LIVE/rex" "$LIVE/ssh" "$LIVE/kiro-sessions"
+chmod 700 "$LIVE/rex" "$LIVE/ssh" "$LIVE/kiro-sessions"
 [[ -s "$LIVE/machine-id" ]] || tr -d - </proc/sys/kernel/random/uuid >"$LIVE/machine-id"
 [[ -s "$LIVE/ssh/ssh_host_ed25519_key" ]] || ssh-keygen -q -t ed25519 -N '' -C rex -f "$LIVE/ssh/ssh_host_ed25519_key"
 log "machine-id $(cat /etc/machine-id), host key $(ssh-keygen -lf "$LIVE/ssh/ssh_host_ed25519_key.pub" | cut -d' ' -f2)"
@@ -69,14 +69,17 @@ log "machine-id $(cat /etc/machine-id), host key $(ssh-keygen -lf "$LIVE/ssh/ssh
 mise env -s bash >"$HOME/.rex-pod-env"
 # /opt/rex/shims comes first: its claude and kiro-cli record the folder trust, then run the real one.
 echo 'export PATH="/opt/rex/shims:$PATH"' >>"$HOME/.rex-pod-env"
+# What the developer installs (npm -g, pip --user, go install, cargo install) lands in ~/.local/bin,
+# on S3 Files. It comes last, so a tool the image has is not replaced by one of the same name.
+echo 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$PATH:$HOME/.local/bin" ;; esac' >>"$HOME/.rex-pod-env"
 . "$HOME/.rex-pod-env"
 # A login shell (a Rex pane, an SSH login) resets PATH in /etc/profile; /etc/profile.d/rex-pod.sh
 # reads this file again after that.
 
 # --- HOME: local, with named configuration and session history kept on S3 Files ---------------
-mkdir -p "$HOME/.ssh" "$REX_RUNTIME_DIR" "$HOME/.config" "$HOME/.local/share" "$HOME/.codex" \
+mkdir -p "$REX_RUNTIME_DIR" "$HOME/.config" "$HOME/.local/share" "$HOME/.codex" \
   "$KEEP/claude" "$KEEP/pi/agent" "$KEEP/omp/agent" "$KEEP/codex/sessions" "$KEEP/opencode" "$KEEP/kiro-cli" \
-  /cache/xdg/omp "$XDG_STATE_HOME/omp" /tmp/kiro-sessions
+  /cache/xdg/omp "$XDG_STATE_HOME/omp"
 # Oh My Pi uses $XDG_CACHE_HOME/omp and $XDG_STATE_HOME/omp only when the folder exists, so they are
 # made here: its caches and its runtime state (run/daemon, where it makes a hard link, logs, terminal
 # breadcrumbs) stay on local disk, and only its settings and sessions go to S3 Files.
@@ -85,13 +88,62 @@ mkdir -p "$HOME/.ssh" "$REX_RUNTIME_DIR" "$HOME/.config" "$HOME/.local/share" "$
 # own settings only. omp keeps the answer in its state, which is local, so it is written on every start.
 [[ -e "$XDG_STATE_HOME/omp/foreign-config-reviewed" ]] ||
   date -u +%FT%TZ >"$XDG_STATE_HOME/omp/foreign-config-reviewed"
-chmod 700 "$REX_RUNTIME_DIR" "$HOME/.ssh"
+chmod 700 "$REX_RUNTIME_DIR"
 link() { [[ -L "$2" ]] || ln -s "$1" "$2"; }
+# persist <name> <path> [mode]: <path> becomes a link to $KEEP/<name>, a folder made when absent. A real
+# folder already at <path> (an empty one the image or an earlier step made) is replaced by the link only
+# when it is empty; one with files in it is left as it is and logged. Nothing in $KEEP is changed.
+persist() {
+  local d="$KEEP/$1" p="$2"
+  [[ -d "$d" ]] || mkdir -p -m "${3:-755}" "$d" || { log "could not make $d; $p stays local"; return 0; }
+  [[ -L "$p" ]] && return 0
+  if [[ -d "$p" ]]; then rmdir "$p" 2>/dev/null || { log "$p has files in it; it stays local"; return 0; }; fi
+  [[ -e "$p" ]] && { log "$p is not a folder; it stays local"; return 0; }
+  mkdir -p "$(dirname "$p")" && ln -s "$d" "$p"
+}
+# persist_file <name> <path>: the same for one file. The first time, the file takes what the pod's copy holds (the
+# image's .bashrc); after that $KEEP/<name> is the developer's, and the pod's copy is only the link.
+persist_file() {
+  local f="$KEEP/$1" p="$2"
+  [[ -e "$f" ]] || { mkdir -p "$(dirname "$f")" && { [[ -f "$p" && ! -L "$p" ]] && cp -p "$p" "$f" || : >"$f"; }; } ||
+    { log "could not make $f; $p stays local"; return 0; }
+  [[ -L "$p" ]] && return 0
+  [[ -f "$p" ]] && { rm -f "$p" || return 0; }
+  [[ -e "$p" ]] || ln -s "$f" "$p"
+}
 link "$KEEP/pi" "$HOME/.pi"                                     # Pi settings and sessions
-link "$KEEP/codex/sessions" "$HOME/.codex/sessions"           # Codex conversations
 link "$KEEP/opencode" "$HOME/.local/share/opencode"            # OpenCode sessions
 link "$KEEP/kiro-cli" "$HOME/.local/share/kiro-cli"            # Kiro CLI sign-in
-mkdir -p "$HOME/.kiro"; link /tmp/kiro-sessions "$HOME/.kiro/sessions"   # its session locks use hard links
+link "$KEEP/codex/sessions" "$HOME/.codex/sessions"           # Codex conversations
+# Kiro CLI's conversations: its session locks use hard links, which S3 Files does not support, so they
+# live in the Rex state ($LIVE, local disk), which is restored at start and saved to S3 Files on SIGTERM.
+# shortcut: saved only on a graceful stop, within SAVE_SECONDS with the rest of the state; move them to
+# S3 Files if Kiro CLI stops using hard links.
+mkdir -p "$HOME/.kiro"; link "$LIVE/kiro-sessions" "$HOME/.kiro/sessions"
+# What the developer sets up or installs, kept on S3 Files: each CLI's skills and settings, the
+# developer's own shell files and SSH files, and the folders the install tools write to. Each CLI's
+# generated files (below) are written into these, never over what the developer put there.
+for n in skills prompts rules memories; do persist "codex/$n" "$HOME/.codex/$n"; done
+persist_file codex/config.toml "$HOME/.codex/config.toml"
+# The hook `rex skill setup` adds; Codex keeps its approval in config.toml. An empty hooks.json makes Codex warn, so a
+# new one starts as {}.
+[[ -e "$KEEP/codex/hooks.json" ]] || { mkdir -p "$KEEP/codex" && echo '{}' >"$KEEP/codex/hooks.json"; } 2>/dev/null || :
+persist_file codex/hooks.json "$HOME/.codex/hooks.json"
+for n in skills agents steering prompts; do persist "kiro/$n" "$HOME/.kiro/$n"; done
+persist kiro/settings "$HOME/.kiro/settings" 700
+/opt/rex/rex-kiro-engine.sh                                      # Kiro CLI starts on V3 without asking
+persist agents "$HOME/.agents"                                  # the skills folder shared by OpenCode, Pi, Oh My Pi, Codex
+persist config/opencode "$HOME/.config/opencode"
+for n in gh git uv pip; do persist "config/$n" "$HOME/.config/$n"; done
+for n in bin lib; do persist "local/$n" "$HOME/.local/$n"; done # npm -g, pip --user, go install, cargo install
+# npm removes an empty bin folder when the last global package goes, which would leave ~/.local/bin a dangling link.
+for n in bin lib; do [[ -e "$KEEP/local/$n/.keep" ]] || : >"$KEEP/local/$n/.keep" 2>/dev/null || :; done
+# `uv tool install` does not persist: uv makes a hard link to place its files, which S3 Files refuses.
+persist ssh "$HOME/.ssh" 700                                    # known_hosts, the developer's keys; the pod's keys are in /data and /etc/rex
+chmod 700 "$KEEP/ssh" 2>/dev/null
+persist_file dotfiles/bashrc "$HOME/.bashrc"
+persist_file dotfiles/profile "$HOME/.profile"
+persist_file dotfiles/bash_history "$HOME/.bash_history"
 # Claude Code and git take their directory or file from a variable (set in the image), so they write
 # there directly rather than replace a link to a file.
 [[ -e "$GIT_CONFIG_GLOBAL" ]] || : >"$GIT_CONFIG_GLOBAL"
@@ -110,27 +162,64 @@ for v in REX_GATEWAY_URL ANTHROPIC_BASE_URL ANTHROPIC_MODEL CODEX_MODEL; do
   [[ -n "${!v:-}" ]] || { log "$v is not set; the Sandbox sets it (charts/rex-developer/templates/sandbox.yaml)"; exit 1; }
 done
 G="$REX_GATEWAY_URL"
-cat >"$HOME/.codex/config.toml" <<TOML
+# Codex's config.toml is the developer's (a link to $KEEP/codex/config.toml). The pod owns only these: on
+# the first start the file is written whole; later the keys below are added when the file has none,
+# and the gateway's provider table, between two marker lines, is written again at every start. The
+# developer's own keys, tables and comments, and the trust and MCP tables other scripts add, stay.
+codex_cfg="$HOME/.codex/config.toml"
+codex_block() { cat <<TOML
+# >>> rex-pod: the gateway provider; written again at every start, edit outside these lines >>>
+[model_providers.agentgateway]
+name = "The blueprint's AI gateway"
+base_url = "$G/v1"
+wire_api = "responses"
+# <<< rex-pod <<<
+TOML
+}
+# codex_top <key> <line>: add the top-level key when the file has none before its first table.
+codex_top() {
+  awk -v k="$1" '/^[[:space:]]*\[/ {exit} $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {f=1} END {exit !f}' "$codex_cfg" && return 0
+  { printf '%s\n' "$2"; cat "$codex_cfg"; } >"$codex_cfg.new" && cat "$codex_cfg.new" >"$codex_cfg"; rm -f "$codex_cfg.new"
+}
+# codex_table <header> <text>: append the table when the file has no table of that name.
+codex_table() { grep -qxF "[$1]" "$codex_cfg" || printf '\n%s\n' "$2" >>"$codex_cfg"; }
+if [[ ! -s "$codex_cfg" ]]; then
+  cat >"$codex_cfg" <<TOML
 model = "$CODEX_MODEL"
 model_provider = "agentgateway"
 # Codex's own command sandbox needs user namespaces, which the sandbox's guest kernel does not allow.
 sandbox_mode = "danger-full-access"
 check_for_update_on_startup = false
-[tools]
-web_search = false
-[model_providers.agentgateway]
-name = "The blueprint's AI gateway"
-base_url = "$G/v1"
-wire_api = "responses"
+TOML
+  codex_block >>"$codex_cfg"
+else
+  codex_top model "model = \"$CODEX_MODEL\""
+  codex_top model_provider 'model_provider = "agentgateway"'
+  codex_top sandbox_mode 'sandbox_mode = "danger-full-access"'
+  codex_top check_for_update_on_startup 'check_for_update_on_startup = false'
+  if grep -qF '# >>> rex-pod:' "$codex_cfg"; then
+    BLOCK="$(codex_block)" awk '/^# >>> rex-pod:/ {print ENVIRON["BLOCK"]; skip=1; next} /^# <<< rex-pod <<</ {skip=0; next} !skip' \
+      "$codex_cfg" >"$codex_cfg.new" && cat "$codex_cfg.new" >"$codex_cfg"; rm -f "$codex_cfg.new"
+  elif ! grep -qxF '[model_providers.agentgateway]' "$codex_cfg"; then
+    printf '\n' >>"$codex_cfg"; codex_block >>"$codex_cfg"
+  else
+    log "config.toml has its own [model_providers.agentgateway]; left as it is"
+  fi
+fi
+codex_table tools '[tools]
+web_search = false'
 # Codex offers to move gpt-5.6-terra and gpt-5.6-luna to a newer model on its first start, and the
 # offer takes the first Enter typed into the pane. The gateway does not serve those models, so the
 # offer is recorded as seen. To move a family, change charts/rex-platform/values.yaml instead.
-[notice.model_migrations]
+codex_table notice.model_migrations '[notice.model_migrations]
 "gpt-5.6-terra" = "gpt-6-sol"
-"gpt-5.6-luna" = "gpt-6-luna"
-TOML
-mkdir -p "$HOME/.config/opencode"
-cat >"$HOME/.config/opencode/opencode.json" <<JSON
+"gpt-5.6-luna" = "gpt-6-luna"'
+# OpenCode's opencode.json is the developer's (the folder is a link to $KEEP/config/opencode). The pod's
+# values go in with jq: the developer's own top-level keys win, the gateway's two providers are the
+# pod's, and every other provider and every other key stays.
+oc="$HOME/.config/opencode/opencode.json"
+[[ -s "$oc" ]] || echo '{}' >"$oc"
+if jq --argjson bp "$(cat <<JSON
 {"\$schema": "https://opencode.ai/config.json", "model": "gateway/$ANTHROPIC_MODEL",
  "small_model": "gateway/haiku", "autoupdate": false, "share": "disabled",
  "provider": {"gateway": {"npm": "@ai-sdk/anthropic", "name": "AI gateway",
@@ -140,6 +229,12 @@ cat >"$HOME/.config/opencode/opencode.json" <<JSON
    "options": {"baseURL": "$G/v1", "apiKey": "not-a-key"},
    "models": {"terra": {"name": "terra"}, "luna": {"name": "luna"}, "astra": {"name": "astra"}, "gpt-5.4": {"name": "gpt-5.4"}}}}}
 JSON
+)" '. as $u | ($bp * $u) | .provider = (($u.provider // {}) * $bp.provider)' "$oc" >"$oc.new"; then
+  cat "$oc.new" >"$oc"
+else
+  log "OpenCode's opencode.json is not JSON; left as it is"
+fi
+rm -f "$oc.new"
 # Pi and Oh My Pi: their model files are written on every start (these files are the blueprint's).
 # Their other settings stay.
 cat >"$KEEP/pi/agent/models.json" <<JSON
@@ -204,6 +299,8 @@ YAML
 # ~/.agents/skills, which Codex reads too. Codex's own hook is left out: Codex asks the developer to
 # approve a new hook, and its settings are local, so it would ask again in every new pod. Idempotent.
 rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "rex skill setup failed"
+# The browser tools: the Playwright MCP server for each CLI, the terminal-browser skill, and the Rex skill for Kiro CLI.
+/opt/rex/rex-browser.sh
 
 # --- sshd on 2222, key-only, as this user ------------------------------------------------------
 # An SSH shell does not inherit the container's environment, so the variables the tools need are
@@ -232,7 +329,7 @@ rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "re
       continue
     fi
     printf ' %s="%s"' "$name" "$value"
-  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
+  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
   echo
 } >/tmp/sshd_config
 /usr/sbin/sshd -f /tmp/sshd_config -E /tmp/sshd.log || { log "sshd did not start"; cat /tmp/sshd.log; exit 1; }
