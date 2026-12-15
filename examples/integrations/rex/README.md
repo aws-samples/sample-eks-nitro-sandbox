@@ -174,7 +174,8 @@ explains why.
 
 Whatever the developer sets up or installs in the places below is kept in `/workspace/.home` on S3
 Files and is there after a stop and start. The entrypoint links each place at every start and never
-deletes or overwrites a file that is already in `/workspace/.home`.
+deletes or overwrites a file that is already in `/workspace/.home`, with two exceptions that are marked in the
+file: the pod's block in `gradle.properties` and its Gradle init script (below).
 
 | What | Where in the pod | Kept |
 |---|---|---|
@@ -210,9 +211,11 @@ How the generated entries and the developer's files share a file:
   Maven) only when `/workspace/.home/m2/settings.xml` is absent. After that the file is yours and is never rewritten.
 - **Gradle.** The pod adds `org.gradle.projectcachedir=/cache/gradle-project` to `gradle.properties` between two
   `# >>> rex-pod` and `# <<< rex-pod` marker lines, written again at every start; your lines outside them stay (a
-  `org.gradle.jvmargs=-Xmx1g` line was in effect after a restart). Its init script `rex-build-dir.init.gradle.kts`,
-  which puts each project's build directory under `/cache/gradle-build`, is copied into your `init.d/` at every start:
-  it is the pod's file, so edit your own scripts under another name (a script of yours in `init.d/` stayed).
+  `org.gradle.jvmargs=-Xmx1g` line was in effect after a restart). A file whose marker lines are not one matched pair
+  is left as it is. The pod's init script `rex-build-dir.init.gradle.kts`, which puts each project's build directory
+  under `/cache/gradle-build`, is copied into your `init.d/` at every start only while the file there still starts
+  with its `// rex-pod:` line: edit a copy under another name, or remove that line to keep your version. A script of
+  yours in `init.d/` stayed after a restart.
 - **OpenCode.** `opencode.json` is merged with `jq`: the developer's top-level keys win, the two
   gateway providers are the pod's, and the developer's own providers and `mcp` entries stay.
 - **Claude Code, Pi, Oh My Pi, Kiro CLI.** Unchanged: an entry is added only when there is none.

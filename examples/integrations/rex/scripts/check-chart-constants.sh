@@ -354,7 +354,7 @@ deps_ok() {  # deps_ok <Dockerfile> <mise.toml>
   grep -q '^    pnpm_config_store_dir=/cache/pnpm-store \\$' "$1" && grep -q '^    BUN_INSTALL_CACHE_DIR=/cache/bun \\$' "$1" &&
   grep -q '^    UV_LINK_MODE=copy \\$' "$1" && grep -q '^    BUN_INSTALL_BIN=\$HOME/.local/bin \\$' "$1" &&
     grep -q '^    BUN_INSTALL_GLOBAL_DIR=\$HOME/.local/lib/bun-global$' "$1" && ! grep -q 'UV_TOOL' "$1" &&
-  ! grep -q 'COREPACK' "$1"
+  ! grep -q 'COREPACK' "$1" && ! grep -q 'COREPACK' "$ep"
 }
 deps_ok "$df" "$ml" || fail "the image does not pin bun and pnpm (bun's binary checked), or lost a cache or install variable (bun, pnpm store, uv copy, bun -g, uv tool)"
 for e in 's/^ARG BUN_SHA256_AMD64=.*/ARG BUN_SHA256_AMD64=0/' 's/^    BUN_INSTALL_CACHE_DIR=.*/    BUN_X=1 \\/' 's/^    pnpm_config_store_dir=.*/    pnpm_config_x=1 \\/' \
@@ -368,13 +368,13 @@ for e in '/^bun = /d' '/^pnpm = /d' 's/^pnpm = ".*"/pnpm = "latest"/'; do
   m="$(mutate "$ml" "$e")" || { fail "dependency mutant $e is stale"; continue; }
   ! deps_ok "$df" "$m" || fail "dependency mutant not caught: $e"
 done
-# Maven and Gradle: run the entrypoint's block on a scratch home, twice, once with the developer's own files in place.
-mvg="$(sed -n '/^mkdir -p "\$HOME\/.m2"$/,/^rm -f "\$gp.new"$/p' "$ep" | sed "s#/opt/rex/gradle#$DIR/image/gradle#g")"
+# Maven and Gradle: run the entrypoint's block on a scratch home, several times, with the developer's own files in place.
+mvg="$(sed -n '/^mkdir -p "\$HOME\/.m2"$/,/unmatched rex-pod marker line/p' "$ep" | sed "s#/opt/rex/gradle#$DIR/image/gradle#g"; echo fi)"
 mvg_run() {  # mvg_run <block> <keep> <home> <gradle home>
   KEEP="$2" HOME="$3" GRADLE_USER_HOME="$4" bash -c 'log() { echo "$*"; }; '"$fns"'
     '"$1" >/dev/null 2>&1
 }
-mvg_ok() {  # mvg_ok <block>: 0 when the block behaves; leaves nothing outside $scratch
+mvg_ok() {  # mvg_ok <block>: 0 when the block behaves; works only inside $scratch
   local b="$1" r="$scratch/mvg.$RANDOM" k h g
   k="$r/keep"; h="$r/home"; g="$r/home/gradle"; mkdir -p "$k" "$h"
   # first start: nothing kept yet
@@ -383,20 +383,35 @@ mvg_ok() {  # mvg_ok <block>: 0 when the block behaves; leaves nothing outside $
   [[ -L "$g/init.d" && -s "$k/gradle/init.d/rex-build-dir.init.gradle.kts" && -L "$g/gradle.properties" ]] || return 1
   [[ "$(grep -c '^org.gradle.projectcachedir=/cache/gradle-project$' "$k/gradle/gradle.properties")" == 1 ]] || return 1
   # the developer edits the kept files; the next starts keep every edit and the pod's property appears once
-  rm "$h/.m2/settings.xml" "$g/gradle.properties"; rm "$g/init.d" "$h/.m2" -r 2>/dev/null
-  echo '<settings><mirrors/></settings>' >"$k/m2/settings.xml"; echo 'org.gradle.jvmargs=-Xmx3g' >>"$k/gradle/gradle.properties"
+  rm "$h/.m2/settings.xml" "$g/gradle.properties" "$g/init.d"; rm -r "$h/.m2"
+  echo '<settings><mirrors/></settings>' >"$k/m2/settings.xml"; printf 'org.gradle.jvmargs=-Xmx3g\r\nlast=no-newline' >>"$k/gradle/gradle.properties"
   echo '// mine' >"$k/gradle/init.d/mine.init.gradle"
   mvg_run "$b" "$k" "$h" "$g" && mvg_run "$b" "$k" "$h" "$g" || return 1
   [[ "$(cat "$h/.m2/settings.xml")" == '<settings><mirrors/></settings>' && "$(cat "$k/m2/settings.xml")" == '<settings><mirrors/></settings>' ]] || return 1
-  grep -qx 'org.gradle.jvmargs=-Xmx3g' "$k/gradle/gradle.properties" && [[ "$(grep -c '^org.gradle.projectcachedir=' "$k/gradle/gradle.properties")" == 1 ]] || return 1
-  [[ "$(grep -c '^# >>> rex-pod' "$k/gradle/gradle.properties")" == 1 && -e "$g/init.d/mine.init.gradle" && -e "$g/init.d/rex-build-dir.init.gradle.kts" ]]
+  grep -qx $'org.gradle.jvmargs=-Xmx3g\r' "$k/gradle/gradle.properties" && grep -qx 'last=no-newline' "$k/gradle/gradle.properties" &&
+    [[ "$(grep -c '^org.gradle.projectcachedir=' "$k/gradle/gradle.properties")" == 1 ]] || return 1
+  [[ "$(grep -c '^# >>> rex-pod' "$k/gradle/gradle.properties")" == 1 && -e "$g/init.d/mine.init.gradle" && -e "$g/init.d/rex-build-dir.init.gradle.kts" ]] || return 1
+  # a developer's own file of the pod's script name, without its marker line, and an unmatched marker line, are left alone
+  echo '// my own build dir script' >"$k/gradle/init.d/rex-build-dir.init.gradle.kts"
+  printf 'a=1\n# >>> rex-pod: mine\nb=2\nc=3' >"$k/gradle/gradle.properties"; cp "$k/gradle/gradle.properties" "$r/props.before"
+  rm "$g/init.d" "$g/gradle.properties"
+  mvg_run "$b" "$k" "$h" "$g" && mvg_run "$b" "$k" "$h" "$g" || return 1
+  [[ "$(cat "$k/gradle/init.d/rex-build-dir.init.gradle.kts")" == '// my own build dir script' ]] && cmp -s "$k/gradle/gradle.properties" "$r/props.before" || return 1
+  printf '# >>> rex-pod: x\nb=2\n# <<< rex-pod <<<\n# >>> rex-pod: y\nc=3\n# <<< rex-pod <<<\n' >"$k/gradle/gradle.properties"; cp "$k/gradle/gradle.properties" "$r/props.before"
+  rm "$g/init.d" "$g/gradle.properties"; mvg_run "$b" "$k" "$h" "$g" && cmp -s "$k/gradle/gradle.properties" "$r/props.before" || return 1
+  # an init.d that is already a real folder with files in it keeps them, and still gets the pod's script
+  rm "$g/init.d" "$g/gradle.properties"; mkdir -p "$g/init.d"; echo '// local' >"$g/init.d/local.gradle"; rm "$k/gradle/init.d/rex-build-dir.init.gradle.kts"
+  mvg_run "$b" "$k" "$h" "$g" || return 1
+  [[ -e "$g/init.d/local.gradle" && ! -L "$g/init.d" && -s "$g/init.d/rex-build-dir.init.gradle.kts" ]]
 }
 [[ -n "$mvg" ]] || fail "the entrypoint has no Maven and Gradle block"
-mvg_ok "$mvg" || fail "the Maven and Gradle block does not keep settings.xml, gradle.properties and init.d on S3 Files, or overwrote the developer's edits"
+mvg_ok "$mvg" || fail "the Maven and Gradle block does not keep settings.xml, gradle.properties and init.d on S3 Files, or overwrote the developer's files"
+head -n1 "$DIR/image/gradle/rex-build-dir.init.gradle.kts" | grep -q '^// rex-pod: ' || fail "the pod's Gradle init script has no marker first line"
 for e in 's/^if \[\[ ! -e "\$KEEP\/m2\/settings.xml" \]\]; then/if true; then/' '/persist_file m2\/settings.xml/d' '/^persist gradle\/init.d /d' \
-    '/^persist_file gradle\/gradle.properties /d' 's#^{ awk .*#{ cat "$gp"#' 's#\&\& cat "\$gp.new" >"\$gp"#\&\& cat "$gp.new" >"$gp.x"#' \
-    's#^\(  *\)cat .*gradle/gradle.properties#\1: #' 's#^  \(echo .\# >>> rex-pod.*\)#  true#' 's#^\[\[ -f "\$gp" \]\] || : >"\$gp"#cp /dev/null "$gp"#'; do
-  m="$(sed "$e" <<<"$mvg")"; [[ "$m" != "$mvg" ]] || { fail "Maven/Gradle mutant $e is stale"; continue; }
+    '/^persist_file gradle\/gradle.properties /d' 's#^  { awk .*#  { cat "$gp"#' 's#\&\& mv "\$gp.new" "\$gp"#\&\& cat "$gp.new" >"$gp.x"#' \
+    's#^    cat .*gradle/gradle.properties#    : #' 's#^    echo .\# >>> rex-pod.*#    true#' 's#^\[\[ -f "\$gp" \]\] || : >"\$gp"#cp /dev/null "$gp"#' \
+    's#^if \[\[ ! -e "\$gi" || .*#if true; then#' 's#^if \[\[ "\$gs" == "\$ge" .*#if true; then#' ; do
+  m="$(sed "$e" <<<"$mvg")"; [[ "$m" != "$mvg" ]] && bash -n <<<"$m" 2>/dev/null || { fail "Maven/Gradle mutant $e is stale or does not parse"; continue; }
   ! mvg_ok "$m" || fail "Maven/Gradle mutant not caught: $e"
 done
 

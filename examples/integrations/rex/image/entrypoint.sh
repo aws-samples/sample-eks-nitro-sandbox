@@ -167,21 +167,33 @@ XML
 fi
 [[ -s "$KEEP/m2/settings.xml" ]] && persist_file m2/settings.xml "$HOME/.m2/settings.xml"
 # Gradle's caches live on local disk (GRADLE_USER_HOME). Its user gradle.properties and init.d folder are the
-# developer's, kept on S3 Files. The pod adds two things: its property, between two marker lines that are written
-# again at every start (the developer's lines outside them stay), and its init script, one file the pod owns, which
-# puts each project's build directory on local disk instead of <project>/build on S3 Files.
+# developer's, kept on S3 Files. The pod adds two things. Its property goes between two marker lines that are written
+# again at every start; the developer's lines outside them stay, and a file whose markers are not one matched pair
+# is left as it is. Its init script, which puts each project's build directory on local disk instead of
+# <project>/build on S3 Files, is written again only while the file in init.d still starts with the pod's marker
+# line, so a copy the developer edited (marker line removed) or a file of that name that is not the pod's stays.
 mkdir -p "$GRADLE_USER_HOME"
 persist gradle/init.d "$GRADLE_USER_HOME/init.d"
 persist_file gradle/gradle.properties "$GRADLE_USER_HOME/gradle.properties"
 mkdir -p "$GRADLE_USER_HOME/init.d"
-cp /opt/rex/gradle/rex-build-dir.init.gradle.kts "$GRADLE_USER_HOME/init.d/"
-gp="$GRADLE_USER_HOME/gradle.properties"
+gi="$GRADLE_USER_HOME/init.d/rex-build-dir.init.gradle.kts"
+if [[ ! -e "$gi" || "$(head -n1 "$gi" 2>/dev/null)" == "$(head -n1 /opt/rex/gradle/rex-build-dir.init.gradle.kts)" ]]; then
+  cp /opt/rex/gradle/rex-build-dir.init.gradle.kts "$gi"
+else
+  log "$gi is not the pod's file; it stays as it is"
+fi
+gp="$(readlink -f "$GRADLE_USER_HOME/gradle.properties")"
 [[ -f "$gp" ]] || : >"$gp"
-{ awk '/^# >>> rex-pod/{s=1;next} /^# <<< rex-pod/{s=0;next} !s' "$gp"
-  echo '# >>> rex-pod: the pod'"'"'s property; written again at every start, edit outside these lines >>>'
-  cat /opt/rex/gradle/gradle.properties
-  echo '# <<< rex-pod <<<'; } >"$gp.new" && cat "$gp.new" >"$gp"
-rm -f "$gp.new"
+gs="$(grep -c '^# >>> rex-pod' "$gp")"; ge="$(grep -c '^# <<< rex-pod' "$gp")"
+if [[ "$gs" == "$ge" && "$gs" -le 1 ]] && { [[ "$gs" == 0 ]] || [[ "$(grep -n '^# >>> rex-pod' "$gp" | cut -d: -f1)" -lt "$(grep -n '^# <<< rex-pod' "$gp" | cut -d: -f1)" ]]; }; then
+  { awk '/^# >>> rex-pod/{s=1;next} /^# <<< rex-pod/{s=0;next} !s' "$gp"
+    echo '# >>> rex-pod: the pod'"'"'s property; written again at every start, edit outside these lines >>>'
+    cat /opt/rex/gradle/gradle.properties
+    echo '# <<< rex-pod <<<'; } >"$gp.new" && mv "$gp.new" "$gp"
+  rm -f "$gp.new"
+else
+  log "$gp has an unmatched rex-pod marker line; it stays as it is"
+fi
 
 # Each CLI calls the blueprint's AI gateway (REX_GATEWAY_URL, inside the cluster) by model name. The pod
 # has no AWS credentials, and no CLI holds a model key: the gateway reads none of the placeholder
@@ -360,7 +372,7 @@ rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "re
       continue
     fi
     printf ' %s="%s"' "$name" "$value"
-  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|COREPACK_HOME|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
+  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
   echo
 } >/tmp/sshd_config
 /usr/sbin/sshd -f /tmp/sshd_config -E /tmp/sshd.log || { log "sshd did not start"; cat /tmp/sshd.log; exit 1; }
