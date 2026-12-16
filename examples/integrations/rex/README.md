@@ -812,7 +812,7 @@ claude = "2.1.341"
 codex = "0.175.0"
 opencode = "2.5.1"
 pi = "1.9.0"
-"github:can1357/oh-my-pi" = "19.5.0"   # Oh My Pi (omp); the Dockerfile checks the binary's SHA-256
+"github:can1357/oh-my-pi" = "19.7.0"   # Oh My Pi (omp); the Dockerfile checks the binary's SHA-256
 
 # Playwright, for headless Chromium (the browser is installed by the image build)
 "npm:playwright" = "1.65.2"

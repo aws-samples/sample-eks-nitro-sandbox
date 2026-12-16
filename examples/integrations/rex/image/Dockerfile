@@ -20,9 +20,9 @@ ARG KIRO_CLI_VERSION=3.10.2
 ARG KIRO_CLI_SHA256_AMD64=af99870412f40defdf81024a55464e7a6844d22840cc206fa87edb552d5e22d0
 ARG KIRO_CLI_SHA256_ARM64=c4fbbb7e18632c3fa054afcf00da84b0be42ef1fd82fc17dc37204d36e91424e
 # Oh My Pi's binary, which mise installs from its GitHub release (the version is in mise.toml): the
-# SHA-256 of the release assets omp-linux-x64 and omp-linux-arm64 of v19.5.0, checked after mise install.
-ARG OMP_SHA256_AMD64=121da09c31e57240efcad8d0de15bbd0f6274b8dc662eba7e37821d1f03424c9
-ARG OMP_SHA256_ARM64=133f47568ac5cdaa4490f1b4b4a62766a11f94d8674902efa518efcf77cc0345
+# SHA-256 of the release assets omp-linux-x64 and omp-linux-arm64 of v19.7.0, checked after mise install.
+ARG OMP_SHA256_AMD64=105989583211dddb13a9c56c0e671f380e33f15ab7f7e4a04250e7eaa441a216
+ARG OMP_SHA256_ARM64=00f305e4c1f233ff96893ed0c2483a00caa2b73277da087e3d6284c4c9372435
 # bun's binary, which mise installs from the GitHub release (the version is in mise.toml): the SHA-256 of
 # the bun file inside bun-linux-x64.zip and bun-linux-aarch64.zip of v1.4.5 (the zips are listed in the
 # release's SHASUMS256.txt), checked after mise install.
