@@ -93,10 +93,14 @@ done
 grep -q 'ln -s claude /opt/rex/shims/kiro-cli' "$df" && grep -q 'kiro-cli) /opt/rex/rex-trust.sh --kiro' "$DIR/image/claude-shim.sh" ||
   fail "the kiro-cli shim is not installed or does not record the folder trust"
 
-# 8. Browser tools: rex-browser.sh gives each of the six CLIs the Playwright MCP server and the terminal-browser skill
-# on every start. Run it twice on a scratch HOME that already holds settings: the second run changes nothing,
-# existing settings and an existing playwright entry stay, a file that is not JSON stays, and the skills land
-# in each CLI's folder. Then the Dockerfile and entrypoint wiring.
+mutate() {  # mutate <file> <sed expression>: prints the path of a mutated copy
+  local m; m="$(mktemp "$scratch/mut.XXXXXX")"; sed "$2" "$1" >"$m"; cmp -s "$1" "$m" && { echo "mutant did not change $1" >&2; return 1; }; echo "$m"
+}
+# 8. Browser tools: rex-browser.sh drops the Playwright MCP entries an earlier image wrote for the six CLIs, and gives
+# them the terminal-browser skill on every start. The image no longer carries the MCP server. Run it on a scratch
+# HOME that holds the earlier image's entries beside the developer's own settings: the entries it wrote go,
+# an entry that differs (the developer's own or an edited one) stays, a file that is not JSON stays, a mode stays,
+# the second run changes nothing, and the skills land in each CLI's folder. Then the Dockerfile and entrypoint wiring.
 scratch4="$scratch/browser"; keep="$scratch4/keep"
 mkdir -p "$scratch4/home/.codex" "$scratch4/home/.config/opencode" "$scratch4/home/.kiro/settings" "$scratch4/home/.pi/agent" \
   "$scratch4/home/.agents/skills/rex" "$scratch4/cl" "$keep/omp/agent" "$scratch4/tb/skills/default/terminal-browser" "$scratch4/nobin"
@@ -105,62 +109,107 @@ mkdir -p "$scratch4/home/.codex" "$scratch4/home/.config/opencode" "$scratch4/ho
 printf '#!/bin/sh\nexit 0\n' >"$scratch4/nobin/terminal-browser"; chmod +x "$scratch4/nobin/terminal-browser"
 echo 'rex skill' >"$scratch4/home/.agents/skills/rex/SKILL.md"
 echo 'tb skill' >"$scratch4/tb/skills/default/terminal-browser/SKILL.md"
-printf '{"theme":"dark","mcpServers":{"other":{"command":"x"}}}\n' >"$scratch4/cl/.claude.json"
-printf '{"model":"m"}\n' >"$scratch4/home/.config/opencode/opencode.json"
-printf '{"mcpServers":{"playwright":{"command":"/mine"}}}\n' >"$keep/omp/agent/mcp.json"
-printf 'model = "m"\n' >"$scratch4/home/.codex/config.toml"
-# Oh My Pi's overlay as the entrypoint writes it, which rex-browser.sh extends.
+pwcmd=/opt/rex/pw-mcp
+# The earlier image's entries, exactly as it wrote them, beside settings and servers of the developer's.
+write_old() {  # write_old <browser scratch folder>: the settings files as an earlier image left them
+  local d="$1" k="$1/keep"
+  printf '{"theme":"dark","mcpServers":{"other":{"command":"x"},"playwright":{"type":"stdio","command":"%s","args":[],"env":{}}}}\n' "$pwcmd" >"$d/cl/.claude.json"
+  printf '{"model":"m","mcp":{"playwright":{"type":"local","command":["%s"],"enabled":true}}}\n' "$pwcmd" >"$d/home/.config/opencode/opencode.json"
+  printf '{"mcpServers":{"playwright":{"command":"%s"},"mine":{"command":"y"}}}\n' "$pwcmd" >"$d/home/.pi/agent/mcp.json"
+  printf '{"mcpServers":{"playwright":{"type":"stdio","command":"%s","args":[]}}}\n' "$pwcmd" >"$k/omp/agent/mcp.json"
+  printf '{"mcpServers":{"playwright":{"command":"%s","args":[],"env":{}}}}\n' "$pwcmd" >"$d/home/.kiro/settings/mcp.json"
+  printf 'model = "m"\n\n[mcp_servers.playwright]\ncommand = "%s"\nargs = []\n\n[mine]\nx = 1\n' "$pwcmd" >"$d/home/.codex/config.toml"
+}
+write_old "$scratch4"
 omp_overlay="$scratch4/home/.config/omp/gateway.yml"; mkdir -p "$(dirname "$omp_overlay")"
 printf 'modelRoles:\n  default: gateway/sonnet\nupdate:\n  auto: false\n' >"$omp_overlay"
-run_browser() {
+run_browser() {  # run_browser [script]
   HOME="$scratch4/home" CLAUDE_CONFIG_DIR="$scratch4/cl" KEEP="$keep" TB="$scratch4/tb" PATH="$scratch4/nobin:$PATH" PI_CONFIG_FILES="$omp_overlay" \
-    bash "$DIR/image/rex-browser.sh" >/dev/null 2>&1 || fail "rex-browser.sh exited non-zero"
+    bash "${1:-$DIR/image/rex-browser.sh}" >/dev/null 2>&1 || fail "rex-browser.sh exited non-zero"
 }
 state4() { (cd "$scratch4" && find home cl keep -type f ! -name '*.lock' -print0 | sort -z | xargs -0 sha256sum); }
+chmod 640 "$scratch4/home/.pi/agent/mcp.json"
 run_browser; first="$(state4)"; run_browser
 [[ "$(state4)" == "$first" ]] || fail "rex-browser.sh changed something on its second run"
-pwcmd=/opt/rex/pw-mcp
-# Each file's whole playwright entry, not only its command, and the settings beside it.
-entry_is() { jq -e --arg c "$pwcmd" "$2" "$1" >/dev/null 2>&1; } # entry_is <file> <jq test>
-entry_is "$scratch4/cl/.claude.json" '.mcpServers.playwright == {type: "stdio", command: $c, args: [], env: {}} and .mcpServers.other == {command: "x"} and .theme == "dark"' ||
-  fail "Claude Code's .claude.json lost a setting or its playwright entry is not the expected one"
-entry_is "$scratch4/home/.config/opencode/opencode.json" '.mcp.playwright == {type: "local", command: [$c], enabled: true} and .model == "m"' ||
-  fail "OpenCode's opencode.json lost a setting or its playwright entry is not the expected one"
-entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' || fail "Pi's playwright entry is not the expected one"
-entry_is "$keep/omp/agent/mcp.json" '.mcpServers.playwright == {command: "/mine"}' || fail "an existing playwright entry in Oh My Pi's mcp.json was changed"
-# omp skips a server named playwright while its own browser tool is on, so the overlay turns that tool off:
-# the whole overlay, so the entrypoint's settings stay and the block is there once.
-[[ "$(cat "$omp_overlay")" == $'modelRoles:\n  default: gateway/sonnet\nupdate:\n  auto: false\nbrowser:\n  enabled: false   # omp skips the Playwright MCP server while its own browser tool is on' ]] ||
-  fail "Oh My Pi's overlay does not turn its own browser tool off exactly once, or lost a setting"
-# The entrypoint writes the overlay afresh, so it must do that before it runs rex-browser.sh.
-ow="$(grep -n '^cat >"\$PI_CONFIG_FILES" <<YAML$' "$ep" | cut -d: -f1)"; rb="$(grep -n '^/opt/rex/rex-browser.sh$' "$ep" | cut -d: -f1)"
-[[ -n "$ow" && -n "$rb" && "$ow" -lt "$rb" ]] || fail "the entrypoint does not write Oh My Pi's overlay before it runs rex-browser.sh"
-entry_is "$scratch4/home/.kiro/settings/mcp.json" '.mcpServers.playwright == {command: $c, args: [], env: {}}' || fail "Kiro CLI's playwright entry is not the expected one"
-# A second pass with settings the developer changed: an own playwright entry and a file that is not JSON stay.
-jq '.mcpServers.playwright.command = "/mine"' "$scratch4/cl/.claude.json" >"$scratch4/cl/new" && mv "$scratch4/cl/new" "$scratch4/cl/.claude.json"
-printf 'not json\n' >"$scratch4/home/.kiro/settings/mcp.json"
-run_browser
-[[ "$(jq -r '.mcpServers.playwright.command' "$scratch4/cl/.claude.json")" == /mine ]] || fail "an existing playwright entry in Claude Code's .claude.json was replaced"
-[[ "$(cat "$scratch4/home/.kiro/settings/mcp.json")" == 'not json' ]] || fail "a Kiro CLI mcp.json that is not JSON was changed"
-[[ "$(grep -cxF '[mcp_servers.playwright]' "$scratch4/home/.codex/config.toml")" == 1 ]] || fail "Codex's config.toml does not hold the playwright table exactly once"
+entry_is() { jq -e "$2" "$1" >/dev/null 2>&1; } # entry_is <file> <jq test>
+# Every earlier entry is gone, the developer's settings and servers beside it are not.
+cleaned_ok() {  # cleaned_ok <browser scratch folder>
+  local d="$1" k="$1/keep"
+  entry_is "$d/cl/.claude.json" '.mcpServers == {other: {command: "x"}} and .theme == "dark"' &&
+  entry_is "$d/home/.config/opencode/opencode.json" '.mcp == {} and .model == "m"' &&
+  entry_is "$d/home/.pi/agent/mcp.json" '.mcpServers == {mine: {command: "y"}}' && [[ "$(stat -c %a "$d/home/.pi/agent/mcp.json")" == 640 ]] &&
+  entry_is "$k/omp/agent/mcp.json" '.mcpServers == {}' && entry_is "$d/home/.kiro/settings/mcp.json" '.mcpServers == {}' &&
+  [[ "$(cat "$d/home/.codex/config.toml")" == $'model = "m"\n\n[mine]\nx = 1' ]]
+}
+cleaned_ok "$scratch4" || fail "rex-browser.sh did not remove the earlier Playwright MCP entries, or removed a setting beside one, or changed a mode"
+# The overlay is not touched any more (omp's own browser tool stays on).
+[[ "$(cat "$omp_overlay")" == $'modelRoles:\n  default: gateway/sonnet\nupdate:\n  auto: false' ]] || fail "rex-browser.sh changed Oh My Pi's overlay"
+# What differs from what the earlier image wrote is the developer's: an edited command, an extra argument, a file
+# that is not JSON, and a Codex table with another line all stay.
+printf '{"mcpServers":{"playwright":{"type":"stdio","command":"/mine","args":[],"env":{}}}}\n' >"$scratch4/cl/.claude.json"
+printf '{"mcpServers":{"playwright":{"command":"%s","args":["--x"],"env":{}}}}\n' "$pwcmd" >"$scratch4/home/.kiro/settings/mcp.json"
+printf '{"mcpServers":{"playwright":{"command":"%s","env":{"A":"b"}}}}\n' "$pwcmd" >"$scratch4/home/.pi/agent/mcp.json"
+printf 'not json\n' >"$keep/omp/agent/mcp.json"
+printf '{"mcp":{"playwright":{"type":"local","command":["%s","--x"],"enabled":true}}}\n' "$pwcmd" >"$scratch4/home/.config/opencode/opencode.json"
+printf '[mcp_servers.playwright]\ncommand = "%s"\nargs = ["--x"]\n' "$pwcmd" >"$scratch4/home/.codex/config.toml"
+state_own="$(state4)"; run_browser
+[[ "$(state4)" == "$state_own" ]] || fail "rex-browser.sh changed a Playwright MCP entry that is not exactly the earlier image's, or a file that is not JSON"
+# Codex's config.toml is edited by exact text match, so the cases that match by accident or damage the file are
+# checked on their own: a link into S3 Files stays a link with its target cleaned, a file with a NUL byte and a block
+# inside a multi-line string are left as they are, and no temporary file is left beside the file.
+codex_case_ok() {  # codex_case_ok <rex-browser.sh>
+  local blk h="$scratch4/home/.codex" k="$keep/codex" nul
+  blk=$'\n[mcp_servers.playwright]\ncommand = "'"$pwcmd"$'"\nargs = []\n'
+  mkdir -p "$k"; rm -f "$h/config.toml"
+  printf 'model = "m"\n%s\n[mine]\nx = 1\n' "$blk" >"$k/config.toml"; ln -s "$k/config.toml" "$h/config.toml"
+  run_browser "$1"
+  [[ -L "$h/config.toml" && "$(cat "$k/config.toml")" == $'model = "m"\n\n[mine]\nx = 1' && -z "$(ls -A "$k" | grep -v '^config.toml$')" ]] || return 1
+  rm -f "$h/config.toml"; printf 'model = "m"\n%s\n[mine]\nx = 1\n' "$blk" >"$h/config.toml"; printf '\0' >>"$h/config.toml"; nul="$(sha256sum <"$h/config.toml")"
+  run_browser "$1"; [[ "$(sha256sum <"$h/config.toml")" == "$nul" ]] || return 1
+  local q before
+  for q in '"""' "'''"; do
+    { echo 'x = 1'; printf 'note = %s\n%s%s\n' "$q" "${blk#$'\n'}" "$q"; } >"$h/config.toml"
+    before="$(sha256sum <"$h/config.toml")"; run_browser "$1"; [[ "$(sha256sum <"$h/config.toml")" == "$before" ]] || return 1
+  done
+  for q in '"""' "'''"; do   # a comment holding the delimiter must not cancel a real opener
+    { echo "# $q"; printf 'note = %s\n%s%s\n' "$q" "${blk#$'\n'}" "$q"; } >"$h/config.toml"
+    before="$(sha256sum <"$h/config.toml")"; run_browser "$1"; [[ "$(sha256sum <"$h/config.toml")" == "$before" ]] || return 1
+  done
+}
+codex_case_ok "$DIR/image/rex-browser.sh" || fail "rex-browser.sh mishandled Codex's config.toml: a link, a file with a NUL byte, or a block inside a multi-line string"
+for e in 's/ && "\$(LC_ALL=C; echo \${#txt})" == "\$(wc -c <"\$codex_cfg")"//' 's/ \&\& "\$before" != \*"'"'''"'"\*//' 's/^    if \[\[ "\$before" != .*; then$/    if true; then/' \
+    's/^codex_cfg="\$(readlink -f "\${HOME:?}\/.codex\/config.toml" 2>\/dev\/null)"/codex_cfg="$HOME\/.codex\/config.toml"/'; do
+  m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "rex-browser.sh Codex mutant $e is stale"; continue; }
+  ! codex_case_ok "$m" || fail "rex-browser.sh Codex mutant not caught: $e"
+done
 for s in "$scratch4/cl/skills/terminal-browser" "$scratch4/home/.kiro/skills/terminal-browser" "$scratch4/home/.agents/skills/terminal-browser"; do
   [[ "$(cat "$s/SKILL.md" 2>/dev/null)" == 'tb skill' ]] || fail "the terminal-browser skill is missing in $s"
 done
-# A settings file keeps its mode: a 0640 file with no playwright entry is merged and stays 0640 (mktemp makes 0600).
-jq 'del(.mcpServers.playwright)' "$scratch4/home/.pi/agent/mcp.json" >"$scratch4/pi.new" && cat "$scratch4/pi.new" >"$scratch4/home/.pi/agent/mcp.json"
-chmod 640 "$scratch4/home/.pi/agent/mcp.json"
-jq 'del(.mcpServers.playwright)' "$keep/omp/agent/mcp.json" >"$scratch4/omp.new" && cat "$scratch4/omp.new" >"$keep/omp/agent/mcp.json"
-run_browser
-entry_is "$keep/omp/agent/mcp.json" '.mcpServers.playwright == {type: "stdio", command: $c, args: []}' || fail "Oh My Pi's playwright entry is not the expected one"
-[[ "$(stat -c %a "$scratch4/home/.pi/agent/mcp.json")" == 640 ]] && entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' ||
-  fail "rex-browser.sh changed the mode of a 0640 mcp.json, or did not merge into it"
 [[ "$(cat "$scratch4/home/.kiro/skills/rex/SKILL.md" 2>/dev/null)" == 'rex skill' ]] || fail "the Rex skill is not in Kiro CLI's skills folder"
+# Mutants: each of these edits to rex-browser.sh must fail one of the checks above.
+mutant_browser_ok() {  # mutant_browser_ok <script>: true when the script still cleans the earlier entries and keeps the others
+  write_old "$scratch4"; chmod 640 "$scratch4/home/.pi/agent/mcp.json"; run_browser "$1"
+  cleaned_ok "$scratch4" || return 1
+  printf '{"mcpServers":{"playwright":{"type":"stdio","command":"/mine","args":[],"env":{}}}}\n' >"$scratch4/cl/.claude.json"
+  printf '{"mcpServers":{"playwright":{"command":"%s","args":["--x"],"env":{}}}}\n' "$pwcmd" >"$scratch4/home/.kiro/settings/mcp.json"
+  printf '[mcp_servers.playwright]\ncommand = "%s"\nargs = ["--x"]\n' "$pwcmd" >"$scratch4/home/.codex/config.toml"
+  local before; before="$(state4)"; run_browser "$1"; [[ "$(state4)" == "$before" ]]
+}
+mutant_browser_ok "$DIR/image/rex-browser.sh" || fail "the mutant check does not pass on the real rex-browser.sh"
+for e in 's/^  unmerge "\$claude_cfg" .*/  true/' 's/"\${txt\/"\$old"\/}"/"$txt"/' 's/getpath(\$path) == \$want/getpath($path) != null/' \
+    's/chmod --reference="\$f" "\$tmp" 2>\/dev\/null/true/' 's/^unmerge "\$HOME\/.kiro\/settings\/mcp.json".*/true/' 's/^unmerge "\$KEEP\/omp\/agent\/mcp.json".*/true/' \
+    's/^unmerge "\$HOME\/.pi\/agent\/mcp.json".*/true/' 's/^unmerge "\$HOME\/.config\/opencode\/opencode.json".*/true/'; do
+  m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "rex-browser.sh mutant $e is stale"; continue; }
+  ! mutant_browser_ok "$m" || fail "rex-browser.sh mutant not caught: $e"
+done
 grep -q 'sha256sum -c' "$df" && grep -q '^ARG TB_SHA256_AMD64=[0-9a-f]\{64\}$' "$df" && grep -q '^ARG TB_SHA256_ARM64=[0-9a-f]\{64\}$' "$df" &&
   grep -q 'terminal-browser-linux-\$a.tar.gz' "$df" && grep -q '^ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1$' "$df" &&
   grep -q 'TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|' "$ep" ||
   fail "the Dockerfile does not install a pinned, checked terminal-browser with telemetry off"
 ! grep -q 'terminal-browser.sh/install"\|install | *bash' "$df" || fail "the Dockerfile runs terminal-browser's installer script"
-grep -q 'pw-mcp.sh /opt/rex/pw-mcp' "$df" && grep -q 'rex-browser.sh /opt/rex/' "$df" && grep -q '^/opt/rex/rex-browser.sh$' "$ep" ||
+# No Playwright MCP server in the image: no package, no launcher.
+! grep -qi 'playwright/mcp\|playwright-mcp\|pw-mcp' "$df" && [[ ! -e "$DIR/image/pw-mcp.sh" ]] || fail "the image still installs the Playwright MCP server"
+grep -q 'rex-browser.sh /opt/rex/' "$df" && grep -q '^/opt/rex/rex-browser.sh$' "$ep" ||
   fail "the Dockerfile or the entrypoint does not install or run the browser tools' start-up config"
 
 # 9. What the developer sets up or installs persists on S3 Files: the entrypoint links each CLI's skills and settings
@@ -246,9 +295,6 @@ STUB
   rm -f "$d/n" "$d/ran"
   PATH="$d/bin:$PATH" STUB_DIR="$d" STUB_EMPTY_CALLS=999 OPENCODE_RESUME_WAIT=2 bash "$w" >/dev/null 2>&1 || return 1
   [[ "$(cat "$d/ran")" == "ran: " ]] || return 1                                     # no session: plain opencode after the bound
-}
-mutate() {  # mutate <file> <sed expression>: prints the path of a mutated copy
-  local m; m="$(mktemp "$scratch/mut.XXXXXX")"; sed "$2" "$1" >"$m"; cmp -s "$1" "$m" && { echo "mutant did not change $1" >&2; return 1; }; echo "$m"
 }
 init="$DIR/image/init.lua"; wrap="$DIR/image/opencode-resume.sh"
 init_ok "$init" || fail "init.lua lacks the kiro rule (sess_ ID, --agent-engine kept) or the OpenCode wrapper run"
@@ -525,5 +571,185 @@ for e in 's#ln -s /cache/pipx/cache "\$KEEP/pipx/.cache"#true#' 's#^if mkdir -p 
   ! pipx_links_ok "$m" || fail "pipx links mutant not caught: $e"
 done
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local"
+# 18. Playwright skills for all six CLIs. The image pins @playwright/cli and checks its npm integrity, takes the playwright-cli and
+# playwright-trace skills from the packages, and installs the launcher /usr/local/bin/playwright-cli. rex-browser.sh puts the two
+# skills into the folders the CLIs read (Claude Code's, Kiro CLI's and the shared ~/.agents/skills) at every start: a folder the image
+# put there is marked with the skill version, is not copied again at the same version, and is refreshed at a new one; a folder with
+# no mark is the developer's own and is never touched. Each condition also runs on a copy with one mistake put in, which must fail.
+pwcli_ok() {  # pwcli_ok <Dockerfile>
+  grep -q '^ARG PLAYWRIGHT_CLI_VERSION=[0-9][0-9.]*$' "$1" && grep -q '^ARG PLAYWRIGHT_CLI_INTEGRITY=sha512-[A-Za-z0-9+/]\{86\}==$' "$1" &&
+  grep -qF 'npm install --prefix /opt/playwright-cli --no-audit --no-fund "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}"' "$1" &&
+  grep -qF "jq -r '.packages[\"node_modules/@playwright/cli\"].integrity' /opt/playwright-cli/node_modules/.package-lock.json" "$1" &&
+  grep -qF '= "$PLAYWRIGHT_CLI_INTEGRITY"' "$1" && grep -qF 'node_modules/playwright-core/package.json' "$1" &&
+  grep -qF 'cp -r /opt/playwright-cli/node_modules/@playwright/cli/skills/playwright-cli /opt/rex/skills/' "$1" &&
+  grep -qF 'cp -r /opt/playwright-cli/node_modules/playwright-core/lib/tools/skills/playwright-trace /opt/rex/skills/' "$1" &&
+  grep -qF 'echo "${PLAYWRIGHT_CLI_VERSION}" >/opt/rex/skills/VERSION' "$1" &&
+  grep -q '^COPY --chmod=0755 playwright-cli.sh /usr/local/bin/playwright-cli$' "$1"
+}
+pwcli_ok "$df" || fail "the image does not pin @playwright/cli with its integrity checked, or does not install its skills and launcher"
+for e in 's/^ARG PLAYWRIGHT_CLI_VERSION=.*/ARG PLAYWRIGHT_CLI_VERSION=latest/' '/^ARG PLAYWRIGHT_CLI_INTEGRITY=/d' 's/= "\$PLAYWRIGHT_CLI_INTEGRITY"/= "x"/' \
+    's#node_modules/playwright-core/package.json#node_modules/x/package.json#g' '/^COPY --chmod=0755 playwright-cli.sh /d' \
+    's#cp -r /opt/playwright-cli/node_modules/playwright-core/lib/tools/skills/playwright-trace /opt/rex/skills/#true#' \
+    's#>/opt/rex/skills/VERSION#>/opt/rex/skills/V#' 's#\.packages\["node_modules/@playwright/cli"\]#.packages["node_modules/playwright-core"]#'; do
+  m="$(mutate "$df" "$e")" || { fail "playwright-cli mutant $e is stale"; continue; }
+  ! pwcli_ok "$m" || fail "playwright-cli mutant not caught: $e"
+done
+# The launcher, run with a stub node and a stub headless shell: it passes the shell, the browser and headless mode, a value the caller
+# set wins, and it stops with a message when the image has no shell.
+launcher_ok() {  # launcher_ok <script>
+  local r="$scratch/pwl.$RANDOM" s; mkdir -p "$r/b/chromium_headless_shell-1/chrome-headless-shell-linux64" "$r/bin"
+  s="$r/b/chromium_headless_shell-1/chrome-headless-shell-linux64/chrome-headless-shell"; printf '#!/bin/sh\n' >"$s"; chmod +x "$s"
+  printf '#!/bin/sh\necho "$PLAYWRIGHT_MCP_BROWSER|$PLAYWRIGHT_MCP_EXECUTABLE_PATH|$PLAYWRIGHT_MCP_HEADLESS|$*"\n' >"$r/bin/node"; chmod +x "$r/bin/node"
+  [[ "$(PATH="$r/bin:$PATH" PLAYWRIGHT_BROWSERS_PATH="$r/b" sh "$1" open x 2>/dev/null)" == "chromium|$s|1|/opt/playwright-cli/node_modules/@playwright/cli/playwright-cli.js open x" ]] || return 1
+  [[ "$(PATH="$r/bin:$PATH" PLAYWRIGHT_BROWSERS_PATH="$r/b" PLAYWRIGHT_MCP_HEADLESS=0 PLAYWRIGHT_MCP_BROWSER=firefox sh "$1" 2>/dev/null | cut -d'|' -f1,3)" == "firefox|0" ]] || return 1
+  # node for a caller with a bare PATH: the stub node above is first on PATH, so the fallback is checked as written
+  grep -qxF 'PATH="$PATH:/opt/mise/shims"   # node, for a caller with a bare PATH' "$1" || return 1
+  ! PATH="$r/bin:$PATH" PLAYWRIGHT_BROWSERS_PATH="$r/none" sh "$1" >/dev/null 2>"$r/err" && grep -q 'no Chromium headless shell' "$r/err"
+}
+pl="$DIR/image/playwright-cli.sh"
+launcher_ok "$pl" || fail "playwright-cli.sh does not pass the headless shell, the browser and headless mode, let a caller's value win, or stop when the shell is missing"
+for e in 's/PLAYWRIGHT_MCP_HEADLESS="\${PLAYWRIGHT_MCP_HEADLESS:-1}"/PLAYWRIGHT_MCP_HEADLESS=1/' 's/PLAYWRIGHT_MCP_BROWSER:-chromium/PLAYWRIGHT_MCP_BROWSER:-chrome/' \
+    's/PLAYWRIGHT_MCP_EXECUTABLE_PATH:-\$shell/PLAYWRIGHT_MCP_EXECUTABLE_PATH:-\/x/' 's/^\[ -x "\$shell" \] || //' 's#/opt/playwright-cli/node_modules/@playwright/cli/playwright-cli.js#/opt/playwright-mcp/cli.js#' 's#PATH="\$PATH:/opt/mise/shims"#PATH="$PATH:/definitely-missing"#'; do
+  m="$(mutate "$pl" "$e")" || { fail "playwright-cli.sh mutant $e is stale"; continue; }
+  ! launcher_ok "$m" || fail "playwright-cli.sh mutant not caught: $e"
+done
+# rex-browser.sh on a scratch HOME with a stub image skills folder.
+skills_ok() {  # skills_ok <rex-browser.sh>
+  local r="$scratch/sk.$RANDOM" d f s; mkdir -p "$r/sk/playwright-cli" "$r/sk/playwright-trace" "$r/cl" "$r/home/.agents/skills/playwright-trace" "$r/keep" "$r/nobin"
+  echo "cli skill" >"$r/sk/playwright-cli/SKILL.md"; echo "trace skill" >"$r/sk/playwright-trace/SKILL.md"; echo v1 >"$r/sk/VERSION"
+  echo "mine" >"$r/home/.agents/skills/playwright-trace/SKILL.md"                      # the developer's own skill of the same name
+  printf '#!/bin/sh\nexit 0\n' >"$r/nobin/terminal-browser"; chmod +x "$r/nobin/terminal-browser"
+  local run='HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cl" KEEP="$r/keep" TB="$r/none" SK="$r/sk" PATH="$r/nobin:$PATH" bash "$1" >/dev/null 2>&1'
+  r="$r" bash -c "$run" _ "$1" || return 1
+  for d in "$r/cl/skills" "$r/home/.kiro/skills" "$r/home/.agents/skills"; do
+    [[ "$(cat "$d/playwright-cli/SKILL.md" 2>/dev/null)" == 'cli skill' && "$(cut -d" " -f1 "$d/playwright-cli/.rex-image-skill" 2>/dev/null)" == v1 ]] || return 1
+  done
+  for d in "$r/cl/skills" "$r/home/.kiro/skills"; do [[ "$(cat "$d/playwright-trace/SKILL.md" 2>/dev/null)" == 'trace skill' ]] || return 1; done
+  [[ "$(cat "$r/home/.agents/skills/playwright-trace/SKILL.md")" == mine && ! -e "$r/home/.agents/skills/playwright-trace/.rex-image-skill" ]] || return 1
+  # a second start at the same version copies nothing again: the folder is the same one (same inode)
+  local ino; ino="$(stat -c %i "$r/cl/skills/playwright-cli")"
+  r="$r" bash -c "$run" _ "$1" || return 1
+  [[ "$(stat -c %i "$r/cl/skills/playwright-cli")" == "$ino" ]] || return 1
+  # a new version refreshes it, and the developer's own folder is still theirs; a folder the developer edited after the image
+  # installed it (the marker stays) is left as it is too
+  echo edited >"$r/home/.kiro/skills/playwright-cli/SKILL.md"
+  mkdir "$r/home/.agents/skills/playwright-cli/mine-empty"                       # an added empty folder counts as an edit too
+  echo "cli skill 2" >"$r/sk/playwright-cli/SKILL.md"; echo v2 >"$r/sk/VERSION"
+  r="$r" bash -c "$run" _ "$1" || return 1
+  [[ "$(cat "$r/home/.kiro/skills/playwright-cli/SKILL.md")" == edited && -d "$r/home/.agents/skills/playwright-cli/mine-empty" ]] || return 1
+  [[ "$(cat "$r/cl/skills/playwright-cli/SKILL.md")" == 'cli skill 2' && "$(cut -d" " -f1 "$r/cl/skills/playwright-cli/.rex-image-skill" 2>/dev/null)" == v2 ]] || return 1
+  [[ "$(cat "$r/home/.agents/skills/playwright-trace/SKILL.md")" == mine ]] || return 1
+  # a copy that fails leaves the folder that was there, and no half-copied one
+  mkdir -p "$r/failcp"; printf '#!/bin/sh\nexit 1\n' >"$r/failcp/cp"; chmod +x "$r/failcp/cp"; echo v3 >"$r/sk/VERSION"
+  r="$r" bash -c "PATH=$r/failcp:\$PATH; $run" _ "$1" || return 1
+  [[ "$(cat "$r/cl/skills/playwright-cli/SKILL.md")" == 'cli skill 2' && ! -e "$r/cl/skills/.playwright-cli.rex-new" ]] || return 1
+  # a rename that fails puts the old folder back
+  mkdir -p "$r/failmv"; printf '#!/bin/sh\ncase "$*" in *.rex-new*) exit 1 ;; esac\nexec /bin/mv "$@"\n' >"$r/failmv/mv"; chmod +x "$r/failmv/mv"
+  r="$r" bash -c "PATH=$r/failmv:\$PATH; $run" _ "$1" || return 1
+  [[ "$(cat "$r/cl/skills/playwright-cli/SKILL.md")" == 'cli skill 2' && -z "$(ls -A "$r"/cl/skills | grep '^\.playwright-cli')" ]] || return 1
+  # no skills in the image (an older image): nothing is made and the start still succeeds
+  rm -r "$r/sk"; r="$r" bash -c "$run" _ "$1"
+}
+skills_ok "$DIR/image/rex-browser.sh" || fail "rex-browser.sh does not install the Playwright skills for the six CLIs, copies them again at the same version, or changes a developer's own skill"
+for e in 's/\[\[ "\${mark%% \*}" == "\$ver" \]\] \&\& return 0/true/' \
+    's/\[\[ "\${mark#\* }" == "\$(skill_hash "\$to")" \]\] || {.*return 0; }/true/' 's#"\$HOME/.kiro/skills" "\$HOME/.agents/skills"; do#"$HOME/.agents/skills"; do#' 's#for d in "\$CLAUDE_CONFIG_DIR/skills" #for d in #' 's/for s in playwright-cli playwright-trace; do/for s in playwright-cli; do/' \
+    's# \&\& echo "\$ver \$(skill_hash "\$tmp")" >"\$tmp/.rex-image-skill"##' 's#\[\[ -e "\$bak" \]\] \&\& mv "\$bak" "\$to"; ##' \
+    's#^  (cd "\$1" \&\& { find \. -mindepth 1.*sort$#  (cd "$1" \&\& { true#'; do
+  m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "skills mutant $e is stale"; continue; }
+  ! skills_ok "$m" || fail "skills mutant not caught: $e"
+done
+
+# 19. agent-browser for all six CLIs. The image pins agent-browser and its platform package (the native binary), checks both npm
+# integrities, runs no install script (its postinstall can download a binary), and takes the agent-browser skill from the package.
+# The launcher /usr/local/bin/agent-browser gives it the image's headless shell, the package's skill guides and no update check, a
+# caller's value winning. rex-browser.sh installs the skill like the Playwright skills (section 18), from its own folder and version.
+ab_ok() {  # ab_ok <Dockerfile>
+  grep -q '^ARG AGENT_BROWSER_VERSION=[0-9][0-9.]*$' "$1" &&
+  for a in '' _AMD64 _ARM64; do grep -q "^ARG AGENT_BROWSER_INTEGRITY$a=sha512-[A-Za-z0-9+/]\{86\}==\$" "$1" || return 1; done &&
+  grep -qF 'amd64) a=x64 s=$AGENT_BROWSER_INTEGRITY_AMD64 ;; arm64) a=arm64 s=$AGENT_BROWSER_INTEGRITY_ARM64 ;;' "$1" &&
+  grep -qF 'npm install --prefix /opt/agent-browser --ignore-scripts --no-audit --no-fund "agent-browser@${AGENT_BROWSER_VERSION}"' "$1" &&
+  grep -qF "test \"\$(jq -r '.packages[\"node_modules/agent-browser\"].integrity' \"\$l\")\" = \"\$AGENT_BROWSER_INTEGRITY\"" "$1" &&
+  grep -qF 'test "$(jq -r --arg p "node_modules/@agent-browser/cli-linux-$a-gnu" '"'"'.packages[$p].integrity'"'"' "$l")" = "$s"' "$1" &&
+  grep -qF 'ln -s "../node_modules/@agent-browser/cli-linux-$a-gnu/bin/agent-browser" /opt/agent-browser/bin/agent-browser' "$1" &&
+  grep -qF 'cp -r /opt/agent-browser/node_modules/agent-browser/skills/agent-browser /opt/rex/agent-browser-skills/' "$1" &&
+  grep -qF 'echo "${AGENT_BROWSER_VERSION}" >/opt/rex/agent-browser-skills/VERSION' "$1" &&
+  grep -qF 'test "$(/opt/agent-browser/bin/agent-browser --version)" = "agent-browser ${AGENT_BROWSER_VERSION}"' "$1" &&
+  grep -q '^COPY --chmod=0755 agent-browser.sh /usr/local/bin/agent-browser$' "$1"
+}
+ab_ok "$df" || fail "the image does not pin agent-browser and its native binary with both integrities checked and no install script, or does not install its skill and launcher"
+for e in 's/^ARG AGENT_BROWSER_VERSION=.*/ARG AGENT_BROWSER_VERSION=latest/' '/^ARG AGENT_BROWSER_INTEGRITY_ARM64=/d' 's/ --ignore-scripts / /' \
+    's/= "\$AGENT_BROWSER_INTEGRITY"/= "x"/' 's/'"'"'\.packages\[\$p\]\.integrity'"'"' "\$l")" = "\$s"/'"'"'.packages[$p].integrity'"'"' "$l")" = "$a"/' \
+    's/a=x64 s=\$AGENT_BROWSER_INTEGRITY_AMD64/a=x64 s=$AGENT_BROWSER_INTEGRITY_ARM64/' '/^COPY --chmod=0755 agent-browser.sh /d' \
+    's#>/opt/rex/agent-browser-skills/VERSION#>/opt/rex/agent-browser-skills/V#' 's#cli-linux-\$a-gnu/bin/agent-browser" /opt#cli-linux-$a-musl/bin/agent-browser" /opt#' \
+    '/^ARG AGENT_BROWSER_INTEGRITY=/d' '/^ARG AGENT_BROWSER_INTEGRITY_AMD64=/d' 's#cp -r /opt/agent-browser/node_modules/agent-browser/skills/agent-browser /opt/rex/agent-browser-skills/#true#' \
+    's#test "\$(/opt/agent-browser/bin/agent-browser --version)" = #true "x" = #'; do
+  m="$(mutate "$df" "$e")" || { fail "agent-browser mutant $e is stale"; continue; }
+  ! ab_ok "$m" || fail "agent-browser mutant not caught: $e"
+done
+# The launcher with a stub binary (its fixed path is replaced on a copy) and a stub headless shell.
+ab_launcher_ok() {  # ab_launcher_ok <script>
+  local r="$scratch/abl.$RANDOM" s c; mkdir -p "$r/b/chromium_headless_shell-1/chrome-headless-shell-linux64" "$r/bin"
+  s="$r/b/chromium_headless_shell-1/chrome-headless-shell-linux64/chrome-headless-shell"; printf '#!/bin/sh\n' >"$s"; chmod +x "$s"
+  printf '#!/bin/sh\necho "$AGENT_BROWSER_EXECUTABLE_PATH|$AGENT_BROWSER_SKILLS_DIR|$AGENT_BROWSER_NO_VERSION_CHECK|$AGENT_BROWSER_ARGS|$*"\n' >"$r/bin/ab"; chmod +x "$r/bin/ab"
+  grep -qxF 'exec /opt/agent-browser/bin/agent-browser "$@"' "$1" || return 1
+  c="$r/launcher"; sed "s#^exec /opt/agent-browser/bin/agent-browser #exec $r/bin/ab #" "$1" >"$c"
+  [[ "$(env -u AGENT_BROWSER_EXECUTABLE_PATH -u AGENT_BROWSER_SKILLS_DIR -u AGENT_BROWSER_NO_VERSION_CHECK -u AGENT_BROWSER_ARGS PLAYWRIGHT_BROWSERS_PATH="$r/b" sh "$c" open x 2>/dev/null)" == \
+     "$s|/opt/agent-browser/node_modules/agent-browser/skill-data|1|--no-sandbox|open x" ]] || return 1
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_EXECUTABLE_PATH=/mine AGENT_BROWSER_SKILLS_DIR=/sk AGENT_BROWSER_NO_VERSION_CHECK=0 AGENT_BROWSER_ARGS=--x sh "$c" 2>/dev/null)" == "/mine|/sk|0|--x,--no-sandbox|" ]] || return 1
+  # the caller's own arguments keep --no-sandbox once, and a newline-separated list gets it on a line of its own
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS=--a,--no-sandbox sh "$c" 2>/dev/null | cut -d'|' -f4)" == --a,--no-sandbox ]] || return 1
+  # padding around a comma-separated argument is ignored; an empty value gets the flag; x--no-sandbox is another flag
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS='--a, --no-sandbox ' sh "$c" 2>/dev/null | cut -d'|' -f4)" == '--a, --no-sandbox ' ]] || return 1
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS= sh "$c" 2>/dev/null | cut -d'|' -f4)" == --no-sandbox ]] || return 1
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS=x--no-sandbox sh "$c" 2>/dev/null | cut -d'|' -f4)" == x--no-sandbox,--no-sandbox ]] || return 1
+  # only the whole argument counts: --no-sandbox-foo is another flag
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS=--no-sandbox-foo sh "$c" 2>/dev/null | cut -d'|' -f4)" == --no-sandbox-foo,--no-sandbox ]] || return 1
+  local o; o="$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS=$'--a=1,2\n--b' sh "$c" 2>/dev/null)"; o="${o#*|*|*|}"
+  [[ "${o%|*}" == $'--a=1,2\n--b\n--no-sandbox' ]] || return 1
+  # a caller's own browser needs no headless shell in the image
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/none" AGENT_BROWSER_EXECUTABLE_PATH=/mine sh "$c" 2>/dev/null | cut -d'|' -f1)" == /mine ]] || return 1
+  ! env -u AGENT_BROWSER_EXECUTABLE_PATH PLAYWRIGHT_BROWSERS_PATH="$r/none" sh "$c" >/dev/null 2>"$r/err" && grep -q 'no Chromium headless shell' "$r/err"
+}
+abl="$DIR/image/agent-browser.sh"
+ab_launcher_ok "$abl" || fail "agent-browser.sh does not pass the headless shell, the skill guides and no update check, let a caller's value win, or stop when the shell is missing"
+for e in 's/AGENT_BROWSER_EXECUTABLE_PATH="\$shell"/AGENT_BROWSER_EXECUTABLE_PATH=\/x/' 's#agent-browser/skill-data}#agent-browser/skills}#' \
+    's/AGENT_BROWSER_NO_VERSION_CHECK="\${AGENT_BROWSER_NO_VERSION_CHECK:-1}"/AGENT_BROWSER_NO_VERSION_CHECK=1/' 's/^  \[ -x "\$shell" \] || //' \
+    's/^if \[ -z "\${AGENT_BROWSER_EXECUTABLE_PATH:-}" \]; then/if true; then/' 's/^export AGENT_BROWSER_EXECUTABLE_PATH /export /' \
+    's/ | tr -d [^)]*)/)/'     's/,,) AGENT_BROWSER_ARGS=--no-sandbox ;;/,,) ;;/' 's/^  \*,--no-sandbox,\*) ;;/  *--no-sandbox*) ;;/' \
+    's/AGENT_BROWSER_ARGS,--no-sandbox"/AGENT_BROWSER_ARGS"/' 's/^       \*"\$nl"\*) .*//' 's/^export AGENT_BROWSER_EXECUTABLE_PATH AGENT_BROWSER_ARGS /export AGENT_BROWSER_EXECUTABLE_PATH /' \
+    's#^exec /opt/agent-browser/bin/agent-browser#exec /opt/agent-browser/node_modules/agent-browser/bin/agent-browser.js#'; do
+  m="$(mutate "$abl" "$e")" || { fail "agent-browser.sh mutant $e is stale"; continue; }
+  ! ab_launcher_ok "$m" || fail "agent-browser.sh mutant not caught: $e"
+done
+# rex-browser.sh on a scratch HOME with a stub agent-browser skills folder (and no Playwright skills): the skill reaches the three
+# folders with its own version, a second start does not copy it again, a new version refreshes it, and a developer's own or edited
+# folder is left as it is.
+ab_skill_ok() {  # ab_skill_ok <rex-browser.sh>
+  local r="$scratch/abs.$RANDOM" d ino; mkdir -p "$r/ab/agent-browser" "$r/cl" "$r/home/.kiro/skills/agent-browser" "$r/keep" "$r/nobin"
+  echo "ab skill" >"$r/ab/agent-browser/SKILL.md"; echo 9.1 >"$r/ab/VERSION"
+  echo mine >"$r/home/.kiro/skills/agent-browser/SKILL.md"
+  local run='HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cl" KEEP="$r/keep" TB="$r/none" SK="$r/none" AB_SK="$r/ab" PATH="$r/nobin:$PATH" bash "$1" >/dev/null 2>&1'
+  r="$r" bash -c "$run" _ "$1" || return 1
+  for d in "$r/cl/skills" "$r/home/.agents/skills"; do
+    [[ "$(cat "$d/agent-browser/SKILL.md" 2>/dev/null)" == 'ab skill' && "$(cut -d" " -f1 "$d/agent-browser/.rex-image-skill" 2>/dev/null)" == 9.1 ]] || return 1
+  done
+  [[ "$(cat "$r/home/.kiro/skills/agent-browser/SKILL.md")" == mine && ! -e "$r/home/.kiro/skills/agent-browser/.rex-image-skill" ]] || return 1
+  ino="$(stat -c %i "$r/cl/skills/agent-browser")"; r="$r" bash -c "$run" _ "$1" || return 1
+  [[ "$(stat -c %i "$r/cl/skills/agent-browser")" == "$ino" ]] || return 1
+  echo edited >"$r/home/.agents/skills/agent-browser/SKILL.md"; echo "ab skill 2" >"$r/ab/agent-browser/SKILL.md"; echo 9.2 >"$r/ab/VERSION"
+  r="$r" bash -c "$run" _ "$1" || return 1
+  [[ "$(cat "$r/home/.agents/skills/agent-browser/SKILL.md")" == edited && "$(cat "$r/cl/skills/agent-browser/SKILL.md")" == 'ab skill 2' ]] || return 1
+  [[ "$(cat "$r/home/.kiro/skills/agent-browser/SKILL.md")" == mine && ! -e "$r/cl/skills/playwright-cli" ]] || return 1
+  grep -qF 'SK="${AB_SK:-/opt/rex/agent-browser-skills}" install_skill agent-browser "$d"' "$1"
+}
+ab_skill_ok "$DIR/image/rex-browser.sh" || fail "rex-browser.sh does not install the agent-browser skill for the six CLIs with its own version, copies it again, or changes a developer's own skill"
+for e in 's#SK="\${AB_SK:-/opt/rex/agent-browser-skills}" install_skill agent-browser#install_skill agent-browser#' \
+    's#SK="\${AB_SK:-/opt/rex/agent-browser-skills}"#SK="${AB_SK:-/opt/rex/skills}"#' \
+    '/agent-browser skill, the same way/{n;s# "\$HOME/.agents/skills"; do#; do#}' '/agent-browser skill, the same way/{n;s#"\$CLAUDE_CONFIG_DIR/skills" ##}'; do
+  m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "agent-browser skill mutant $e is stale"; continue; }
+  ! ab_skill_ok "$m" || fail "agent-browser skill mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: agent-browser pinned with both integrities checked and no install script, its launcher on the image's headless shell, its skill installed for the six CLIs without touching a developer's own"
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc
