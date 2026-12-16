@@ -3,10 +3,12 @@
 #   apt packages: gone when the pod is replaced (stop, or suspend and resume): the list is of this pod only.
 #   mise tools:   the list is kept in /workspace/.home; the files are local, so run `mise install` after a resume.
 # Read-only: it installs and removes nothing.
-set -u
+set -uo pipefail
 base="${REX_PKGS_BASELINE:-/opt/rex/apt-manual-baseline.txt}"
 echo "apt packages added since the image (lost when the pod is replaced):"
-added="$(comm -13 "$base" <(apt-mark showmanual | sort))"
+[[ -r "$base" ]] || { echo "rex-pkgs: cannot read $base" >&2; exit 1; }
+now="$(apt-mark showmanual)" || { echo "rex-pkgs: apt-mark failed" >&2; exit 1; }
+added="$(comm -13 "$base" <(sort <<<"$now"))"
 if [[ -n "$added" ]]; then sed 's/^/  /' <<<"$added"; else echo "  none"; fi
 echo
 echo "mise tools you added, from ${MISE_GLOBAL_CONFIG_FILE:-$HOME/.config/mise/config.toml} (the list is kept; mise install fetches the files):"

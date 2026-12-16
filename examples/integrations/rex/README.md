@@ -304,7 +304,7 @@ have, the choices below go from the one that keeps the most to the one that keep
    the installed files do not, so after a resume run `mise install` once, which fetches everything the record lists
    (three tools, 9 s). The files could be kept on S3 Files too (`MISE_DATA_DIR=/workspace/.home/mise`), and that works, but
    S3 Files is slow for many small files: Go 1.26.0 (14,986 files) took 420 s there, Node.js 22.12.0 (4,884 files) 281 s, and a
-   single-binary tool (hyperfine) 4 s. The image's own tools stay in `/opt/mise`, read-only, and mise finds them there
+   single-binary tool (hyperfine) 4 s. The image's own tools stay in `/opt/mise`, read-only to `rex` (root can change them, until the pod is replaced), and mise finds them there
    (`MISE_SHARED_INSTALL_DIRS`), so `mise ls` shows the image's versions marked `(shared)` beside yours. A tool the
    image has is chosen by version in that config: `mise use -g go@1.26.0` makes `go` that version in every shell,
    and removing the line brings the image's back.
@@ -1512,10 +1512,11 @@ it), and outbound ports other than 443.
   state when it gets SIGTERM; see [Limitation: Rex state on S3 Files](#limitation-rex-state-on-s3-files).
 - **This blueprint does not restrict where the pod can connect.** It has a network, so it
   reaches what any pod on the cluster reaches: package registries and anything else. It has no
-  AWS credentials, so a call to an AWS API from the pod is not signed. To restrict where it
+  Pod Identity association and no service account token, so the blueprint gives it no AWS role. To restrict where it
   connects, see the [network policy](../../isolation/network-policy/README.md) blueprint.
 - **The developer can use `sudo`, and what that installs is temporary.** `sudo apt-get install` writes the pod's own local disk, so
-  the package is gone after `stop.sh` and `start.sh` or `suspend.sh` and `resume.sh`; `mise install` and `mise use -g` are kept.
+  the package is gone after `stop.sh` and `start.sh` or `suspend.sh` and `resume.sh`; for mise the list of tools (`mise use -g`)
+  is kept and `mise install` fetches the tools again.
   See [Installing software](#installing-software) for what the pod gives up to allow it.
 - **The Docker daemon is privileged inside the sandbox.** A privileged container in the pod has
   the whole guest: the developer's container, its files and its credentials. It does not reach

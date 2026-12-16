@@ -817,9 +817,10 @@ for e in 's#^ENV MISE_DATA_DIR=/cache/mise-data \\#ENV MISE_DATA_DIR=/opt/mise \
 done
 m="$(mutate "$ep" '/^mkdir -p "\$KEEP\/config\/mise"/d')" && { ! mise_ok "$df" "$m" || fail "mise mutant not caught: the config folder is not made"; } || fail "mise entrypoint mutant is stale"
 # The entrypoint carries on without a global mise config that mise cannot read, and leaves the file as it is.
-mise_fallback_ok() { grep -qF 'export MISE_GLOBAL_CONFIG_FILE="$HOME/.mise-config-ignored.toml"' "$1" && grep -qF 'if [[ ! -s "$HOME/.rex-pod-env" ]]; then' "$1"; }
+mise_fallback_ok() { grep -qF 'export MISE_GLOBAL_CONFIG_FILE="$HOME/.mise-config-ignored.toml"' "$1" && grep -qF 'if [[ ! -s "$HOME/.rex-pod-env" ]]; then' "$1" &&
+  awk '/export MISE_GLOBAL_CONFIG_FILE="\$HOME\/.mise-config-ignored.toml"/{x=NR} /^  mise env -s bash >"\$HOME\/.rex-pod-env" \|\| log /{y=NR} END{exit !(x && y == x + 1)}' "$1"; }
 mise_fallback_ok "$ep" || fail "the entrypoint does not fall back to no global mise config when mise cannot read it"
-for e in 's#export MISE_GLOBAL_CONFIG_FILE="\$HOME/.mise-config-ignored.toml"#true#' 's#^if \[\[ ! -s "\$HOME/.rex-pod-env" \]\]; then#if false; then#'; do
+for e in 's#export MISE_GLOBAL_CONFIG_FILE="\$HOME/.mise-config-ignored.toml"#true#' 's#^if \[\[ ! -s "\$HOME/.rex-pod-env" \]\]; then#if false; then#' '/^  mise env -s bash >"\$HOME\/.rex-pod-env" || log /d'; do
   m="$(mutate "$ep" "$e")" || { fail "mise fallback mutant $e is stale"; continue; }
   ! mise_fallback_ok "$m" || fail "mise fallback mutant not caught: $e"
 done
@@ -831,10 +832,12 @@ pkgs_ok() {  # pkgs_ok <rex-pkgs.sh>
   out="$(PATH="$r/bin:$PATH" REX_PKGS_BASELINE="$r/base" MISE_GLOBAL_CONFIG_FILE="$r/cfg" bash "$1" 2>&1)" || return 1
   grep -qx '  b' <<<"$out" && ! grep -qx '  a' <<<"$out" && grep -qx '  hyperfine = "1.19.0"' <<<"$out" && ! grep -qE 's3cret|TOKEN_X|yes = true' <<<"$out" || return 1
   out="$(PATH="$r/bin:$PATH" REX_PKGS_BASELINE="$r/base" MISE_GLOBAL_CONFIG_FILE="$r/none" bash "$1" 2>&1)" || return 1
-  [[ "$(grep -c '^  none$' <<<"$out")" == 1 ]]
+  [[ "$(grep -c '^  none$' <<<"$out")" == 1 ]] || return 1
+  # an unreadable baseline is an error, not "none"
+  ! PATH="$r/bin:$PATH" REX_PKGS_BASELINE="$r/missing" MISE_GLOBAL_CONFIG_FILE="$r/none" bash "$1" >/dev/null 2>&1
 }
 pkgs_ok "$DIR/image/rex-pkgs.sh" || fail "rex-pkgs does not list the added apt packages and only the [tools] lines of the mise config"
-for e in 's#comm -13 "\$base"#comm -12 "$base"#' 's#t = (\$0 ~ /\^\\\[tools\\\]\[\[:space:\]\]\*\$/)#t = 1#'; do
+for e in 's#comm -13 "\$base"#comm -12 "$base"#' 's#t = (\$0 ~ /\^\\\[tools\\\]\[\[:space:\]\]\*\$/)#t = 1#' '/^\[\[ -r "\$base" \]\] ||/d'; do
   m="$(mutate "$DIR/image/rex-pkgs.sh" "$e")" || { fail "rex-pkgs mutant $e is stale"; continue; }
   ! pkgs_ok "$m" || fail "rex-pkgs mutant not caught: $e"
 done
