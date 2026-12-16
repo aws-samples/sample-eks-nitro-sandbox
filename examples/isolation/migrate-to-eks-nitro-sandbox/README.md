@@ -231,8 +231,8 @@ docker inspect --format '{{index .RepoDigests 0}}' "$TR_REPO:v1" "$LT_REPO:v1"
 ```
 
 In `manifests/base/kustomization.yaml`, under `images:`, set `newName` of each entry to its repository
-and `digest` to its digest. Keep `name` as it is, because it must match the image name in the manifests.
-The pods pull by digest, so a tag that moves cannot change what runs.
+and `digest` to its digest. Keep `name` as it is, because it must match the image name in the manifests. The pods
+pull by digest.
 
 ## Source phase one: Kata Containers
 
@@ -372,7 +372,60 @@ Before the first `fio` command, `disk_test.py run` saves the live objects of the
 default 3000 IOPS and 125 MiB/s. The record below shows what the volume has, which can differ from what the
 StorageClass asks for.
 
-TODO: output from the fresh run (volume record, one block per runtime)
+```text
+== kata-qemu
+StorageClass migrate-nitro-gp3-addon (provisioner ebs.csi.aws.com): encrypted: "true", iops: "3000", throughput: "125", type: gp3
+PVC request: storage: 20Gi
+aws ec2 describe-volumes:
+[
+    {
+        "VolumeId": "vol-<id>",
+        "VolumeType": "gp3",
+        "Size": 20,
+        "Iops": 3000,
+        "Throughput": 125
+    }
+]
+aws ec2 describe-volumes-modifications:
+aws: [ERROR]: An error occurred (InvalidVolumeModification.NotFound) when calling the DescribeVolumesModifications operation: Modification for volume 'vol-<id>' does not exist.
+/data in the pod: none /data virtiofs rw,relatime 0 0
+== gvisor
+StorageClass migrate-nitro-gp3-addon (provisioner ebs.csi.aws.com): encrypted: "true", iops: "3000", throughput: "125", type: gp3
+PVC request: storage: 20Gi
+aws ec2 describe-volumes:
+[
+    {
+        "VolumeId": "vol-<id>",
+        "VolumeType": "gp3",
+        "Size": 20,
+        "Iops": 3000,
+        "Throughput": 125
+    }
+]
+aws ec2 describe-volumes-modifications:
+aws: [ERROR]: An error occurred (InvalidVolumeModification.NotFound) when calling the DescribeVolumesModifications operation: Modification for volume 'vol-<id>' does not exist.
+/data in the pod: none /data 9p rw,trans=fd,rfdno=45,wfdno=45,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs 0 0
+== nitro-sandbox
+StorageClass migrate-nitro-gp3-auto (provisioner ebs.csi.eks.amazonaws.com): encrypted: "true", iops: "3000", throughput: "125", type: gp3
+PVC request: storage: 20Gi
+aws ec2 describe-volumes:
+[
+    {
+        "VolumeId": "vol-<id>",
+        "VolumeType": "gp3",
+        "Size": 20,
+        "Iops": 3000,
+        "Throughput": 125
+    }
+]
+aws ec2 describe-volumes-modifications:
+aws: [ERROR]: An error occurred (InvalidVolumeModification.NotFound) when calling the DescribeVolumesModifications operation: Modification for volume 'vol-<id>' does not exist.
+/data in the pod: /dev/vdd /data ext4 rw,context="system_u:object_r:data_t:s0:c21,c805",relatime 0 0
+```
+
+Output from the fresh run on December 15, 2026, assembled from the files that `disk_test.py run` saved, with the volume IDs replaced by `vol-<id>`.
+
+Nothing extra was provisioned. Each volume is gp3, 20 GiB, with the gp3 default of 3,000 IOPS and 125 MiB/s. `describe-volumes-modifications` finds no change to any volume. Kata and gVisor mount the volume in the pod through the host (`virtiofs` and `9p`). The Nitro sandbox pod sees it as the block device `/dev/vdd`.
 
 Each run first records whether the pod starts and the volume mounts, and what the guest sees.
 It then runs reads and writes with 4 KiB, 1 MiB and 64 MiB blocks, with and without `fsync`,
