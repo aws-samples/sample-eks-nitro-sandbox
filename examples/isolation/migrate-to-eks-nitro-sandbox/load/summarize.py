@@ -7,7 +7,8 @@
     comparison.csv   one row per neighbour level and script: the three phases side by side
 
 Latency is in milliseconds. Lower is better in both tables. The tables hold p50 and p99.
-Every row shows n, the number of samples behind it. A p99 is written only where n is 100 or more, and is n/a otherwise.
+Every row shows n, the number of samples behind it. A p99 is written only where n is 100
+or more, and is n/a otherwise.
 Only successful responses (HTTP 200) count as samples; failed ones are in the "failed" column.
 """
 
