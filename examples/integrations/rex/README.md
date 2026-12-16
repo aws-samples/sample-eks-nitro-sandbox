@@ -606,8 +606,10 @@ loopback only.
 The launcher starts Chromium with `--no-sandbox`, added to any `AGENT_BROWSER_ARGS` you set, because Chromium's
 own sandbox needs unprivileged user namespaces or a setuid helper and the pod has neither. Playwright starts its
 Chromium the same way. That removes the isolation between the browser and the rest of the pod: a page that
-compromised the browser could read what your user in the pod can. The Nitro sandbox keeps it inside the pod,
-not away from your files in it, so open pages you do not trust in a pod that holds nothing you would mind losing. agent-browser and `playwright-cli` run side by side, each with its own
+compromised the browser could use what your user in the pod can, including its files, its network access and
+any credentials in it. The Nitro sandbox separates the pod from the node and from other pods, not the browser
+from the rest of the pod. Open pages you do not trust in a pod that holds no credentials or files you would mind
+losing. agent-browser and `playwright-cli` run side by side, each with its own
 browser.
 
 ```text
