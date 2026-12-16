@@ -171,9 +171,13 @@ codex_case_ok() {  # codex_case_ok <rex-browser.sh>
     { echo 'x = 1'; printf 'note = %s\n%s%s\n' "$q" "${blk#$'\n'}" "$q"; } >"$h/config.toml"
     before="$(sha256sum <"$h/config.toml")"; run_browser "$1"; [[ "$(sha256sum <"$h/config.toml")" == "$before" ]] || return 1
   done
+  for q in '"""' "'''"; do   # a comment holding the delimiter must not cancel a real opener
+    { echo "# $q"; printf 'note = %s\n%s%s\n' "$q" "${blk#$'\n'}" "$q"; } >"$h/config.toml"
+    before="$(sha256sum <"$h/config.toml")"; run_browser "$1"; [[ "$(sha256sum <"$h/config.toml")" == "$before" ]] || return 1
+  done
 }
 codex_case_ok "$DIR/image/rex-browser.sh" || fail "rex-browser.sh mishandled Codex's config.toml: a link, a file with a NUL byte, or a block inside a multi-line string"
-for e in 's/ && "\$(LC_ALL=C; echo \${#txt})" == "\$(wc -c <"\$codex_cfg")"//' 's/ % 2 == 0 && ( (\${#before} - \${#q2}) \/ 3 ) % 2 == 0 ))/ % 2 == 0 ))/' \
+for e in 's/ && "\$(LC_ALL=C; echo \${#txt})" == "\$(wc -c <"\$codex_cfg")"//' 's/ \&\& "\$before" != \*"'"'''"'"\*//' 's/^    if \[\[ "\$before" != .*; then$/    if true; then/' \
     's/^codex_cfg="\$(readlink -f "\${HOME:?}\/.codex\/config.toml" 2>\/dev\/null)"/codex_cfg="$HOME\/.codex\/config.toml"/'; do
   m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "rex-browser.sh Codex mutant $e is stale"; continue; }
   ! codex_case_ok "$m" || fail "rex-browser.sh Codex mutant not caught: $e"
