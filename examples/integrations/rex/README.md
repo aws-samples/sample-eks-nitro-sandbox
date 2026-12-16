@@ -146,7 +146,7 @@ Playwright's browser is installed in the image, under `/opt/ms-playwright`. The 
 intermediate files to local disk instead of S3 Files. What stays in a project is its own build
 output by design, such as Maven's `target/`, `node_modules/` or a `uv` `.venv`.
 
-What the image has, from [`image/mise.toml`](image/mise.toml): Node.js with npm, pnpm and Yarn Classic (1.22.22, from the npm registry at an exact version), bun, Python with pip, `uv` and pipx (1.21.5), Java
+What the image has, from [`image/mise.toml`](image/mise.toml) (pipx is added by the [`Dockerfile`](image/Dockerfile)): Node.js with npm, pnpm and Yarn Classic (1.22.22, from the npm registry at an exact version), bun, Python with pip, `uv` and pipx (1.21.5), Java
 with Maven and Gradle, Go, and Rust with Cargo. Node.js 26 ships no Corepack, so pnpm and Yarn come from `image/mise.toml`. It has no .NET, Ruby or PHP (not installed, not tested). The sections below say where each tool puts its
 files and what survives a restart; [Dependencies on S3 Files](#dependencies-on-s3-files) has the measurements.
 
@@ -190,7 +190,7 @@ file: the pod's block in `gradle.properties` and its Gradle init script (below).
 | `npm install -g` and `pip install --user` | `~/.local/bin` and `~/.local/lib` (the image sets `npm_config_prefix`; `~/.local/bin` is last on `PATH`) | yes |
 | `bun add -g` | `~/.local/lib/bun-global` and `~/.local/bin` (the image sets `BUN_INSTALL_GLOBAL_DIR` and `BUN_INSTALL_BIN`; the cache is `BUN_INSTALL_CACHE_DIR=/cache/bun`) | yes; a tool installed before a restart ran after it |
 | `yarn global add` | `~/.local/lib/yarn-global` and `~/.local/bin` (the image sets `YARN_GLOBAL_FOLDER`; the cache is `YARN_CACHE_FOLDER=/cache/yarn`) | yes; a tool installed before a restart ran after it |
-| `pipx install` | the venvs in `PIPX_HOME=/workspace/.home/pipx`, the commands in `~/.local/bin` (`PIPX_BIN_DIR`); pipx's logs and `pipx run` cache are in `/cache/pipx` | yes; see [Python tools](#python-tools) |
+| `pipx install` | the venvs in `PIPX_HOME=/workspace/.home/pipx`, the commands in `~/.local/bin` (`PIPX_BIN_DIR`); pipx's logs and `pipx run` cache are links to `/cache/pipx` (unless a folder of that name is already in `PIPX_HOME`) | yes; see [Python tools](#python-tools) |
 | `uv venv` and `uv pip install` in a folder under `/workspace` | the venv, where you put it | yes; see [Python tools](#python-tools) |
 | `go install` and `cargo install` | `~/.local/bin` (the image sets `GOBIN` and `CARGO_INSTALL_ROOT`) | yes, the programs; Cargo's own list of what it installed (`~/.local/.crates.toml`) stays local |
 | `~/.config/gh` (the same folder as `GH_CONFIG_DIR`), `git`, `uv`, `pip` | `~/.config` | yes, links only |
@@ -273,7 +273,7 @@ for `python -m venv`, which runs `ensurepip`. A package with many files is slowe
 Neither pipx nor `uv venv` printed `Too many links` or a hard-link warning. After `suspend.sh` and `resume.sh` (a new pod), `cowsay`
 from pipx and `pyfiglet` from a venv under `/workspace` both ran, while `~/.local/bin/pyfiglet` from `uv tool install` pointed at nothing.
 `pipx` is the image's `/usr/local/bin/pipx`, the release's `pipx.pyz` checked against its SHA-256 at build time. With `PIPX_HOME` set,
-pipx would put its logs and its `pipx run` cache under that folder, on S3 Files, so the entrypoint links those two to `/cache/pipx`.
+pipx would put its logs and its `pipx run` cache under that folder, on S3 Files, so the entrypoint links those two to `/cache/pipx`, unless a folder of that name is already there.
 `PIPX_MAN_DIR` stays at its default, `~/.local/share/man`, on local disk.
 
 A venv's `bin/python` is a symbolic link into `/opt/mise/installs/python/<version>/`, a path of the image. After an image that has

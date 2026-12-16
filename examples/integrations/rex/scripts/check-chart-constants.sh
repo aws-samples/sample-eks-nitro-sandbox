@@ -481,16 +481,21 @@ m="$(sed 's# \&\& chmod 700 "\$KEEP/config/gh"##' <<<"$modblk")"; [[ "$m" != "$m
 # The two folders pipx fills with caches and logs when PIPX_HOME is set are links to /cache, made once and never over a folder that
 # is there. Each condition also runs on a copy with one mistake put in, which must fail.
 pipx_ok() {  # pipx_ok <Dockerfile> <entrypoint>
+  # The download, the check and the version test are one RUN, in this order, and nothing else writes the pipx file.
+  local blk; blk="$(sed -n '/^RUN curl -fsSL -o \/usr\/local\/bin\/pipx /,/^$/p' "$1")"
+  [[ "$blk" == *'releases/download/${PIPX_VERSION}/pipx.pyz"; \
+    echo "$PIPX_SHA256  /usr/local/bin/pipx" | sha256sum -c -; chmod 0755 /usr/local/bin/pipx; \
+    pipx --version | grep -qx "$PIPX_VERSION"'* ]] && [[ "$(grep -c '/usr/local/bin/pipx' "$1")" == 2 ]] &&
   grep -q '^ARG PIPX_VERSION=[0-9][0-9.]*$' "$1" && grep -q '^ARG PIPX_SHA256=[0-9a-f]\{64\}$' "$1" &&
-  grep -qF 'echo "$PIPX_SHA256  /usr/local/bin/pipx" | sha256sum -c -' "$1" && grep -qF 'releases/download/${PIPX_VERSION}/pipx.pyz' "$1" &&
-  grep -qF 'pipx --version | grep -qx "$PIPX_VERSION"' "$1" &&
   grep -q '^    PIPX_HOME=/workspace/.home/pipx \\$' "$1" && grep -q '^    PIPX_BIN_DIR=\$HOME/.local/bin \\$' "$1" &&
   grep -qF '|GH_CONFIG_DIR|PIPX_HOME|PIPX_BIN_DIR)$' "$2" && grep -qF 'for n in bin lib; do persist "local/$n"' "$2"
 }
 pipx_ok "$df" "$ep" || fail "the image does not install a pinned, checked pipx, or PIPX_HOME and PIPX_BIN_DIR are not the kept folders passed to SSH shells"
 ! grep -qE 'pip3? install .*pipx|install-pipx|pipx\.pypa\.io/.*install' "$df" || fail "the Dockerfile installs pipx some other way than the checked pipx.pyz"
 for e in '/^ARG PIPX_SHA256=/d' 's/sha256sum -c -; chmod 0755 \/usr\/local\/bin\/pipx/true; chmod 0755 \/usr\/local\/bin\/pipx/' \
-    's/^ARG PIPX_VERSION=.*/ARG PIPX_VERSION=latest/' 's/^    PIPX_HOME=.*/    PIPX_X=1 \\/' 's#^    PIPX_HOME=.*#    PIPX_HOME=/home/rex/.local/pipx \\#' \
+    's/^ARG PIPX_VERSION=.*/ARG PIPX_VERSION=latest/' '/^    pipx --version | grep/a RUN curl -fsSL -o /usr/local/bin/pipx https://example.invalid/pipx.pyz' \
+    's#^    echo "\$PIPX_SHA256 .*#    true; chmod 0755 /usr/local/bin/pipx; \\#' \
+    's#^    pipx --version | grep -qx "\$PIPX_VERSION"#    pipx --version | grep -qx "$PIPX_VERSION"; cp /dev/null /usr/local/bin/pipx#' 's/^    PIPX_HOME=.*/    PIPX_X=1 \\/' 's#^    PIPX_HOME=.*#    PIPX_HOME=/home/rex/.local/pipx \\#' \
     's/^    PIPX_BIN_DIR=.*/    PIPX_X=2 \\/' 's/^    PIPX_BIN_DIR=.*/    PIPX_BIN_DIR=\/cache\/bin \\/' '/pipx --version | grep/d'; do
   m="$(mutate "$df" "$e")" || { fail "pipx mutant $e is stale"; continue; }
   ! pipx_ok "$m" "$ep" || fail "pipx mutant not caught: $e"
@@ -501,16 +506,20 @@ for e in 's/|PIPX_HOME|PIPX_BIN_DIR)\$/)$/' 's/|PIPX_BIN_DIR)\$/)$/' 's/for n in
 done
 # The block that makes the folders and the links, run twice on a scratch volume: the links point at the scratch /cache, nothing is
 # overwritten when it runs again, and a logs folder the developer's pipx already made on the volume stays a folder with its files.
-pxblk="$(sed -n '/^mkdir -p "\$KEEP\/pipx" /,/^\[\[ -e "\$KEEP\/pipx\/.cache" /p' "$ep")"
+pxblk="$(sed -n '/^mkdir -p "\$KEEP\/pipx"$/,/^fi$/p' "$ep")"
 pipx_links_ok() {  # pipx_links_ok <block>
   local r="$scratch/px.$RANDOM" b; mkdir -p "$r/keep/pipx/logs"; echo old >"$r/keep/pipx/logs/log1"
   b="${1//\/cache\/pipx/$r/cache/pipx}"
   KEEP="$r/keep" bash -c "$b" >/dev/null 2>&1 && KEEP="$r/keep" bash -c "$b" >/dev/null 2>&1 || return 1
   [[ -d "$r/keep/pipx/logs" && ! -L "$r/keep/pipx/logs" && "$(cat "$r/keep/pipx/logs/log1")" == old ]] || return 1
-  [[ "$(readlink "$r/keep/pipx/.cache")" == "$r/cache/pipx/cache" && -d "$r/cache/pipx/cache" && -d "$r/cache/pipx/logs" ]]
+  [[ "$(readlink "$r/keep/pipx/.cache")" == "$r/cache/pipx/cache" && -d "$r/cache/pipx/cache" && -d "$r/cache/pipx/logs" ]] || return 1
+  # /cache/pipx cannot be made (a file is in the way): no link is made, the block still ends 0 and says so
+  local n="$scratch/px.$RANDOM" out; mkdir -p "$n/keep" && : >"$n/blocked"
+  out="$(KEEP="$n/keep" bash -c 'log() { echo "$*"; }; '"${1//\/cache\/pipx/$n/blocked/pipx}" 2>&1)" || return 1
+  [[ ! -e "$n/keep/pipx/logs" && ! -L "$n/keep/pipx/.cache" && "$out" == *"could not make"* ]]
 }
 [[ -n "$pxblk" ]] && pipx_links_ok "$pxblk" || fail "the entrypoint does not link pipx's cache to /cache, or replaced a logs folder that was there"
-for e in 's#ln -s /cache/pipx/cache "\$KEEP/pipx/.cache"#true#' 's#"\$KEEP/pipx/.cache"#"$KEEP/pipx/cache"#g' \
+for e in 's#ln -s /cache/pipx/cache "\$KEEP/pipx/.cache"#true#' 's#^if mkdir -p /cache/pipx/logs /cache/pipx/cache; then#if true; then mkdir -p /cache/pipx/logs /cache/pipx/cache;#' 's#"\$KEEP/pipx/.cache"#"$KEEP/pipx/cache"#g' \
     's#\[\[ -e "\$KEEP/pipx/logs" || -L "\$KEEP/pipx/logs" \]\] ||#rm -rf "$KEEP/pipx/logs";#' 's#/cache/pipx/cache#"$KEEP/pipx/cache"#'; do
   m="$(sed "$e" <<<"$pxblk")"; [[ "$m" != "$pxblk" ]] && bash -n <<<"$m" 2>/dev/null || { fail "pipx links mutant $e is stale or does not parse"; continue; }
   ! pipx_links_ok "$m" || fail "pipx links mutant not caught: $e"

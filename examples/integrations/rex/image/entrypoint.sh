@@ -153,9 +153,13 @@ for n in bin lib; do [[ -e "$KEEP/local/$n/.keep" ]] || : >"$KEEP/local/$n/.keep
 # with pipx persists. With PIPX_HOME set, pipx also puts its logs and its `pipx run` cache under it: both go to /cache, so
 # no cache is on S3 Files. A venv's python is a link into /opt/mise, so after an image with another Python it needs
 # `pipx reinstall-all`.
-mkdir -p "$KEEP/pipx" /cache/pipx/logs /cache/pipx/cache 2>/dev/null || :
-[[ -e "$KEEP/pipx/logs" || -L "$KEEP/pipx/logs" ]] || ln -s /cache/pipx/logs "$KEEP/pipx/logs"   # a folder a developer's pipx already made there stays
-[[ -e "$KEEP/pipx/.cache" || -L "$KEEP/pipx/.cache" ]] || ln -s /cache/pipx/cache "$KEEP/pipx/.cache"
+mkdir -p "$KEEP/pipx"
+if mkdir -p /cache/pipx/logs /cache/pipx/cache; then
+  [[ -e "$KEEP/pipx/logs" || -L "$KEEP/pipx/logs" ]] || ln -s /cache/pipx/logs "$KEEP/pipx/logs"   # a folder a developer's pipx already made there stays
+  [[ -e "$KEEP/pipx/.cache" || -L "$KEEP/pipx/.cache" ]] || ln -s /cache/pipx/cache "$KEEP/pipx/.cache"
+else
+  log "could not make /cache/pipx: pipx keeps its logs and cache in $KEEP/pipx"
+fi
 persist ssh "$HOME/.ssh" 700                                    # known_hosts, the developer's keys; the pod's keys are in /data and /etc/rex
 chmod 700 "$KEEP/ssh" 2>/dev/null
 persist_file dotfiles/bashrc "$HOME/.bashrc"
