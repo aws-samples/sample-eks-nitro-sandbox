@@ -1,0 +1,11 @@
+#!/bin/sh
+# /usr/local/bin/agent-browser: the agent-browser CLI the agent-browser skill tells a coding CLI to run. It runs the
+# native binary from the pinned package with the image's Chromium headless shell, so agent-browser never needs
+# `agent-browser install` (Chrome for Testing) in the pod, the skill guides that ship with that version
+# (`agent-browser skills get core`), and no update check. A value the caller already set wins.
+shell="$(ls -d "${PLAYWRIGHT_BROWSERS_PATH:-/opt/ms-playwright}"/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell | tail -1)"
+[ -x "$shell" ] || { echo "agent-browser: no Chromium headless shell under ${PLAYWRIGHT_BROWSERS_PATH:-/opt/ms-playwright}" >&2; exit 1; }
+export AGENT_BROWSER_EXECUTABLE_PATH="${AGENT_BROWSER_EXECUTABLE_PATH:-$shell}" \
+       AGENT_BROWSER_SKILLS_DIR="${AGENT_BROWSER_SKILLS_DIR:-/opt/agent-browser/node_modules/agent-browser/skill-data}" \
+       AGENT_BROWSER_NO_VERSION_CHECK="${AGENT_BROWSER_NO_VERSION_CHECK:-1}"
+exec /opt/agent-browser/bin/agent-browser "$@"

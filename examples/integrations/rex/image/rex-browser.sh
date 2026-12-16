@@ -97,6 +97,10 @@ install_skill() {  # install_skill <name> <skills folder>
 for d in "$CLAUDE_CONFIG_DIR/skills" "$HOME/.kiro/skills" "$HOME/.agents/skills"; do
   for s in playwright-cli playwright-trace; do install_skill "$s" "$d"; done
 done
+# The agent-browser skill, the same way, from its own folder in the image with its own version (agent-browser's).
+for d in "$CLAUDE_CONFIG_DIR/skills" "$HOME/.kiro/skills" "$HOME/.agents/skills"; do
+  SK="${AB_SK:-/opt/rex/agent-browser-skills}" install_skill agent-browser "$d"
+done
 # `rex skill setup` has no Kiro CLI target, so its copy of the Rex skill goes to Kiro CLI's folder. Oh My Pi
 # reads ~/.agents/skills.
 [[ -d "$HOME/.agents/skills/rex" ]] && copy_skill "$HOME/.agents/skills/rex" "$HOME/.kiro/skills/rex"

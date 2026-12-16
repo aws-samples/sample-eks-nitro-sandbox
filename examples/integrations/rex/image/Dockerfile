@@ -41,6 +41,13 @@ ARG PLAYWRIGHT_CLI_INTEGRITY=sha512-8MtcuWmPapsavTuDiT1Es1f4IQmxKPUoUIhyutUjVNfz
 # image's Python through its `#!/usr/bin/env python3` line.
 ARG PIPX_VERSION=1.21.5
 ARG PIPX_SHA256=e9e7b6e179824caac1cc97210d357f1d65a4bb697d0c1d934bda3d0a418a1655
+# agent-browser (github.com/vercel-labs/agent-browser): the npm package (skill and skill guides) and the
+# platform package that holds its native binary. The integrities are the registry's dist.integrity for these
+# versions, checked after install against the ones npm recorded.
+ARG AGENT_BROWSER_VERSION=0.45.1
+ARG AGENT_BROWSER_INTEGRITY=sha512-Uqhols+f/lDzeUCIfbqlAFuDg2i0BoPRLruFN+hoXJVsGENUVfB77Cgs0MI5WgtqIw3Jp+dWFqsgsI+MyaM/6Q==
+ARG AGENT_BROWSER_INTEGRITY_AMD64=sha512-Qx8QtvN/t893L5IlOCPhM5N36k0687ER++Ha+z/80i7k9WiFbEwYM/uPbBuJIRntuoc6mHI5TSxeBNFm4RaQvA==
+ARG AGENT_BROWSER_INTEGRITY_ARM64=sha512-9vX0bkQ/HbkJ5fkt/i2Yie2wM8uKZLE2jMn8PhhQwh/J8hTdSJu6yCmmmha2KJFHbefGtAfTu/AYk+8eN4T56A==
 ARG DOCKER_VERSION=29.9.2
 ARG BUILDX_VERSION=0.39.1
 # Docker's release key (https://docs.docker.com/engine/install/debian/)
@@ -190,6 +197,27 @@ RUN case "$TARGETARCH" in amd64) a=x64 s=$TB_SHA256_AMD64 ;; arm64) a=arm64 s=$T
 # browser in a new Rex pane, which gets the server's environment, not the caller's.
 ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1
 
+# agent-browser, a native CLI that drives Chromium over the DevTools protocol, and its skill. npm runs no install
+# script (--ignore-scripts): the package's postinstall can download the binary from the GitHub release, and here
+# the binary comes from the platform package, whose integrity is checked like the main package's. The launcher
+# /usr/local/bin/agent-browser gives it the headless shell above, so `agent-browser install` (Chrome for Testing)
+# is never needed. The skill is the package's discovery stub, which sends the agent to `agent-browser skills get
+# core`, served from the package's skill-data at this version; rex-browser.sh installs it at start.
+RUN case "$TARGETARCH" in amd64) a=x64 s=$AGENT_BROWSER_INTEGRITY_AMD64 ;; arm64) a=arm64 s=$AGENT_BROWSER_INTEGRITY_ARM64 ;; esac; \
+    npm install --prefix /opt/agent-browser --ignore-scripts --no-audit --no-fund "agent-browser@${AGENT_BROWSER_VERSION}"; \
+    rm -rf /cache/* /root/.cache /root/.npm; \
+    l=/opt/agent-browser/node_modules/.package-lock.json; \
+    test "$(jq -r '.packages["node_modules/agent-browser"].integrity' "$l")" = "$AGENT_BROWSER_INTEGRITY"; \
+    test "$(jq -r --arg p "node_modules/@agent-browser/cli-linux-$a-gnu" '.packages[$p].integrity' "$l")" = "$s"; \
+    mkdir -p /opt/agent-browser/bin /opt/rex/agent-browser-skills; \
+    ln -s "../node_modules/@agent-browser/cli-linux-$a-gnu/bin/agent-browser" /opt/agent-browser/bin/agent-browser; \
+    chmod 0755 "/opt/agent-browser/node_modules/@agent-browser/cli-linux-$a-gnu/bin/agent-browser"; \
+    cp -r /opt/agent-browser/node_modules/agent-browser/skills/agent-browser /opt/rex/agent-browser-skills/; \
+    echo "${AGENT_BROWSER_VERSION}" >/opt/rex/agent-browser-skills/VERSION; \
+    chmod -R a+rX /opt/agent-browser /opt/rex/agent-browser-skills; \
+    test "$(/opt/agent-browser/bin/agent-browser --version)" = "agent-browser ${AGENT_BROWSER_VERSION}"; \
+    test -f /opt/rex/agent-browser-skills/agent-browser/SKILL.md
+
 # Kiro CLI, pinned, checked against the SHA-256 in its release manifest. It signs in with the
 # developer's own Kiro account, not through Amazon Bedrock.
 RUN case "$TARGETARCH" in amd64) a=x86_64 s=$KIRO_CLI_SHA256_AMD64 ;; arm64) a=aarch64 s=$KIRO_CLI_SHA256_ARM64 ;; esac; \
@@ -225,6 +253,7 @@ COPY --chmod=0755 pw-mcp.sh /opt/rex/pw-mcp
 COPY --chmod=0755 playwright-cli.sh /usr/local/bin/playwright-cli
 COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/
 COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume
+COPY --chmod=0755 agent-browser.sh /usr/local/bin/agent-browser
 COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
 RUN ln -s claude /opt/rex/shims/kiro-cli
 COPY --chmod=0644 gradle/ /opt/rex/gradle/
