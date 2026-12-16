@@ -198,7 +198,7 @@ file: the pod's block in `gradle.properties` and its Gradle init script (below).
 | Maven's `~/.m2/settings.xml` (mirrors, credentials) | a link to `/workspace/.home/m2/settings.xml`; the repository stays in `/cache/m2` (`MAVEN_ARGS`) | yes; Maven read the mirror in the file after a restart |
 | Gradle's `gradle.properties` and `init.d/` | links in `/cache/gradle` to `/workspace/.home/gradle`; the caches stay in `/cache/gradle` | yes; the pod adds its own entries without replacing yours (below) |
 | Tools installed with `uv tool install` | `~/.local/share/uv`, with a link in `~/.local/bin` | no: the tool is on local disk and is gone after a restart, and its link in `~/.local/bin` then points at nothing; install it again, or use pipx or `uv venv` ([Python tools](#python-tools)). Pointing `UV_TOOL_DIR` at S3 Files does not work: `uv` fails with `Too many links` |
-| Tools you install with `mise install` and `mise use -g` | `/workspace/.home/mise` and `/workspace/.home/config/mise/config.toml` (`MISE_DATA_DIR`, `MISE_GLOBAL_CONFIG_FILE`); the image's own tools are in `/opt/mise`, read-only | yes ([Installing software](#installing-software)) |
+| Tools you install with `mise install` and `mise use -g` | the files in `/cache/mise-data` (`MISE_DATA_DIR`), the list in `/workspace/.home/config/mise/config.toml` (`MISE_GLOBAL_CONFIG_FILE`); the image's own tools are in `/opt/mise`, read-only | the list yes, the files no: `mise install` fetches them again ([Installing software](#installing-software)) |
 | Packages you install with `sudo apt-get install` | `/usr`, `/etc`, `/var` of the pod | no: gone when the pod is replaced; ask the admin to add them to the image |
 | Everything else in `~/.config`, `~/.local/share` and `~/.local/state` | `~/` | no |
 | Kiro CLI's workspace trust, the gateway provider settings, the Rex entries | generated | written again at every start |
@@ -299,8 +299,12 @@ have, the choices below go from the one that keeps the most to the one that keep
    `cargo install`, `bun add -g`): installed under `~/.local`, kept on S3 Files, no root
    ([What persists](#what-persists-and-what-does-not)).
 3. **A tool or runtime version mise knows** (`mise use -g hyperfine@1.19.0`, `mise install go@1.26.0`):
-   installed in `/workspace/.home/mise` and recorded in `/workspace/.home/config/mise/config.toml`, so it is there after a suspend
-   and resume. The image's own tools stay in `/opt/mise`, read-only, and mise finds them there
+   installed in `/cache/mise-data` (local disk, a Go install took 1 s) and recorded in
+   `/workspace/.home/config/mise/config.toml`. The record is on S3 Files and stays after a suspend and resume;
+   the installed files do not, so after a resume run `mise install` once, which fetches everything the record lists
+   (three tools, 9 s). The files could be kept on S3 Files too (`MISE_DATA_DIR=/workspace/.home/mise`), and that works, but
+   S3 Files is slow for many small files: Go 1.26.0 (14,986 files) took 420 s there, Node.js 22.12.0 (4,884 files) 281 s, and a
+   single-binary tool (hyperfine) 4 s. The image's own tools stay in `/opt/mise`, read-only, and mise finds them there
    (`MISE_SHARED_INSTALL_DIRS`), so `mise ls` shows the image's versions marked `(shared)` beside yours. A tool the
    image has is chosen by version in that config: `mise use -g go@1.26.0` makes `go` that version in every shell,
    and removing the line brings the image's back.
@@ -364,7 +368,7 @@ have, the choices below go from the one that keeps the most to the one that keep
 | What | Where | After `stop.sh`/`start.sh` or `suspend.sh`/`resume.sh` |
 |---|---|---|
 | `sudo apt-get install` | `/usr`, `/etc`, `/var` of the pod | gone |
-| `mise install`, `mise use -g` | `/workspace/.home/mise`, `/workspace/.home/config/mise/config.toml` | kept |
+| `mise install`, `mise use -g` | the tools in `/cache/mise-data` (local), the list in `/workspace/.home/config/mise/config.toml` | the list is kept; run `mise install` to fetch the tools again |
 | `npm -g`, `pipx`, `go install`, `cargo install`, `bun add -g` | `~/.local` on S3 Files | kept |
 
 To see what you added, run `rex-pkgs`. To make it permanent, give the admin the apt names and the mise lines it prints:

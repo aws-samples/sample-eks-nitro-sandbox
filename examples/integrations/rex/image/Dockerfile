@@ -274,15 +274,19 @@ COPY --chmod=0644 gradle/ /opt/rex/gradle/
 # local disk, because omp makes a hard link there and S3 Files does not support hard links.
 ENV HOME=/home/rex
 # What a developer installs with mise (`mise install`, `mise use -g`). The image's tools stay in /opt/mise,
-# read-only, and mise finds them through MISE_SHARED_INSTALL_DIRS; the developer's own installs, shims and
-# global config are written under /workspace/.home, on S3 Files, so they stay after a suspend and resume.
+# read-only, and mise finds them through MISE_SHARED_INSTALL_DIRS. The developer's installs and shims go to
+# /cache/mise-data, local disk: on S3 Files a Go install took 420 s and a Node.js install 281 s (many small
+# files), against 1 s on local disk. The global config, the list of what they chose, is on S3 Files and
+# stays after a suspend and resume; `mise install` then fetches the tools again (9 s for three).
+# shortcut: installs are local and temporary, like apt packages; point MISE_DATA_DIR at /workspace/.home/mise
+# to keep the files too, and wait for the first install of a large runtime.
 # The developer's shims come after the image's, so a tool the image has is not replaced by one of the same
 # name (a version is chosen in the config, which the image's shims read). Set after the last `mise` step of
 # the build, which installs into /opt/mise.
-ENV MISE_DATA_DIR=/workspace/.home/mise \
+ENV MISE_DATA_DIR=/cache/mise-data \
     MISE_SHARED_INSTALL_DIRS=/opt/mise/installs \
     MISE_GLOBAL_CONFIG_FILE=/workspace/.home/config/mise/config.toml \
-    PATH=/opt/mise/shims:/workspace/.home/mise/shims:/opt/rustup-cargo/bin:/cache/go/bin:/cache/cargo/bin:/usr/local/bin:/usr/bin:/bin
+    PATH=/opt/mise/shims:/cache/mise-data/shims:/opt/rustup-cargo/bin:/cache/go/bin:/cache/cargo/bin:/usr/local/bin:/usr/bin:/bin
 # A second ENV, because one ENV instruction cannot read a value it sets. The chart's home constant
 # (charts/rex-developer/templates/_helpers.tpl, "rex.home") must equal HOME above.
 ENV REX_CONFIG=/opt/rex/init.lua \
