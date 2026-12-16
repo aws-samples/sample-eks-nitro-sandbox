@@ -756,16 +756,16 @@ seconds. The other cells hold names, so no unit applies. No level applies.
 The load driver, the summary script and the app are Python 3.12 with the standard library
 only. The Python code runs `sh -c` with fixed strings, and it passes each value as an argument.
 The only shell script outside the app image is `scripts/migrate.sh`.
-`ruff.toml` and `mypy.ini` hold the settings. `mypy` runs in strict mode. These three commands
+`ruff.toml` and `mypy.ini` hold the settings. `mypy` runs in strict mode. The commands name the tool versions that the sample was tested with, `ruff` 0.17.7 and `mypy` 2.5.0. These three commands
 pass:
 
 ```bash
-uvx ruff format --check app load
-uvx mypy
+uvx ruff@0.17.7 format --check app load
+uvx mypy@2.5.0
 python3.12 -m unittest discover -s load
 ```
 
-`uvx ruff check app load` prints three `S603` findings, one for each `subprocess` call in
+`uvx ruff@0.17.7 check app load` prints three `S603` findings, one for each `subprocess` call in
 `app/server.py` (line 78) and `load/bench.py` (lines 74 and 89). Ruff reports `S603` for any call
 whose argument list holds a value that is not a literal, such as a variable. Each of these calls passes a list, starts no
 shell and names an absolute path (`/usr/bin/env` or `/bin/sh`). The values in the list come from fixed
@@ -1054,6 +1054,7 @@ Table note: the rows group the actions of the policy above. The cells hold actio
 | `hey` | 0.1.4 |
 | `stress-ng` | 0.18.08 |
 | `iperf3`, `fio` | 3.19.1, 3.39 |
+| `ruff`, `mypy` (run with `uvx`) | 0.17.7, 2.5.0 |
 | `eks-pod-identity-agent` add-on | `v1.4.1-eksbuild.3` (`pod_identity_agent_version` in `terraform/variables.tf`) |
 | `aws-ebs-csi-driver` add-on | `v1.69.0-eksbuild.1` (`ebs_csi_driver_version` in `terraform/variables.tf`) |
 
