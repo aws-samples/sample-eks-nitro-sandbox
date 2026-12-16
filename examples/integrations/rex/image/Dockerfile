@@ -249,6 +249,10 @@ RUN rm -f /etc/machine-id; ln -s /data/machine-id /etc/machine-id
 # Each login shell (each Rex pane, an SSH login) reads this: the tools' PATH.
 COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 
+# The apt packages the image has (the ones chosen, not their dependencies): rex-pkgs lists what a developer's
+# `sudo apt install` adds to them. Written last among the apt steps.
+RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt
+COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs
 COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh rex-browser.sh /opt/rex/
 COPY --chmod=0755 playwright-cli.sh /usr/local/bin/playwright-cli
 COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/

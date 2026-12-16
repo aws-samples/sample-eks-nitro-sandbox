@@ -749,13 +749,15 @@ ubuntu_ok() {  # ubuntu_ok <Dockerfile>
   grep -qE 'jq tmux locales sudo; \\$' "$1" &&
   grep -qE '^RUN userdel -r ubuntu; groupdel ubuntu 2>/dev/null \|\| true; \\$' "$1" &&
   awk '/userdel -r ubuntu/{u=NR} /groupadd -g 1000 rex/{g=NR} END{exit !(u && g && u < g)}' "$1" &&
-  grep -qF "echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c" "$1"
+  grep -qF "echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c" "$1" &&
+  grep -qx 'RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt' "$1" && grep -qF 'COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs' "$1"
 }
 ubuntu_ok "$df" || fail "the image is not Ubuntu 24.04 pinned by digest with Ubuntu's Docker repository and GTK package, the ubuntu user removed before rex, and a checked sudoers rule for rex"
 for e in 's#^FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:#FROM public.ecr.aws/ubuntu/ubuntu:24.04\n\# @sha256:#' 's#ubuntu/ubuntu:24.04@#ubuntu/ubuntu:latest@#' 's#@sha256:[0-9a-f]\{64\}$#@sha256:abc#' \
     's#linux/ubuntu noble stable#linux/debian bookworm stable#' 's#linux/ubuntu/gpg#linux/debian/gpg#' 's#~ubuntu.24.04~noble"; \\#~debian.12~bookworm"; \\#' 's#libgtk-3-0t64;#libgtk-3-0;#' \
     's# locales sudo; # locales; #' 's#^RUN userdel -r ubuntu; groupdel ubuntu 2>/dev/null || true; \\#RUN true; \\#' \
-    's#NOPASSWD: ALL#ALL#' 's#; chmod 0440 /etc/sudoers.d/rex; visudo -c#; chmod 0440 /etc/sudoers.d/rex#' 's#^FROM \(.*\)$#FROM \1\nFROM scratch#'; do
+    's#NOPASSWD: ALL#ALL#' 's#; chmod 0440 /etc/sudoers.d/rex; visudo -c#; chmod 0440 /etc/sudoers.d/rex#' 's#^FROM \(.*\)$#FROM \1\nFROM scratch#' \
+    's#^RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt#RUN true#' 's#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex#'; do
   m="$(mutate "$df" "$e")" || { fail "ubuntu mutant $e is stale"; continue; }
   ! ubuntu_ok "$m" || fail "ubuntu mutant not caught: $e"
 done

@@ -124,8 +124,8 @@ Each developer has one agent-sandbox `Sandbox`, `rex-<DEVELOPER>`, from
 containers:
 
 - **`rex`**: sshd on port 2222, the Rex server, and the developer's shells and coding CLIs, all
-  as the user `rex` (uid 1000). sshd accepts only the keys in `SSH_PUBLIC_KEY_FILE`, one per
-  line, and refuses passwords, keyboard-interactive login and `root`.
+  as the user `rex` (uid 1000), who may use `sudo` ([Installing software](#installing-software)). sshd accepts only the keys in
+  `SSH_PUBLIC_KEY_FILE`, one per line, and refuses passwords, keyboard-interactive login and `root`.
 - **`dind`**: a Docker daemon, privileged inside the sandbox, on a Unix socket in a volume the
   `rex` container shares, with no TCP listener. The developer, in the `docker` group, uses it
   with the ordinary `docker` CLI. Its data root is an `emptyDir`, so images and build cache last
@@ -198,7 +198,8 @@ file: the pod's block in `gradle.properties` and its Gradle init script (below).
 | Maven's `~/.m2/settings.xml` (mirrors, credentials) | a link to `/workspace/.home/m2/settings.xml`; the repository stays in `/cache/m2` (`MAVEN_ARGS`) | yes; Maven read the mirror in the file after a restart |
 | Gradle's `gradle.properties` and `init.d/` | links in `/cache/gradle` to `/workspace/.home/gradle`; the caches stay in `/cache/gradle` | yes; the pod adds its own entries without replacing yours (below) |
 | Tools installed with `uv tool install` | `~/.local/share/uv`, with a link in `~/.local/bin` | no: the tool is on local disk and is gone after a restart, and its link in `~/.local/bin` then points at nothing; install it again, or use pipx or `uv venv` ([Python tools](#python-tools)). Pointing `UV_TOOL_DIR` at S3 Files does not work: `uv` fails with `Too many links` |
-| Tools installed with `mise use` | `/opt/mise` | no: it is in the image and read-only |
+| Tools you install with `mise install` and `mise use -g` | `/workspace/.home/mise` and `/workspace/.home/config/mise/config.toml` (`MISE_DATA_DIR`, `MISE_GLOBAL_CONFIG_FILE`); the image's own tools are in `/opt/mise`, read-only | yes ([Installing software](#installing-software)) |
+| Packages you install with `sudo apt-get install` | `/usr`, `/etc`, `/var` of the pod | no: gone when the pod is replaced; ask the admin to add them to the image |
 | Everything else in `~/.config`, `~/.local/share` and `~/.local/state` | `~/` | no |
 | Kiro CLI's workspace trust, the gateway provider settings, the Rex entries | generated | written again at every start |
 
@@ -286,6 +287,89 @@ does not exist:
 | `uv venv` | the commands in the venv fail | `uv venv --clear <folder>`, then `uv pip install` again: `--clear` empties the venv, so keep a requirements file (`uv pip freeze > requirements.txt`) | yes |
 Not tested: a real image upgrade (the broken interpreter was simulated, above); pipx's man-page links; a project with tens of thousands of files; `pnpm add -g`; Gradle
 with its daemon.
+
+### Installing software
+
+The image is Ubuntu 24.04 LTS (24.04.5 at the pinned digest). When a developer needs something the image does not
+have, the choices below go from the one that keeps the most to the one that keeps the least:
+
+1. **Is it there already?** `command -v <tool>` and `mise ls`. The image has Go, Python, Java, Rust, Node.js, bun,
+   `gh`, `ripgrep`, `fd`, the Docker CLI, Playwright's Chromium and the coding CLIs.
+2. **A package from a language's package manager** (`npm install -g`, `pipx install`, `go install`,
+   `cargo install`, `bun add -g`): installed under `~/.local`, kept on S3 Files, no root
+   ([What persists](#what-persists-and-what-does-not)).
+3. **A tool or runtime version mise knows** (`mise use -g hyperfine@1.19.0`, `mise install go@1.26.0`):
+   installed in `/workspace/.home/mise` and recorded in `/workspace/.home/config/mise/config.toml`, so it is there after a suspend
+   and resume. The image's own tools stay in `/opt/mise`, read-only, and mise finds them there
+   (`MISE_SHARED_INSTALL_DIRS`), so `mise ls` shows the image's versions marked `(shared)` beside yours. A tool the
+   image has is chosen by version in that config: `mise use -g go@1.26.0` makes `go` that version in every shell,
+   and removing the line brings the image's back.
+4. **A system package** (`sudo apt-get update`, then `sudo apt-get install <package>`): `rex` may use `sudo`
+   without a password, and the pod lets root write the file system. **It is temporary.** The package is on
+   the pod's local disk and is gone when the pod is replaced (`stop.sh` then `start.sh`, or `suspend.sh` then
+   `resume.sh`). Use it to find out whether the package does what you need, then ask the admin to add it
+   to the package list in [`image/Dockerfile`](image/Dockerfile) (and a mise tool to `[tools]` in
+   [`image/mise.toml`](image/mise.toml)) for the next image. `rex-pkgs` lists what this pod has that the image
+   does not: the apt packages you installed (lost with the pod) and the mise lines you added (kept).
+5. **Last resort, a container:** `docker run` talks to the sidecar's Docker daemon, for a tool whose
+   dependencies you would rather not install in the pod.
+
+#### What `sudo` is, and what it is not
+
+- **What the pod changed.** The `rex` container used to run with no way to become root: a read-only root file
+  system, all capabilities dropped and `allowPrivilegeEscalation: false`. To make `sudo apt install` work it now has
+  `allowPrivilegeEscalation: true` (`sudo` is a setuid program, and the kernel flag "no new privileges" stops it:
+  `The "no new privileges" flag is set, which prevents sudo from running as root`), a writable root file system
+  (`dpkg` writes `/usr`, `/etc` and `/var`), and six capabilities added back. Everything else is unchanged:
+  the container still starts as uid 1000 (`runAsNonRoot: true`), and no other capability is added.
+- **The six capabilities were measured, not guessed.** In a container with the pod's flags, `sudo apt-get install` of a
+  few packages (one with a service user, one that sets a file capability, `man-db` and `iputils-ping`)
+  was run with all of them, then with each one left out:
+
+  | Capability | What fails without it |
+  |---|---|
+  | `SETUID`, `SETGID` | `sudo` itself: `setresuid ... Operation not permitted`, `unable to change to root gid` |
+  | `CHOWN` | `dpkg`: `error setting ownership of '/var/cache/man.dpkg-new'`, install exits 100 |
+  | `FOWNER` | `dpkg`: `error setting permissions of '/var/cache/man.dpkg-new'`, install exits 100 |
+  | `DAC_OVERRIDE` | `apt-get update` fails (`provides only weak security information`): it cannot read its own downloaded lists |
+  | `AUDIT_WRITE` | only a warning, `sudo: unable to send audit message`, on every `sudo` command |
+
+  `SETFCAP` and `FSETID` were tried and left out: with `SETFCAP`, `dpkg` writes a file capability on `ping` that the
+  container's capability bounding set does not allow, and `ping` stops working (`Operation not permitted` on exec);
+  without it `dpkg` prints one warning and `ping` works. The Docker default set also holds `NET_RAW`, `KILL`,
+  `SYS_CHROOT`, `MKNOD` and others, which this pod does not add.
+- **Why the whole root is writable, not a few folders.** `dpkg` writes under `/usr`, `/etc`, `/var` and `/lib`,
+  so a read-only root with `emptyDir` volumes would need `/usr` (1.5 GB in this image) copied into a volume at every start (3.9 s
+  to copy into memory in a container; it was not built). That leaves only `/opt` (the image's tools,
+  4.1 GB) read-only, which does not stop a root user from changing what runs in their own pod, so the blueprint takes the
+  simpler form: the writable layer is the pod's own and is gone with the pod.
+- **Why `NOPASSWD: ALL` and not a rule for `apt` only.** A rule that allows only `/usr/bin/apt-get`, `apt` and
+  `dpkg` was tried: `sudo sh` is refused, but `sudo apt-get -o APT::Update::Pre-Invoke::="<command>" update` runs
+  any command as root, and so does any package's install script. A narrower rule would look like a limit and not be one,
+  so the sudoers file is `rex ALL=(ALL:ALL) NOPASSWD: ALL` and the README says it.
+- **What this changes about who can do what.** The pod's isolation is the Nitro sandbox
+  (`runtimeClassName: isolated-sandbox`): root here is root inside the sandbox's own guest kernel, not on the node.
+  What changed is *inside* the pod. Anyone whose key is in `SSH_PUBLIC_KEY_FILE`, and every coding CLI that runs as `rex`,
+  can now run `sudo`: they can install packages, change anything on the pod's local disk (including `/opt/rex` and
+  the image's tools, for as long as the pod lives) and read and write any file in the pod. They could already do all of that to
+  the workspace, the Rex state and the coding CLIs' sessions, as the same user. **A coding CLI can run `sudo` as well,
+  without being asked for a password, so approve its shell commands as you would for any command that can change the system.**
+- **What did not change.** The pod has no AWS role (no Pod Identity association, no service account token), so root
+  has no AWS credentials. The volume on `/workspace` is an S3 Files access point that fixes the identity at uid and gid 1000, so
+  a file written as root there belongs to 1000 (shown in the run below). The pod's network is as before. The Docker group
+  was already equivalent to root inside the sandbox.
+
+#### Where an install goes, and how long it lasts
+
+| What | Where | After `stop.sh`/`start.sh` or `suspend.sh`/`resume.sh` |
+|---|---|---|
+| `sudo apt-get install` | `/usr`, `/etc`, `/var` of the pod | gone |
+| `mise install`, `mise use -g` | `/workspace/.home/mise`, `/workspace/.home/config/mise/config.toml` | kept |
+| `npm -g`, `pipx`, `go install`, `cargo install`, `bun add -g` | `~/.local` on S3 Files | kept |
+
+To see what you added, run `rex-pkgs`. To make it permanent, give the admin the apt names and the mise lines it prints:
+they go in `image/Dockerfile`'s package list and `image/mise.toml`, then `./scripts/build-image.sh`, and `suspend.sh` and `resume.sh`
+(or `stop.sh` and `start.sh`) bring the pod up on the new image.
 
 ### The AI gateway
 
@@ -687,7 +771,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | [agent-browser](https://github.com/vercel-labs/agent-browser) | 0.45.1 |
 | [Gateway API](https://gateway-api.sigs.k8s.io/) CRDs | v1.7.0 (on the cluster, reused as it is) |
 | [agentgateway](https://agentgateway.dev/) CRDs and controller | v1.8.1 (on the cluster, reused as it is) |
-| Base image | `debian:bookworm-slim` |
+| Base image | `ubuntu:24.04` (24.04.5), pinned by digest, from the ECR Public mirror |
 
 The languages, build tools and coding CLIs are in [`image/mise.toml`](image/mise.toml); here is its `[tools]` table:
 
@@ -729,6 +813,7 @@ fd = "10.5.2"
 | [`image/mise.toml`](image/mise.toml) | The mise version file: languages, build tools, Claude Code, Codex, OpenCode, Pi, Oh My Pi, Playwright |
 | [`image/init.lua`](image/init.lua) | Rex's resume rules, which bring each coding CLI back after a stop and start |
 | [`image/entrypoint.sh`](image/entrypoint.sh) | Restores the Rex state, points each CLI at the gateway, starts sshd and Rex, and saves the state on SIGTERM |
+| [`image/rex-pkgs.sh`](image/rex-pkgs.sh) | `/usr/local/bin/rex-pkgs`: lists the apt packages and mise tools a developer added, to hand to the admin |
 | [`image/ready.sh`](image/ready.sh) | The readiness probe: Rex answers and sshd accepts connections |
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
 | [`image/opencode-resume.sh`](image/opencode-resume.sh) | Run by the OpenCode resume rule: waits until OpenCode lists a session for the folder, then runs `opencode --continue` |
@@ -1412,6 +1497,9 @@ it), and outbound ports other than 443.
   reaches what any pod on the cluster reaches: package registries and anything else. It has no
   AWS credentials, so a call to an AWS API from the pod is not signed. To restrict where it
   connects, see the [network policy](../../isolation/network-policy/README.md) blueprint.
+- **The developer can use `sudo`, and what that installs is temporary.** `sudo apt-get install` writes the pod's own local disk, so
+  the package is gone after `stop.sh` and `start.sh` or `suspend.sh` and `resume.sh`; `mise install` and `mise use -g` are kept.
+  See [Installing software](#installing-software) for what the pod gives up to allow it.
 - **The Docker daemon is privileged inside the sandbox.** A privileged container in the pod has
   the whole guest: the developer's container, its files and its credentials. It does not reach
   the node.
