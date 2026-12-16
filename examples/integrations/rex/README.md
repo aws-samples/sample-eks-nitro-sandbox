@@ -578,8 +578,9 @@ skills, with the same rule about your own copy. The skill is a short stub that t
 `agent-browser skills get core`, which prints the full guide for the installed version.
 
 The first command starts a background daemon that keeps the browser open between commands. The CLI talks to it
-through a Unix socket in `~/.agent-browser`, which is on the pod's local disk. By agent-browser's own account,
-the daemon closes a headless browser after an hour without commands. The TCP ports a session opens listen on
+through a Unix socket in `~/.agent-browser`, which is on the pod's local disk. agent-browser's
+[README](https://github.com/vercel-labs/agent-browser#how-it-works) says the daemon closes a headless browser
+after an hour without commands. The TCP ports a session opens listen on
 loopback only. agent-browser and `playwright-cli` run side by side, each with its own
 browser.
 
