@@ -714,6 +714,86 @@ $ agent-browser snapshot -i
 - button "Go" [ref=e3]
 ```
 
+### Web search for the coding CLIs
+
+Out of the box, only two of the six CLIs can search the web, and both send the query to a service outside AWS: Oh My Pi
+to a search provider it picks, Kiro CLI to its own service. Claude Code's `WebSearch` is a tool that Anthropic's API runs
+on its side, which Amazon Bedrock does not, so in this pod it returns nothing. Codex has its search switched off in the
+config the pod writes. OpenCode asks for a search provider and an API key on first use. Pi has no search tool.
+
+With `WEB_SEARCH=on` (the default) the blueprint gives five of them one search that stays inside your account:
+
+```text
+coding CLI ──MCP over HTTP──▶ rex-search (agentgateway, ClusterIP) ──SigV4──▶ AgentCore gateway ──▶ Web Search connector
+ in the pod                   Pod Identity role: InvokeGateway on one gateway     AWS_IAM inbound
+```
+
+- **`rex-search` is a second agentgateway proxy**, apart from the model gateway `rex-gateway`. It is a `Gateway` in
+  [`charts/rex-platform/templates/websearch.yaml`](charts/rex-platform/templates/websearch.yaml) with its own service
+  account, a `ClusterIP` Service and an `AgentgatewayBackend` that forwards one MCP tool to the AgentCore gateway,
+  signing each request with the proxy's own EKS Pod Identity credentials. The pod holds no key and no AWS role, and the
+  model role `rex-bedrock` is not changed. Nothing is published outside the cluster.
+- **The AgentCore gateway** (`rex-web-search`, MCP, `AWS_IAM` inbound) has one target, the
+  [Web Search connector](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-target-connector-web-search-tool.html).
+  Its tool is `web-search___WebSearch`: a `query` of up to 200 characters, `maxResults` from 1 to 25, and optional filters.
+  `setup.sh` creates the gateway, its target and both roles, tags each `ManagedBy=rex` and `auto-delete=no`, creates the
+  Pod Identity association before the proxy pod starts, and reuses what it finds only when it carries the tag.
+- **Two roles, each with one job.** The gateway's service role lets AgentCore call the search tool
+  ([`deploy/websearch-gateway-policy.json`](deploy/websearch-gateway-policy.json); its trust policy,
+  [`deploy/websearch-gateway-trust.json`](deploy/websearch-gateway-trust.json), names this account and its gateways).
+  The proxy's role may invoke the one gateway and nothing else
+  ([`deploy/websearch-proxy-policy.json`](deploy/websearch-proxy-policy.json)):
+
+  ```json
+  {"Effect": "Allow", "Action": "bedrock-agentcore:InvokeGateway",
+   "Resource": "arn:aws:bedrock-agentcore:<AWS_REGION>:<ACCOUNT_ID>:gateway/<GATEWAY_ID>"}
+  ```
+
+  The gateway role holds `bedrock-agentcore:InvokeGateway` on the account's gateways in the Region and
+  `bedrock-agentcore:InvokeWebSearch` on `arn:aws:bedrock-agentcore:<AWS_REGION>:aws:tool/web-search.v1`. Without
+  `InvokeWebSearch` the target is created and lists its tool, and only a call fails.
+
+What each CLI gets, written by [`image/rex-websearch.sh`](image/rex-websearch.sh) at every start. An entry the pod wrote is
+replaced only while it still points at a `rex-search` address, so a `websearch` entry of your own, a file that is not
+valid JSON, and a skill you edited stay as they are:
+
+| CLI | Route | Its own search |
+|---|---|---|
+| Claude Code | an MCP server `websearch` in `.claude.json` (user scope) | `WebSearch` is denied in `settings.json`, so the model does not reach for a tool that returns nothing |
+| Codex | `[mcp_servers.websearch]` in `config.toml`, between two marker lines | `web_search = false` stays |
+| OpenCode | a remote MCP server `websearch` in `opencode.json` | `"websearch": false`, so the tool that needs a provider key is not offered (a value you set stays) |
+| Oh My Pi | an MCP server `websearch` in its user-level `agent/mcp.json` | turned off in the pod's overlay, because it prefers its own search when both are on. It lists an MCP tool as a shell command, `mcp__websearch_web_search_websearch`, which it runs with `bash` |
+| Pi | no MCP client: the `web-search` skill and the `web-search "<query>"` command | none |
+| Kiro CLI | none | keeps its own `web_search`. It loads an MCP server, but its model did not offer the tool when both were present |
+
+The MCP tool costs about 400 tokens of every turn's context (an estimate, not a measurement); the Pi skill costs its
+description only.
+
+**Search results are text from the internet.** They go into the model's context like any web page, so a page can carry
+instructions meant for the model. The tool only returns snippets with their URLs and fetches nothing itself; the skill
+and the CLIs' answers should name the URL of what they rely on.
+
+**Who can call it.** `rex-search` has no client authentication: any pod that can reach the Service can run a search on
+your account. This blueprint ships no network policy; to limit which pods reach it, see the
+[network policy sample](../../isolation/network-policy/README.md). The default quota is 10 requests per second per
+Region for the account.
+
+**What it costs.** Per the [AgentCore pricing page](https://aws.amazon.com/bedrock/agentcore/pricing/), the first 5,000
+Web Search queries a month are free and later ones are $7.00 per 1,000, plus the gateway's tool-call charge. This blueprint
+has not measured a bill; an agent that loops can use queries fast.
+
+**Region.** The Web Search connector is available in `us-west-2`, `eu-central-1` and `ap-southeast-1`. In another Region
+`setup.sh` stops and tells you to set `WEB_SEARCH=off`, which creates nothing and writes no entries. Changing a running
+install to `off` removes the proxy at the next `setup.sh`, and the entries at the next pod start. The AgentCore gateway
+and roles stay until `clean.sh`.
+
+```text
+$ web-search "kubernetes-sigs gateway-api latest release" 1
+- Releases · kubernetes-sigs/gateway-api
+  https://github.com/kubernetes-sigs/gateway-api/releases
+  [List Releases · kubernetes-sigs/gateway-api] davidjumani released this 29 Oct 18:19 - Immutable release. ...
+```
+
 ### The Sandbox lifecycle
 
 A developer's pod can be stopped, or suspended, and brought back. Both keep the workspace and
@@ -835,11 +915,14 @@ fd = "10.5.2"
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
 | [`image/opencode-resume.sh`](image/opencode-resume.sh) | Run by the OpenCode resume rule: waits until OpenCode lists a session for the folder, then runs `opencode --continue` |
 | [`image/rex-browser.sh`](image/rex-browser.sh), [`image/playwright-cli.sh`](image/playwright-cli.sh) | At pod start, remove the Playwright MCP entries an earlier image wrote and add the terminal-browser and Playwright skills to each coding CLI; `playwright-cli` is the command the Playwright skill uses |
+| [`image/rex-websearch.sh`](image/rex-websearch.sh), [`image/web-search.sh`](image/web-search.sh), [`image/websearch-skills/`](image/websearch-skills/web-search/skill-body.md) | At pod start, write each coding CLI's web search entry; `web-search` is the command the Pi skill uses |
 | [`image/agent-browser.sh`](image/agent-browser.sh) | `/usr/local/bin/agent-browser`: runs the pinned agent-browser binary on the image's headless shell, with its skill guides and no update check |
 | [`image/gradle/`](image/gradle/gradle.properties) | The pod's Gradle property and init script, which keep its project cache and build directories under `/cache`; the entrypoint adds them to your kept files |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |
 | [`charts/rex-developer/values.schema.json`](charts/rex-developer/values.schema.json) | What a developer's values may be: the name, the keys, `suspended`, `expose` |
+| `deploy/websearch-*.json` | The web search roles: the AgentCore gateway's trust and policy, and the search proxy's policy |
+| [`scripts/websearch.sh`](scripts/websearch.sh) | Creates and removes the AgentCore gateway, its Web Search target, both roles and the proxy's Pod Identity association |
 | [`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json) | What the gateway's role may do |
 | [`deploy/external-dns-policy.json`](deploy/external-dns-policy.json), [`deploy/external-dns-config.json`](deploy/external-dns-config.json) | Optional: the ExternalDNS role's policy, scoped to one hosted zone, and the add-on's configuration |
 | [`deploy/pod-ordinary.yaml`](deploy/pod-ordinary.yaml) | An ordinary pod on the same node, for the comparison in Step 3 |
@@ -870,6 +953,7 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `POD_CPU`, `POD_MEMORY` | `2`, `8Gi` | The pod's size ([Pod size](#pod-size)) |
 | `DEFAULT_MODEL` | `sonnet` | The model Claude Code, Pi, Oh My Pi and OpenCode start on: `opus`, `sonnet` or `haiku` |
 | `CODEX_MODEL` | `gpt-5.6-terra` | The model Codex starts on: a GPT name the gateway serves |
+| `WEB_SEARCH` | `on` | `on` makes the AgentCore web search and the search proxy ([Web search for the coding CLIs](#web-search-for-the-coding-clis)); `off` makes nothing |
 | `AWS_PROFILE`, `KUBE_CONTEXT` | unset | The AWS CLI profile and `kubectl` context the scripts use |
 | `SOURCE_RANGES`, `DOMAIN`, `HOSTED_ZONE_ID` | unset | Optional: who may reach the load balancer, and the zone its name goes in ([Optional: an address for Rex for iOS](#optional-an-address-for-rex-for-ios)) |
 | `EXTRA_VALUES_FILE` | unset | Optional: your own Helm values file, added before the generated one, so it cannot change what the scripts manage, such as `podAnnotations` or `expose.annotations` ([Network and annotations](#network-and-annotations)). A relative path is from this folder |
@@ -1589,6 +1673,10 @@ When it could not remove or check something, it says what with a `SKIPPED:` line
 `Clean up is incomplete: see the SKIPPED lines above.` and exits non-zero. A volume that carries
 the blueprint's mark and a claim in the namespace but belongs to no release is one of those: it
 is reported, not deleted.
+
+The web search part is removed in order: the gateway's target, then the gateway once it has no target, the proxy's Pod Identity
+association, and last the two roles. Each is removed only when it carries `ManagedBy=rex`; one that does not, or a lookup that
+fails, is reported as `SKIPPED:` and makes the clean up exit non-zero.
 
 agent-sandbox, the Amazon EFS CSI driver, the Gateway API CRDs and agentgateway stay installed,
 because other blueprints share them. To remove agentgateway and the Gateway API CRDs when nothing
