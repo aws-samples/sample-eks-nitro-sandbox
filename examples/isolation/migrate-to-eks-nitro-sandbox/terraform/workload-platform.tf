@@ -78,6 +78,7 @@ resource "kubernetes_secret_v1" "api_token" {
   metadata {
     name      = "tool-runner-token"
     namespace = kubernetes_namespace_v1.tool_runner.metadata[0].name
+    labels    = { ManagedBy = "migrate-to-eks-nitro-sandbox" }
   }
 
   data = {
@@ -91,7 +92,7 @@ resource "kubernetes_manifest" "nodeclass" {
     kind       = "NodeClass"
     metadata = {
       name   = "migration"
-      labels = { project = var.project_tag }
+      labels = { project = var.project_tag, ManagedBy = "migrate-to-eks-nitro-sandbox" }
     }
     spec = {
       role = local.auto_mode_node_role_name
@@ -100,9 +101,10 @@ resource "kubernetes_manifest" "nodeclass" {
       subnetSelectorTerms        = [for id in local.subnet_ids : { id = id }]
       advancedNetworking         = { associatePublicIPAddress = var.associate_public_ip }
       ephemeralStorage           = { size = "100Gi" }
-      # No custom tags: the managed policy AmazonEKSComputePolicy lets the cluster role create
-      # launch templates only with the eks: and kubernetes.io/cluster/ tag keys, so a NodeClass
-      # with a project tag stays not Ready (CreateLaunchTemplateAuthCheckFailed).
+      # No custom tags, so the Auto Mode nodes carry no ManagedBy tag. The managed policy
+      # AmazonEKSComputePolicy lets the cluster role create launch templates only with the eks:
+      # and kubernetes.io/cluster/ tag keys. A NodeClass with a project tag stayed not Ready
+      # (CreateLaunchTemplateAuthCheckFailed), and ManagedBy is not one of those keys.
     }
   }
 }
@@ -118,7 +120,7 @@ resource "kubernetes_manifest" "nodepool" {
     kind       = "NodePool"
     metadata = {
       name   = each.key
-      labels = { project = var.project_tag }
+      labels = { project = var.project_tag, ManagedBy = "migrate-to-eks-nitro-sandbox" }
     }
     spec = {
       template = {

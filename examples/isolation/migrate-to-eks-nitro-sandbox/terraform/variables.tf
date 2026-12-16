@@ -87,3 +87,15 @@ variable "install_ebs_csi_addons" {
   default     = true
   description = "Install the eks-pod-identity-agent and aws-ebs-csi-driver add-ons, and the IAM role of the driver, for the Kata and gVisor node groups. Set false when the cluster has both add-ons already: the sample then uses them as they are and never changes or removes them."
 }
+
+variable "pod_identity_agent_version" {
+  type        = string
+  default     = "v1.4.1-eksbuild.3"
+  description = "Version of the eks-pod-identity-agent add-on that the sample installs. Used only when install_ebs_csi_addons is true."
+}
+
+variable "ebs_csi_driver_version" {
+  type        = string
+  default     = "v1.69.0-eksbuild.1"
+  description = "Version of the aws-ebs-csi-driver add-on that the sample installs. Used only when install_ebs_csi_addons is true."
+}

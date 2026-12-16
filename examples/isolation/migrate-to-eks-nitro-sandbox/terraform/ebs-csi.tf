@@ -34,15 +34,17 @@ resource "aws_iam_role_policy_attachment" "ebs_csi" {
 # they are and creates no role. If it has them and the variable stays true, the apply fails. The
 # README, Prerequisites, has the check to run first.
 resource "aws_eks_addon" "pod_identity_agent" {
-  count        = local.ebs_csi_enabled ? 1 : 0
-  cluster_name = var.cluster_name
-  addon_name   = "eks-pod-identity-agent"
+  count         = local.ebs_csi_enabled ? 1 : 0
+  cluster_name  = var.cluster_name
+  addon_name    = "eks-pod-identity-agent"
+  addon_version = var.pod_identity_agent_version
 }
 
 resource "aws_eks_addon" "ebs_csi" {
-  count        = local.ebs_csi_enabled ? 1 : 0
-  cluster_name = var.cluster_name
-  addon_name   = "aws-ebs-csi-driver"
+  count         = local.ebs_csi_enabled ? 1 : 0
+  cluster_name  = var.cluster_name
+  addon_name    = "aws-ebs-csi-driver"
+  addon_version = var.ebs_csi_driver_version
 
   pod_identity_association {
     role_arn        = aws_iam_role.ebs_csi[0].arn

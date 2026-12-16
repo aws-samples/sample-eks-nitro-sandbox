@@ -4,7 +4,6 @@
 See the README, section "Disk test on an EBS volume".
 
   python3 load/disk-test/disk_test.py run     --runtime nitro-sandbox --image <load-tools by digest>
-  python3 load/disk-test/disk_test.py cw      # CloudWatch VolumeWriteBytes for every volume
   python3 load/disk-test/disk_test.py csv     # rebuild results/out/disk-test.csv from the raw JSON
   python3 load/disk-test/disk_test.py cleanup # delete pods, PVCs, marked StorageClasses
 
@@ -22,7 +21,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bench
-from disk_report import RAW, cw, save, summary, write_csv
+from disk_report import RAW, save, summary, write_csv
 
 NS = "tool-runner"
 SC_AUTO = "migrate-nitro-gp3-auto"  # Auto Mode driver, for nitro-sandbox
@@ -77,8 +76,6 @@ READS = [
     for state in ("cached", "cold")
 ]
 PROVISIONER = {SC_AUTO: "ebs.csi.eks.amazonaws.com", SC_ADDON: "ebs.csi.aws.com"}
-FSYNC_CHECK_SIZE = "256m"
-FSYNC_PAD_S = 70  # idle time around the fsync check, so two 60 s CloudWatch buckets hold only it
 
 
 def now() -> str:
@@ -144,8 +141,6 @@ def pvc_check(runtime: str, image: str, out: Path) -> dict[str, Any]:
     probe = (
         "uname -r; echo '--- mount'; grep ' /data ' /proc/mounts; echo '--- df'; df -k /data; "
         "echo '--- lsblk'; lsblk 2>&1; echo '--- ids'; id; "
-        "echo '--- guest'; nproc; grep -E 'MemTotal' /proc/meminfo; "
-        "cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max 2>&1; "
         "echo '--- write test'; echo ok > /data/probe.txt && cat /data/probe.txt"
     )
     r = k(["exec", name, "--", "sh", "-c", probe])
@@ -250,12 +245,6 @@ def matrix(runtime: str, image: str, rep: int, out: Path) -> None:
         if state == "cached":  # warm the first io_size bytes, then read them again
             opts = ["--rw=read", f"--bs={bs}", f"--io_size={size}", "--invalidate=0"]
             record(out, cell, rep, opts, fio(name, opts, opts))
-    if rep == 1:  # fsync check, padded with idle time so CloudWatch minutes hold only this cell
-        time.sleep(FSYNC_PAD_S)
-        args = ["--rw=write", "--bs=4k", f"--io_size={FSYNC_CHECK_SIZE}", "--fsync=1"]
-        args.append("--end_fsync=1")
-        record(out, "fsync-check", rep, args, fio(name, args))
-        time.sleep(FSYNC_PAD_S)
 
 
 # (cell, fio options). The 4 KiB and 1 MiB reads use the offsets of the buffered cold reads.
@@ -288,11 +277,8 @@ def direct_options(args: list[str]) -> list[str]:
 
 
 def direct_check(runtime: str, out: Path, reps: int) -> None:
-    """Direct I/O cells, kept out of the main table. Idle time on both sides keeps the
-    CloudWatch minutes of the block apart from the other cells."""
+    """Direct I/O cells, kept out of the main table."""
     name = pod_name(runtime)
-    time.sleep(FSYNC_PAD_S)
-    start = now()
     cells = [(DIRECT_WRITE[0], DIRECT_WRITE[1], 1)] + [(c, a, reps) for c, a in DIRECT_READS]
     for cell, args, n in cells:
         for rep in range(1, n + 1):
@@ -309,8 +295,6 @@ def direct_check(runtime: str, out: Path, reps: int) -> None:
             }
             save(out / f"{cell}-r{rep:02d}.meta.json", json.dumps(meta))
             bench.say(f"{cell} r{rep:02d} wall={wall:.1f}s")
-    time.sleep(FSYNC_PAD_S)
-    save(out / "window-direct.json", json.dumps({"start": start, "end": now()}))
 
 
 def run(runtime: str, image: str, reps: int, direct_reps: int) -> None:
@@ -324,13 +308,10 @@ def run(runtime: str, image: str, reps: int, direct_reps: int) -> None:
     save(out / "pvc-check.json", json.dumps(res, indent=2) + "\n")
     bench.say(json.dumps(res, indent=2))
     if res["pod_starts"] == "yes" and res["volume_mounts"] == "yes":
-        save(out / "window.json", json.dumps({"start": now()}))
         layout(runtime, out)
         for rep in range(1, reps + 1):
             matrix(runtime, image, rep, out)
         direct_check(runtime, out, direct_reps)
-        win = json.loads((out / "window.json").read_text())
-        save(out / "window.json", json.dumps({**win, "end": now()}))
     write_csv()
 
 
@@ -363,7 +344,7 @@ if __name__ == "__main__":
     r.add_argument("--image", required=True)
     r.add_argument("--reps", type=int, default=1)
     r.add_argument("--direct-reps", type=int, default=3)
-    for c in ("cw", "csv", "summary", "cleanup"):
+    for c in ("csv", "summary", "cleanup"):
         sp.add_parser(c)
     for sub in sp.choices.values():
         sub.add_argument("--namespace", default="tool-runner")
@@ -375,8 +356,6 @@ if __name__ == "__main__":
         run(a.runtime, a.image, a.reps, a.direct_reps)
     elif a.cmd == "summary":
         summary()
-    elif a.cmd == "cw":
-        cw()
     elif a.cmd == "csv":
         write_csv()
     else:

@@ -8,8 +8,6 @@
 
 Every sandbox pod requests and limits 2 vCPU and 4 GiB, like the app pod. The tests, in order:
 
-    guest    nproc, MemTotal and the pod cgroup limits, seen inside the pod
-    cpu      sysbench cpu, 1, 2 and 4 threads, 10 s each (events/s, higher is better)
     disk     fio, direct I/O on a 40 GiB file, 4 jobs of 15 s (IOPS and MiB/s, higher is better)
     net      iperf3 between two pods of the runtime, 10 s, both ways (Gbit/s, higher is better)
 
@@ -45,7 +43,6 @@ NITRO_ANNOTATIONS = {
     },
     "sandbox.amazonaws.com/conntrack-limit": "65536",
 }
-THREADS = [1, 2, 4]
 FIO_JOBS = {
     "randread-4k": ["--rw=randread", "--bs=4k", "--iodepth=32"],
     "randwrite-4k": ["--rw=randwrite", "--bs=4k", "--iodepth=32"],
@@ -204,25 +201,6 @@ def write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def guest(ns: str, name: str, out: Path) -> None:
-    script = (
-        'echo "nproc $(nproc)"; grep MemTotal /proc/meminfo; '
-        'echo "cpu.max $(cat /sys/fs/cgroup/cpu.max 2>/dev/null)"; '
-        'echo "memory.max $(cat /sys/fs/cgroup/memory.max 2>/dev/null)"; uname -r'
-    )
-    write(out / "guest.txt", exec_in(ns, name, ["sh", "-c", script]))
-
-
-def cpu(ns: str, name: str, out: Path, reps: int) -> None:
-    for threads in THREADS:
-        for rep in range(1, reps + 1):
-            text = exec_in(
-                ns, name, ["sysbench", "cpu", f"--threads={threads}", "--time=10", "run"]
-            )
-            write(out / "cpu" / f"threads-{threads}" / f"rep-{rep:02d}.txt", text)
-            say(f"cpu threads {threads} rep {rep}")
-
-
 def disk(ns: str, name: str, out: Path, reps: int) -> None:
     base = [
         "fio",
@@ -327,10 +305,6 @@ def run(args: argparse.Namespace) -> None:
         nodeinfo = kubectl(["get", "node", node, "-o", "json"], ns).stdout
         write(out / "node.json", nodeinfo)
         try:
-            if "guest" in tests:
-                guest(ns, "bench-client", out)
-            if "cpu" in tests:
-                cpu(ns, "bench-client", out, args.reps)
             if "disk" in tests:
                 disk(ns, "bench-client", out, args.reps)
             if "net" in tests:
@@ -372,7 +346,7 @@ def summarize(_: argparse.Namespace) -> None:
     base = ROOT / "raw" / "bench"
     runtimes = [r for r in RUNTIME_CLASS if (base / r).is_dir()]
     cols = ["n", "mean", "median", "min", "max"]
-    cpu_rows, disk_rows, net_rows, node_rows = [], [], [], []
+    disk_rows, net_rows, node_rows = [], [], []
     for rt in runtimes:
         d = base / rt
         node = d / "node.json"
@@ -390,13 +364,6 @@ def summarize(_: argparse.Namespace) -> None:
                     alloc["memory"],
                 ]
             )
-        for threads in THREADS:
-            eps = []
-            for f in sorted((d / "cpu" / f"threads-{threads}").glob("rep-*.txt")):
-                m = re.search(r"events per second:\s+([\d.]+)", f.read_text(encoding="utf-8"))
-                if m:
-                    eps.append(float(m.group(1)))
-            cpu_rows.append([rt, threads, *stats(eps)])
         for job in FIO_JOBS:
             iops, mibs = [], []
             for f in sorted((d / "disk" / job).glob("rep-*.json")):
@@ -424,11 +391,6 @@ def summarize(_: argparse.Namespace) -> None:
         ],
         node_rows,
     )
-    save(
-        "bench-cpu.csv",
-        ["runtime", "threads", *[f"{c}_events_per_s" if c != "n" else c for c in cols]],
-        cpu_rows,
-    )
     save("bench-disk.csv", ["runtime", "job", "unit", *cols], disk_rows)
     save(
         "bench-net.csv",
@@ -448,8 +410,8 @@ def main() -> None:
     r.add_argument(
         "--tests",
         nargs="+",
-        default=["guest", "cpu", "disk", "net"],
-        choices=["guest", "cpu", "disk", "net"],
+        default=["disk", "net"],
+        choices=["disk", "net"],
     )
     r.set_defaults(func=run)
     i = sub.add_parser("inspect")

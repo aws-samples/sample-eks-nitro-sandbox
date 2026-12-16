@@ -52,7 +52,17 @@ aws eks list-addons --cluster-name $CLUSTER_NAME --region $AWS_REGION \
 ```
 
 If the list is empty, go on. Terraform installs both add-ons and the IAM role of the driver. They
-are the sample's, so `terraform destroy` removes them.
+are the sample's, so `terraform destroy` removes them. Terraform pins the versions in the variables
+`pod_identity_agent_version` and `ebs_csi_driver_version` (`terraform/variables.tf`). To use another
+version, list the ones your cluster version accepts and pass the one you choose:
+
+```bash
+aws eks describe-addon-versions --addon-name aws-ebs-csi-driver --kubernetes-version <cluster version> \
+  --query 'addons[0].addonVersions[].addonVersion'
+terraform -chdir=terraform apply -var ebs_csi_driver_version=<version>
+```
+
+For `eks-pod-identity-agent`, use `-var pod_identity_agent_version=<version>` in the same way.
 
 If the list names both add-ons, leave them alone. Before you go on, check that the driver has an IAM role, from
 Pod Identity or from IAM roles for service accounts:
@@ -131,7 +141,7 @@ Table note: each row is one runtime in this sample, as of December 2026. The col
 |---|---|
 | `terraform/` | Reads your existing cluster. Adds a managed node group of one nested-virtualization instance for Kata, the `kata-deploy` Helm release (RuntimeClass `kata-qemu`), a managed node group of one ordinary instance for gVisor with the `gvisor` RuntimeClass, two Auto Mode node pools (`nitro`, `loadgen`), two ECR repositories, the namespace and an API token Secret. For the disk test it also adds the `eks-pod-identity-agent` and `aws-ebs-csi-driver` add-ons, so the managed node groups can mount an EBS volume, unless you set `install_ebs_csi_addons=false` because the cluster has them. It creates no cluster. |
 | `app/` | The `tool-runner` image. Python standard library only, no database. |
-| `load/` | The load tools image (`hey`, `stress-ng`, `iperf3`, `fio` and `sysbench`), the driver `run_load.py`, `summarize.py`, `bench.py` for the runtime tests, and `disk-test/disk_test.py` with `disk-test/disk_report.py` for the EBS volume test. |
+| `load/` | The load tools image (`hey`, `stress-ng`, `iperf3` and `fio`), the driver `run_load.py`, `summarize.py`, `bench.py` for the runtime tests, and `disk-test/disk_test.py` with `disk-test/disk_report.py` for the EBS volume test. |
 | `manifests/` | `base` (the workload), `kata-qemu` and `gvisor` (the source phases), `nitro-sandbox` (the Nitro phase, and the patch files `migrate.sh` applies). |
 | `scripts/migrate.sh` | The migration from either source runtime, and the removal of both node groups, with a `--dry-run` flag. |
 
@@ -329,16 +339,10 @@ python3 load/bench.py summarize
 
 | Test | Tool and method | Unit | Better |
 |---|---|---|---|
-| guest | `nproc`, `/proc/meminfo` and the pod cgroup limits | vCPU, MiB | not applicable |
-| cpu | `sysbench cpu`, 1, 2 and 4 threads, 10 s | events/s | higher |
 | disk | `fio`, direct I/O on a 40 GiB file, 4k random and 1 MiB sequential, 15 s | IOPS, MiB/s | higher |
 | net | `iperf3` between two pods of the runtime on its node, 10 s, both ways | Gbit/s | higher |
 
 Table note: each row is one test in one run of `bench.py`, in the window of that run. A run has 10 repetitions per runtime by default (`--reps`), on one node of the same instance type. The raw output goes to `results/raw/bench/<runtime>/`. `summarize` writes one CSV per test to `results/out/`.
-
-The sample has no pod start test and no pod density test. An earlier version of `bench.py` had both,
-with the options `--grace`, `start` and `density`. The disk test no longer records how long the pod
-takes to become Ready. Its `disk-test-pvc-check.csv` has no `ready_ms` and no `scheduled_to_ready_s` column.
 
 The repository holds no results. Run the tests to get numbers for your cluster.
 
@@ -353,7 +357,6 @@ groups use the `aws-ebs-csi-driver` add-on, which Terraform installs or which yo
 python3 load/disk-test/disk_test.py run --runtime kata-qemu --image "$LT_IMAGE" --reps 10
 python3 load/disk-test/disk_test.py run --runtime gvisor --image "$LT_IMAGE" --reps 10
 python3 load/disk-test/disk_test.py run --runtime nitro-sandbox --image "$LT_IMAGE" --reps 10
-python3 load/disk-test/disk_test.py cw
 python3 load/disk-test/disk_test.py csv
 python3 load/disk-test/disk_test.py cleanup
 ```
@@ -425,16 +428,30 @@ aws: [ERROR]: An error occurred (InvalidVolumeModification.NotFound) when callin
 
 Output from the fresh run on December 15, 2026, assembled from the files that `disk_test.py run` saved, with the volume IDs replaced by `vol-<id>`.
 
-Nothing extra was provisioned. Each volume is gp3, 20 GiB, with the gp3 default of 3,000 IOPS and 125 MiB/s. `describe-volumes-modifications` finds no change to any volume. Kata and gVisor mount the volume in the pod through the host (`virtiofs` and `9p`). The Nitro sandbox pod sees it as the block device `/dev/vdd`.
+The sample provisions nothing extra. Each volume is gp3, 20 GiB, with the gp3 default of 3,000 IOPS and 125 MiB/s. `describe-volumes-modifications` finds no change to any volume. Kata and gVisor mount the volume in the pod through the host (`virtiofs` and `9p`). The Nitro sandbox pod sees it as the block device `/dev/vdd`.
 
-Each run first records whether the pod starts and the volume mounts, and what the guest sees.
-It then runs reads and writes with 4 KiB, 1 MiB and 64 MiB blocks, with and without `fsync`,
-on cached and on cold data. `cw` reads the `AWS/EBS` metrics of each volume from CloudWatch, so
-you can compare the bytes `fio` wrote with the bytes EBS received. `cleanup` deletes the pods,
-the claims and the StorageClasses. The tables go to `results/out/` on your computer: `disk-test-pvc-check.csv`,
-`disk-test.csv`, `disk-test-summary.csv`, `disk-test-direct.csv` and `disk-test-cloudwatch.csv`.
+Each run first records whether the pod starts and the volume mounts. It then runs reads and writes
+with 4 KiB, 1 MiB and 64 MiB blocks, with and without `fsync`, on cached and on cold data. Each of
+these cells runs `--reps` times. The commands above pass 10.
 
-Table note: the data rate is in MiB/s and IOPS in operations per second. Higher is better for both, so 200 MiB/s beats 100 MiB/s. Latency is in ms. Lower is better for latency, and 5 ms beats 50 ms. Each runtime has one volume and 10 repetitions.
+After these cells, the run adds five direct I/O cells (`--direct=1`), which skip the page cache of
+the guest and read from or write to the volume:
+
+| Cell | Operation | Block size | Queue depth |
+|---|---|---|---|
+| `direct-write-1m` | sequential write, 2 GiB | 1 MiB | 1 |
+| `direct-read-4k-qd1` | sequential read | 4 KiB | 1 |
+| `direct-read-1m-qd1` | sequential read | 1 MiB | 1 |
+| `direct-read-4k-qd32` | random read | 4 KiB | 32 |
+| `direct-read-1m-qd8` | sequential read | 1 MiB | 8 |
+
+Table note: each row is one direct I/O cell, in the window of one run of `disk_test.py` on one volume, with `--direct-reps` repetitions of each read cell. The write cell writes 2 GiB. The queue depth is the number of requests `fio` keeps in flight. No level applies.
+
+The write cell runs once. Each read cell runs `--direct-reps` times, 3 by default.
+`cleanup` deletes the pods, the claims and the StorageClasses. The tables go to `results/out/` on your
+computer: `disk-test-pvc-check.csv`, `disk-test.csv`, `disk-test-summary.csv` and `disk-test-direct.csv`.
+
+Table note: the data rate is in MiB/s and IOPS in operations per second. Higher is better for both, so 200 MiB/s beats 100 MiB/s. Latency is in ms. Lower is better for latency, and 5 ms beats 50 ms. Each runtime has one volume. The buffered cells run `--reps` times (10 in the commands above), the direct write cell once, and each direct read cell `--direct-reps` times (3 by default).
 
 ## The migration
 
@@ -630,14 +647,13 @@ refuses to compare phases that ran with different ones. `summarize.py` writes tw
 
 | File | Rows |
 |---|---|
-| `latency.csv` | one per phase, neighbour level and script: reps, n, failed, mean, p50, p95, p99 |
-| `comparison.csv` | one per neighbour level and script: p50 and p95 of the three phases, and Nitro against Kata and against gVisor |
+| `latency.csv` | one per phase, neighbour level and script: reps, n, failed, p50, p99 |
+| `comparison.csv` | one per neighbour level and script: n, p50 and p99 of the three phases side by side |
 
 Table note: the files cover one run of each phase, n = 10 repetitions of 20 requests per cell, in the window of that run. Latency is in milliseconds, and lower is better in both tables.
 
 To read them, start with `n`. It is the number of successful requests behind a row (10 reps of 20
-requests, so at most 200). `p99` is n/a where `n` is below 100. A ratio of 0.80 in
-`comparison.csv` means the Nitro latency is 20% lower. Each cell has 10 repetitions on one node.
+requests, so at most 200). `p99` is n/a where `n` is below 100. Each cell has 10 repetitions on one node.
 The node is in one Availability Zone. Treat a difference of 2 or 3% as noise, and look at the
 spread across repetitions in the raw files.
 
@@ -750,11 +766,24 @@ python3.12 -m unittest discover -s load
 ```
 
 `uvx ruff check app load` prints three `S603` findings, one for each `subprocess` call in
-`app/server.py` (line 78) and `load/bench.py` (lines 77 and 92). Ruff reports `S603` for any call
+`app/server.py` (line 78) and `load/bench.py` (lines 74 and 89). Ruff reports `S603` for any call
 whose argument list holds a value that is not a literal, such as a variable. Each of these calls passes a list, starts no
 shell and names an absolute path (`/usr/bin/env` or `/bin/sh`). The values in the list come from fixed
 sets. The sample adds no exception for the findings. Name the folders `app` and `load`. Ruff checks every
 `.py` file under the folder you give it, so `ruff check .` also reads scripts that you keep in `results/`.
+
+## Test the checks in `migrate.sh`
+
+`scripts/test-migrate.sh` runs the real `migrate.sh` with a stub `aws` and a stub `kubectl` first on
+`PATH`. It needs no cluster and no AWS account. For each check it runs one input that the check must
+accept and one that it must reject. The checks are the `kubectl` context, the namespace label, the node group
+tag and the wait for the deleted node group. The rejected inputs are another endpoint, a wrong label, a
+failed read, a wrong tag, a missing group, another error and a failed wait. Each stub fails only the call that its check makes, so the
+script reaches that check. The test exits non-zero if one case fails:
+
+```bash
+bash scripts/test-migrate.sh
+```
 
 ## Security of the sample
 
@@ -1024,7 +1053,9 @@ Table note: the rows group the actions of the policy above. The cells hold actio
 | gVisor (`runsc`) | `release-20261207.4` (`gvisor_release` in `terraform/variables-gvisor.tf`, SHA-512 in `terraform/gvisor.tar.bz2.sha512`) |
 | `hey` | 0.1.4 |
 | `stress-ng` | 0.18.08 |
-| `iperf3`, `fio`, `sysbench` | 3.19.1, 3.39, 1.0.20 |
+| `iperf3`, `fio` | 3.19.1, 3.39 |
+| `eks-pod-identity-agent` add-on | `v1.4.1-eksbuild.3` (`pod_identity_agent_version` in `terraform/variables.tf`) |
+| `aws-ebs-csi-driver` add-on | `v1.69.0-eksbuild.1` (`ebs_csi_driver_version` in `terraform/variables.tf`) |
 
 Table note: each row is a version number, current in December 2026, so no unit applies, and the level is exact. The providers are pinned in `terraform/versions.tf`, the chart in `terraform/variables.tf`, gVisor in `terraform/variables-gvisor.tf` and the tools in `load/Dockerfile`. For Terraform and Amazon EKS the table gives the lowest version that works.
 
@@ -1037,6 +1068,13 @@ Table note: each row is a version number, current in December 2026, so no unit a
   RuntimeClass is named `gvisor`. Terraform fails on `apply` if objects with those names exist.
 - The single node and the single Availability Zone make this a sample for
   comparing runtimes on one workload. They are not a sizing guide.
+- Terraform tags every AWS resource it creates with `ManagedBy=migrate-to-eks-nitro-sandbox` (provider
+  `default_tags`, and explicit tags on the managed node instances and volumes). Two kinds of resource have
+  no such AWS tag. The Auto Mode nodes carry none. The
+  AWS managed policy `AmazonEKSComputePolicy` lets the cluster role create their launch templates only with
+  tag keys that start with `eks:` or `kubernetes.io/cluster/`. A NodeClass with a `project` tag stayed
+  not Ready in the fresh run. The Helm release `kata-deploy` and the random API token have no tags. The
+  namespace, the token Secret, the NodeClass and the NodePools carry the Kubernetes label of the same name.
 - The sample reads the cluster's subnets. Nodes in private subnets need a NAT gateway, or VPC endpoints, to pull images.
 
 ## Clean up
@@ -1066,8 +1104,20 @@ Run these steps in order:
    terraform -chdir=terraform destroy
    ```
 
-4. Check that the EBS volumes of the disk test are gone. This command only reads. It lists any
-   volume that EBS CSI created for the claims `disk-kata-qemu`, `disk-gvisor` and `disk-nitro-sandbox`:
+4. Check that the EBS volumes of the disk test are gone. The disk test saves the ID of each volume
+   in `results/raw/disk-test/<runtime>/live-volume.json`. Ask EBS for each ID. This command only reads:
+
+   ```bash
+   aws ec2 describe-volumes --region $AWS_REGION --volume-ids vol-<id>
+   ```
+
+   `InvalidVolume.NotFound` means the volume is gone. A volume in the state `available` or `in-use` is
+   left. Delete it in the console or with `aws ec2 delete-volume` after you check that it is yours. In the
+   fresh run on December 15, 2026, the command returned `InvalidVolume.NotFound` for each of the three IDs.
+
+   If you no longer have the files, list the volumes by tag. The EBS CSI driver sets the tag
+   `kubernetes.io/created-for/pvc/name`, but the fresh run did not confirm that the Auto Mode driver sets
+   it, so this filter can miss a volume:
 
    ```bash
    aws ec2 describe-volumes --region $AWS_REGION \
@@ -1075,12 +1125,7 @@ Run these steps in order:
      --query 'Volumes[].[VolumeId,State]' --output text
    ```
 
-   No output means no volume is left. A volume in the state `available` or `in-use` is left. Delete it
-   in the console or with `aws ec2 delete-volume` after you check that it is yours. In the fresh run on
-   December 15, 2026 the command printed nothing, and `aws ec2 describe-volumes --volume-ids` returned
-   `InvalidVolume.NotFound` for each of the three volume IDs that the disk test recorded. The run did not
-   confirm that the Auto Mode driver sets the `kubernetes.io/created-for/pvc/name` tag, so the volume IDs in
-   `results/raw/disk-test/<runtime>/live-volume.json` are the surer check.
+   No output from this command does not prove that no volume is left.
 
 If you have not run the migration, run `terraform destroy` without changes. It deletes both node
 groups too. Auto Mode removes the empty `nitro` and `loadgen` nodes after about a minute.

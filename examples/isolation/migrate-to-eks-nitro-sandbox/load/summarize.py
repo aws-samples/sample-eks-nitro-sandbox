@@ -4,18 +4,16 @@
 """Turn the raw hey samples into one CSV per table, in results/out.
 
     latency.csv      one row per phase, neighbour level and script
-    comparison.csv   one row per neighbour level and script: the three phases side by side,
-                     and Nitro sandbox against each community runtime
+    comparison.csv   one row per neighbour level and script: the three phases side by side
 
-Latency is in milliseconds. Lower is better in both tables. Every row shows n, the number of
-samples behind it. A p99 is written only where n is 100 or more, and is n/a otherwise.
+Latency is in milliseconds. Lower is better in both tables. The tables hold p50 and p99.
+Every row shows n, the number of samples behind it. A p99 is written only where n is 100 or more, and is n/a otherwise.
 Only successful responses (HTTP 200) count as samples; failed ones are in the "failed" column.
 """
 
 import argparse
 import csv
 import json
-import statistics
 import sys
 from pathlib import Path
 from typing import Any
@@ -51,10 +49,6 @@ def read_cell(directory: Path) -> tuple[list[float], int, int]:
 
 def fmt(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.1f}"
-
-
-def ratio(top: float | None, bottom: float | None) -> str:
-    return "n/a" if not (top and bottom) else f"{top / bottom:.2f}"
 
 
 def main() -> None:
@@ -94,9 +88,7 @@ def main() -> None:
                 "reps",
                 "n",
                 "failed",
-                "mean_ms",
                 "p50_ms",
-                "p95_ms",
                 "p99_ms",
             ]
         )
@@ -110,38 +102,23 @@ def main() -> None:
                     reps,
                     len(samples),
                     failed,
-                    fmt(statistics.fmean(samples) if samples else None),
                     fmt(percentile(samples, 50)),
-                    fmt(percentile(samples, 95)),
                     fmt(p99),
                 ]
             )
 
     header = ["neighbour", "script"]
     for phase in PHASES:
-        header += [f"n_{phase}", f"p50_{phase}_ms", f"p95_{phase}_ms"]
-    header += [
-        "p50_nitro_over_kata",
-        "p95_nitro_over_kata",
-        "p50_nitro_over_gvisor",
-        "p95_nitro_over_gvisor",
-    ]
+        header += [f"n_{phase}", f"p50_{phase}_ms", f"p99_{phase}_ms"]
     with (out / "comparison.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(header)
         for level, script in sorted({(level, script) for (_, level, script) in rows}):
-            cells = {phase: rows.get((phase, level, script), ([], 0, 0))[0] for phase in PHASES}
-            p50 = {phase: percentile(cells[phase], 50) for phase in PHASES}
-            p95 = {phase: percentile(cells[phase], 95) for phase in PHASES}
             line: list[str | int] = [level, script]
             for phase in PHASES:
-                line += [len(cells[phase]), fmt(p50[phase]), fmt(p95[phase])]
-            line += [
-                ratio(p50["nitro-sandbox"], p50["kata-qemu"]),
-                ratio(p95["nitro-sandbox"], p95["kata-qemu"]),
-                ratio(p50["nitro-sandbox"], p50["gvisor"]),
-                ratio(p95["nitro-sandbox"], p95["gvisor"]),
-            ]
+                cell = rows.get((phase, level, script), ([], 0, 0))[0]
+                p99 = percentile(cell, 99) if len(cell) >= P99_MIN_N else None
+                line += [len(cell), fmt(percentile(cell, 50)), fmt(p99)]
             writer.writerow(line)
     sys.stdout.write(f"wrote {out / 'latency.csv'} and {out / 'comparison.csv'}\n")
 
