@@ -154,6 +154,30 @@ printf '{"mcp":{"playwright":{"type":"local","command":["%s","--x"],"enabled":tr
 printf '[mcp_servers.playwright]\ncommand = "%s"\nargs = ["--x"]\n' "$pwcmd" >"$scratch4/home/.codex/config.toml"
 state_own="$(state4)"; run_browser
 [[ "$(state4)" == "$state_own" ]] || fail "rex-browser.sh changed a Playwright MCP entry that is not exactly the earlier image's, or a file that is not JSON"
+# Codex's config.toml is edited by exact text match, so the cases that match by accident or damage the file are
+# checked on their own: a link into S3 Files stays a link with its target cleaned, a file with a NUL byte and a block
+# inside a multi-line string are left as they are, and no temporary file is left beside the file.
+codex_case_ok() {  # codex_case_ok <rex-browser.sh>
+  local blk h="$scratch4/home/.codex" k="$keep/codex" nul
+  blk=$'\n[mcp_servers.playwright]\ncommand = "'"$pwcmd"$'"\nargs = []\n'
+  mkdir -p "$k"; rm -f "$h/config.toml"
+  printf 'model = "m"\n%s\n[mine]\nx = 1\n' "$blk" >"$k/config.toml"; ln -s "$k/config.toml" "$h/config.toml"
+  run_browser "$1"
+  [[ -L "$h/config.toml" && "$(cat "$k/config.toml")" == $'model = "m"\n\n[mine]\nx = 1' && -z "$(ls -A "$k" | grep -v '^config.toml$')" ]] || return 1
+  rm -f "$h/config.toml"; printf 'model = "m"\n%s\n[mine]\nx = 1\n' "$blk" >"$h/config.toml"; printf '\0' >>"$h/config.toml"; nul="$(sha256sum <"$h/config.toml")"
+  run_browser "$1"; [[ "$(sha256sum <"$h/config.toml")" == "$nul" ]] || return 1
+  local q before
+  for q in '"""' "'''"; do
+    { echo 'x = 1'; printf 'note = %s\n%s%s\n' "$q" "${blk#$'\n'}" "$q"; } >"$h/config.toml"
+    before="$(sha256sum <"$h/config.toml")"; run_browser "$1"; [[ "$(sha256sum <"$h/config.toml")" == "$before" ]] || return 1
+  done
+}
+codex_case_ok "$DIR/image/rex-browser.sh" || fail "rex-browser.sh mishandled Codex's config.toml: a link, a file with a NUL byte, or a block inside a multi-line string"
+for e in 's/ && "\$(LC_ALL=C; echo \${#txt})" == "\$(wc -c <"\$codex_cfg")"//' 's/ % 2 == 0 && ( (\${#before} - \${#q2}) \/ 3 ) % 2 == 0 ))/ % 2 == 0 ))/' \
+    's/^codex_cfg="\$(readlink -f "\${HOME:?}\/.codex\/config.toml" 2>\/dev\/null)"/codex_cfg="$HOME\/.codex\/config.toml"/'; do
+  m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "rex-browser.sh Codex mutant $e is stale"; continue; }
+  ! codex_case_ok "$m" || fail "rex-browser.sh Codex mutant not caught: $e"
+done
 for s in "$scratch4/cl/skills/terminal-browser" "$scratch4/home/.kiro/skills/terminal-browser" "$scratch4/home/.agents/skills/terminal-browser"; do
   [[ "$(cat "$s/SKILL.md" 2>/dev/null)" == 'tb skill' ]] || fail "the terminal-browser skill is missing in $s"
 done

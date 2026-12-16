@@ -18,7 +18,7 @@ log() { echo "[rex-browser] $*"; }
 # holds exactly it. A missing file, a file that is not JSON and any other entry are left as they are. The result
 # replaces the file through a temporary file and a rename, with the original's mode.
 unmerge() {
-  local f="$1" want="$2" path="$3"
+  local f="$(readlink -f "$1" 2>/dev/null)" want="$2" path="$3"
   [[ -s "$f" ]] && jq -e type "$f" >/dev/null 2>&1 || return 0
   jq -e --arg cmd "$PW" "getpath($path) == $want" "$f" >/dev/null 2>&1 || return 0
   local tmp; tmp="$(mktemp "$f.XXXXXX")" || return 0
@@ -33,14 +33,20 @@ mkdir -p "$CLAUDE_CONFIG_DIR"
 ( flock -w 5 9 || exit 0
   unmerge "$claude_cfg" '{type: "stdio", command: $cmd, args: [], env: {}}' '["mcpServers","playwright"]'
 ) 9>"$claude_cfg.rex-trust.lock"
-# Codex: a table in config.toml, which is the developer's. Only the exact lines the earlier image appended go.
-codex_cfg="${HOME:?}/.codex/config.toml"
+# Codex: a table in config.toml, which is the developer's (the file may be a link into S3 Files). Only the exact lines
+# the earlier image appended go, and only when the file is text and the block is not inside a multi-line string.
+# shortcut: this is a text match, not a TOML parser; the quote check below covers the one way a block at the start
+# of a line can sit inside a value. Upgrade to a parser if the pod ever needs to edit other tables.
+codex_cfg="$(readlink -f "${HOME:?}/.codex/config.toml" 2>/dev/null)"
 if [[ -f "$codex_cfg" ]]; then
   old=$'\n[mcp_servers.playwright]\ncommand = "'"$PW"$'"\nargs = []\n'
   txt="$(cat "$codex_cfg"; echo x)"; txt="${txt%x}"
-  if [[ "$txt" == *"$old"* ]]; then
-    printf '%s' "${txt/"$old"/}" >"$codex_cfg.rex-new" && cat "$codex_cfg.rex-new" >"$codex_cfg"; rm -f "$codex_cfg.rex-new"
-    log "removed the Playwright MCP table from $codex_cfg"
+  if [[ "$txt" == *"$old"* && "$(LC_ALL=C; echo ${#txt})" == "$(wc -c <"$codex_cfg")" ]]; then   # no NUL byte was dropped
+    before="${txt%%"$old"*}"; q1="${before//\"\"\"/}"; q2="${before//\'\'\'/}"
+    if (( ( (${#before} - ${#q1}) / 3 ) % 2 == 0 && ( (${#before} - ${#q2}) / 3 ) % 2 == 0 )); then
+      tmp="$(mktemp "$codex_cfg.XXXXXX")" && chmod --reference="$codex_cfg" "$tmp" 2>/dev/null &&
+        printf '%s' "${txt/"$old"/}" >"$tmp" && mv "$tmp" "$codex_cfg" && log "removed the Playwright MCP table from $codex_cfg" || { rm -f "$tmp"; log "could not edit $codex_cfg"; }
+    fi
   fi
 fi
 unmerge "$HOME/.config/opencode/opencode.json" '{type: "local", command: [$cmd], enabled: true}' '["mcp","playwright"]'

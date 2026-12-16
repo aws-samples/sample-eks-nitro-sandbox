@@ -521,7 +521,7 @@ target. Oh My Pi reads the shared `~/.agents/skills` folder, where the Rex skill
 `opencode.json`, Pi's, Oh My Pi's and Kiro CLI's `mcp.json` and Codex's `config.toml`, but only when the entry
 is exactly what the earlier image wrote: the same fields, with the command `/opt/rex/pw-mcp`, which no longer
 exists. An entry that differs in any field (your own `playwright` server, or one you edited), every other
-server and setting, and a file that is not valid JSON are left as they are. If you pointed one of your own
+server and setting, and a file that is not valid JSON are left as they are. In Codex's `config.toml` the three lines are found by text, not by parsing the file, so a file with a NUL byte, or a block inside a multi-line string, is left as it is. The edit goes through a temporary file next to the real file and a rename, so a link into S3 Files stays a link. If you pointed one of your own
 servers at `/opt/rex/pw-mcp` with exactly those fields, it is removed too, because it could not start. The
 earlier image also turned Oh My Pi's own browser tool off in the overlay the pod writes at every start; the
 pod no longer does, so Oh My Pi's own browser tool is on again.
