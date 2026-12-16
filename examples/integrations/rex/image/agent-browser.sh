@@ -9,9 +9,20 @@ if [ -z "${AGENT_BROWSER_EXECUTABLE_PATH:-}" ]; then
   AGENT_BROWSER_EXECUTABLE_PATH="$shell"
 fi
 # Chromium's own sandbox needs unprivileged user namespaces or a setuid helper, and the pod has neither (see
-# ELECTRON_DISABLE_SANDBOX in the Dockerfile), so the browser starts with --no-sandbox, as Playwright starts it;
-# the boundary is the pod's Nitro sandbox. agent-browser adds the flag itself only where it detects a container.
-export AGENT_BROWSER_EXECUTABLE_PATH AGENT_BROWSER_ARGS="${AGENT_BROWSER_ARGS:---no-sandbox}" \
+# ELECTRON_DISABLE_SANDBOX in the Dockerfile), so the browser starts with --no-sandbox, as Playwright starts it.
+# That removes the isolation between the browser and the rest of the pod: a page that compromised the browser
+# could reach what the pod's user can. The Nitro sandbox is the boundary around the pod, not inside it.
+# agent-browser adds the flag itself only where it detects a container, so it is added here to the caller's own
+# arguments (newline separated if they are, otherwise comma separated).
+nl='
+'
+case "${AGENT_BROWSER_ARGS:-}" in
+  "") AGENT_BROWSER_ARGS=--no-sandbox ;;
+  *--no-sandbox*) ;;
+  *"$nl"*) AGENT_BROWSER_ARGS="$AGENT_BROWSER_ARGS$nl--no-sandbox" ;;
+  *) AGENT_BROWSER_ARGS="$AGENT_BROWSER_ARGS,--no-sandbox" ;;
+esac
+export AGENT_BROWSER_EXECUTABLE_PATH AGENT_BROWSER_ARGS \
        AGENT_BROWSER_SKILLS_DIR="${AGENT_BROWSER_SKILLS_DIR:-/opt/agent-browser/node_modules/agent-browser/skill-data}" \
        AGENT_BROWSER_NO_VERSION_CHECK="${AGENT_BROWSER_NO_VERSION_CHECK:-1}"
 exec /opt/agent-browser/bin/agent-browser "$@"
