@@ -32,7 +32,12 @@ ARG BUN_SHA256_ARM64=04778f1f42399a69d086853e9c7af4acf574b2f21a43d0dc673853d8b84
 ARG TB_VERSION=0.19.0
 ARG TB_SHA256_AMD64=9244661b7905c52df1d54a7b1e8647b316ac81e3173c8b2971b6579772d1da7b
 ARG TB_SHA256_ARM64=3788d15c0c80c9db25e0acc4532a7f250b0c692079a8c9aaa517c4bf2d2d644f
-ARG PLAYWRIGHT_MCP_VERSION=0.0.87
+# The Playwright CLI (@playwright/cli) the playwright-cli skill drives. The integrity is the registry's
+# dist.integrity for this version, checked after install against the one npm recorded.
+ARG PLAYWRIGHT_CLI_VERSION=0.1.26
+# The playwright-core the CLI brings (its own dependency, not the version in mise.toml); the build stops when it moves.
+ARG PLAYWRIGHT_CLI_CORE=1.66.0-alpha-2026-12-10
+ARG PLAYWRIGHT_CLI_INTEGRITY=sha512-8MtcuWmPapsavTuDiT1Es1f4IQmxKPUoUIhyutUjVNfz2hSoB6xti9PV8TLqV8qw2QH0STv+4MbS75AF4shBCA==
 # pipx, as the release's single-file application pipx.pyz (the same file for amd64 and arm64), run by the
 # image's Python through its `#!/usr/bin/env python3` line.
 ARG PIPX_VERSION=1.21.5
@@ -140,11 +145,22 @@ RUN apt-get update; \
 RUN ln -s "$(mise where npm:playwright)/node_modules" /node_modules; \
     cd /tmp; node -e "require('playwright')"; node --input-type=module -e "import 'playwright'"
 
-# The Playwright MCP server the coding CLIs run (through /opt/rex/pw-mcp), pinned. It brings its own
-# playwright-core and uses the headless shell above, which pw-mcp names.
-RUN npm install --prefix /opt/playwright-mcp --no-audit --no-fund "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}"; \
-    rm -rf /cache/* /root/.cache /root/.npm; chmod -R a+rX /opt/playwright-mcp; \
-    test "$(node -p "require('/opt/playwright-mcp/node_modules/@playwright/mcp/package.json').version")" = "$PLAYWRIGHT_MCP_VERSION"
+# The Playwright CLI and the two skills the coding CLIs get at start (rex-browser.sh): playwright-cli, the
+# skill for this CLI, and playwright-trace, which reads the trace files it records. Both are taken from the
+# packages, so they match the pinned versions. The CLI brings its own playwright-core (checked below),
+# and runs the image's headless shell. The component-testing skill is left out: it scaffolds React and Vue story
+# galleries and needs a project the pod does not have.
+RUN npm install --prefix /opt/playwright-cli --no-audit --no-fund "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}"; \
+    rm -rf /cache/* /root/.cache /root/.npm; \
+    test "$(node -p "require('/opt/playwright-cli/node_modules/@playwright/cli/package.json').version")" = "$PLAYWRIGHT_CLI_VERSION"; \
+    test "$(jq -r '.packages["node_modules/@playwright/cli"].integrity' /opt/playwright-cli/node_modules/.package-lock.json)" = "$PLAYWRIGHT_CLI_INTEGRITY"; \
+    test "$(node -p "require('/opt/playwright-cli/node_modules/playwright-core/package.json').version")" = "$PLAYWRIGHT_CLI_CORE"; \
+    mkdir -p /opt/rex/skills; \
+    cp -r /opt/playwright-cli/node_modules/@playwright/cli/skills/playwright-cli /opt/rex/skills/; \
+    cp -r /opt/playwright-cli/node_modules/playwright-core/lib/tools/skills/playwright-trace /opt/rex/skills/; \
+    echo "${PLAYWRIGHT_CLI_VERSION}" >/opt/rex/skills/VERSION; \
+    chmod -R a+rX /opt/playwright-cli /opt/rex/skills; \
+    test -f /opt/rex/skills/playwright-cli/SKILL.md; test -f /opt/rex/skills/playwright-trace/SKILL.md
 
 # terminal-browser: a browser that opens in a Rex pane. It is an Electron app that carries its own
 # Chromium, and Playwright drives Chromium builds, not an Electron app, so the image keeps the headless
@@ -200,7 +216,7 @@ RUN rm -f /etc/machine-id; ln -s /data/machine-id /etc/machine-id
 COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 
 COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh rex-browser.sh /opt/rex/
-COPY --chmod=0755 pw-mcp.sh /opt/rex/pw-mcp
+COPY --chmod=0755 playwright-cli.sh /usr/local/bin/playwright-cli
 COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/
 COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume
 COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
