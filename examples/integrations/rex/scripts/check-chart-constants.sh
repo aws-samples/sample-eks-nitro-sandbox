@@ -613,5 +613,80 @@ for e in 's/\[\[ "\${mark%% \*}" == "\$ver" \]\] \&\& return 0/true/' \
   ! skills_ok "$m" || fail "skills mutant not caught: $e"
 done
 
+# 19. agent-browser for all six CLIs. The image pins agent-browser and its platform package (the native binary), checks both npm
+# integrities, runs no install script (its postinstall can download a binary), and takes the agent-browser skill from the package.
+# The launcher /usr/local/bin/agent-browser gives it the image's headless shell, the package's skill guides and no update check, a
+# caller's value winning. rex-browser.sh installs the skill like the Playwright skills (section 18), from its own folder and version.
+ab_ok() {  # ab_ok <Dockerfile>
+  grep -q '^ARG AGENT_BROWSER_VERSION=[0-9][0-9.]*$' "$1" &&
+  for a in '' _AMD64 _ARM64; do grep -q "^ARG AGENT_BROWSER_INTEGRITY$a=sha512-[A-Za-z0-9+/]\{86\}==\$" "$1" || return 1; done &&
+  grep -qF 'amd64) a=x64 s=$AGENT_BROWSER_INTEGRITY_AMD64 ;; arm64) a=arm64 s=$AGENT_BROWSER_INTEGRITY_ARM64 ;;' "$1" &&
+  grep -qF 'npm install --prefix /opt/agent-browser --ignore-scripts --no-audit --no-fund "agent-browser@${AGENT_BROWSER_VERSION}"' "$1" &&
+  grep -qF "test \"\$(jq -r '.packages[\"node_modules/agent-browser\"].integrity' \"\$l\")\" = \"\$AGENT_BROWSER_INTEGRITY\"" "$1" &&
+  grep -qF 'test "$(jq -r --arg p "node_modules/@agent-browser/cli-linux-$a-gnu" '"'"'.packages[$p].integrity'"'"' "$l")" = "$s"' "$1" &&
+  grep -qF 'ln -s "../node_modules/@agent-browser/cli-linux-$a-gnu/bin/agent-browser" /opt/agent-browser/bin/agent-browser' "$1" &&
+  grep -qF 'cp -r /opt/agent-browser/node_modules/agent-browser/skills/agent-browser /opt/rex/agent-browser-skills/' "$1" &&
+  grep -qF 'echo "${AGENT_BROWSER_VERSION}" >/opt/rex/agent-browser-skills/VERSION' "$1" &&
+  grep -qF 'test "$(/opt/agent-browser/bin/agent-browser --version)" = "agent-browser ${AGENT_BROWSER_VERSION}"' "$1" &&
+  grep -q '^COPY --chmod=0755 agent-browser.sh /usr/local/bin/agent-browser$' "$1"
+}
+ab_ok "$df" || fail "the image does not pin agent-browser and its native binary with both integrities checked and no install script, or does not install its skill and launcher"
+for e in 's/^ARG AGENT_BROWSER_VERSION=.*/ARG AGENT_BROWSER_VERSION=latest/' '/^ARG AGENT_BROWSER_INTEGRITY_ARM64=/d' 's/ --ignore-scripts / /' \
+    's/= "\$AGENT_BROWSER_INTEGRITY"/= "x"/' 's/'"'"'\.packages\[\$p\]\.integrity'"'"' "\$l")" = "\$s"/'"'"'.packages[$p].integrity'"'"' "$l")" = "$a"/' \
+    's/a=x64 s=\$AGENT_BROWSER_INTEGRITY_AMD64/a=x64 s=$AGENT_BROWSER_INTEGRITY_ARM64/' '/^COPY --chmod=0755 agent-browser.sh /d' \
+    's#>/opt/rex/agent-browser-skills/VERSION#>/opt/rex/agent-browser-skills/V#' 's#cli-linux-\$a-gnu/bin/agent-browser" /opt#cli-linux-$a-musl/bin/agent-browser" /opt#'; do
+  m="$(mutate "$df" "$e")" || { fail "agent-browser mutant $e is stale"; continue; }
+  ! ab_ok "$m" || fail "agent-browser mutant not caught: $e"
+done
+# The launcher with a stub binary (its fixed path is replaced on a copy) and a stub headless shell.
+ab_launcher_ok() {  # ab_launcher_ok <script>
+  local r="$scratch/abl.$RANDOM" s c; mkdir -p "$r/b/chromium_headless_shell-1/chrome-headless-shell-linux64" "$r/bin"
+  s="$r/b/chromium_headless_shell-1/chrome-headless-shell-linux64/chrome-headless-shell"; printf '#!/bin/sh\n' >"$s"; chmod +x "$s"
+  printf '#!/bin/sh\necho "$AGENT_BROWSER_EXECUTABLE_PATH|$AGENT_BROWSER_SKILLS_DIR|$AGENT_BROWSER_NO_VERSION_CHECK|$*"\n' >"$r/bin/ab"; chmod +x "$r/bin/ab"
+  grep -qxF 'exec /opt/agent-browser/bin/agent-browser "$@"' "$1" || return 1
+  c="$r/launcher"; sed "s#^exec /opt/agent-browser/bin/agent-browser #exec $r/bin/ab #" "$1" >"$c"
+  [[ "$(env -u AGENT_BROWSER_EXECUTABLE_PATH -u AGENT_BROWSER_SKILLS_DIR -u AGENT_BROWSER_NO_VERSION_CHECK PLAYWRIGHT_BROWSERS_PATH="$r/b" sh "$c" open x 2>/dev/null)" == \
+     "$s|/opt/agent-browser/node_modules/agent-browser/skill-data|1|open x" ]] || return 1
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_EXECUTABLE_PATH=/mine AGENT_BROWSER_SKILLS_DIR=/sk AGENT_BROWSER_NO_VERSION_CHECK=0 sh "$c" 2>/dev/null)" == "/mine|/sk|0|" ]] || return 1
+  ! PLAYWRIGHT_BROWSERS_PATH="$r/none" sh "$c" >/dev/null 2>"$r/err" && grep -q 'no Chromium headless shell' "$r/err"
+}
+abl="$DIR/image/agent-browser.sh"
+ab_launcher_ok "$abl" || fail "agent-browser.sh does not pass the headless shell, the skill guides and no update check, let a caller's value win, or stop when the shell is missing"
+for e in 's/AGENT_BROWSER_EXECUTABLE_PATH:-\$shell/AGENT_BROWSER_EXECUTABLE_PATH:-\/x/' 's#agent-browser/skill-data}#agent-browser/skills}#' \
+    's/AGENT_BROWSER_NO_VERSION_CHECK="\${AGENT_BROWSER_NO_VERSION_CHECK:-1}"/AGENT_BROWSER_NO_VERSION_CHECK=1/' 's/^\[ -x "\$shell" \] || //' \
+    's#^exec /opt/agent-browser/bin/agent-browser#exec /opt/agent-browser/node_modules/agent-browser/bin/agent-browser.js#'; do
+  m="$(mutate "$abl" "$e")" || { fail "agent-browser.sh mutant $e is stale"; continue; }
+  ! ab_launcher_ok "$m" || fail "agent-browser.sh mutant not caught: $e"
+done
+# rex-browser.sh on a scratch HOME with a stub agent-browser skills folder (and no Playwright skills): the skill reaches the three
+# folders with its own version, a second start does not copy it again, a new version refreshes it, and a developer's own or edited
+# folder is left as it is.
+ab_skill_ok() {  # ab_skill_ok <rex-browser.sh>
+  local r="$scratch/abs.$RANDOM" d ino; mkdir -p "$r/ab/agent-browser" "$r/cl" "$r/home/.kiro/skills/agent-browser" "$r/keep" "$r/nobin"
+  echo "ab skill" >"$r/ab/agent-browser/SKILL.md"; echo 9.1 >"$r/ab/VERSION"
+  echo mine >"$r/home/.kiro/skills/agent-browser/SKILL.md"
+  local run='HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cl" KEEP="$r/keep" TB="$r/none" SK="$r/none" AB_SK="$r/ab" PATH="$r/nobin:$PATH" bash "$1" >/dev/null 2>&1'
+  r="$r" bash -c "$run" _ "$1" || return 1
+  for d in "$r/cl/skills" "$r/home/.agents/skills"; do
+    [[ "$(cat "$d/agent-browser/SKILL.md" 2>/dev/null)" == 'ab skill' && "$(cut -d" " -f1 "$d/agent-browser/.rex-image-skill" 2>/dev/null)" == 9.1 ]] || return 1
+  done
+  [[ "$(cat "$r/home/.kiro/skills/agent-browser/SKILL.md")" == mine && ! -e "$r/home/.kiro/skills/agent-browser/.rex-image-skill" ]] || return 1
+  ino="$(stat -c %i "$r/cl/skills/agent-browser")"; r="$r" bash -c "$run" _ "$1" || return 1
+  [[ "$(stat -c %i "$r/cl/skills/agent-browser")" == "$ino" ]] || return 1
+  echo edited >"$r/home/.agents/skills/agent-browser/SKILL.md"; echo "ab skill 2" >"$r/ab/agent-browser/SKILL.md"; echo 9.2 >"$r/ab/VERSION"
+  r="$r" bash -c "$run" _ "$1" || return 1
+  [[ "$(cat "$r/home/.agents/skills/agent-browser/SKILL.md")" == edited && "$(cat "$r/cl/skills/agent-browser/SKILL.md")" == 'ab skill 2' ]] || return 1
+  [[ "$(cat "$r/home/.kiro/skills/agent-browser/SKILL.md")" == mine && ! -e "$r/cl/skills/playwright-cli" ]] || return 1
+  grep -qF 'SK="${AB_SK:-/opt/rex/agent-browser-skills}" install_skill agent-browser "$d"' "$1"
+}
+ab_skill_ok "$DIR/image/rex-browser.sh" || fail "rex-browser.sh does not install the agent-browser skill for the six CLIs with its own version, copies it again, or changes a developer's own skill"
+for e in 's#SK="\${AB_SK:-/opt/rex/agent-browser-skills}" install_skill agent-browser#install_skill agent-browser#' \
+    's#SK="\${AB_SK:-/opt/rex/agent-browser-skills}"#SK="${AB_SK:-/opt/rex/skills}"#' \
+    '/agent-browser skill, the same way/{n;s# "\$HOME/.agents/skills"; do#; do#}' '/agent-browser skill, the same way/{n;s#"\$CLAUDE_CONFIG_DIR/skills" ##}'; do
+  m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "agent-browser skill mutant $e is stale"; continue; }
+  ! ab_skill_ok "$m" || fail "agent-browser skill mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: agent-browser pinned with both integrities checked and no install script, its launcher on the image's headless shell, its skill installed for the six CLIs without touching a developer's own"
+
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc
