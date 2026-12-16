@@ -100,7 +100,9 @@ resource "kubernetes_manifest" "nodeclass" {
       subnetSelectorTerms        = [for id in local.subnet_ids : { id = id }]
       advancedNetworking         = { associatePublicIPAddress = var.associate_public_ip }
       ephemeralStorage           = { size = "100Gi" }
-      tags                       = { project = var.project_tag }
+      # No custom tags: the managed policy AmazonEKSComputePolicy lets the cluster role create
+      # launch templates only with the eks: and kubernetes.io/cluster/ tag keys, so a NodeClass
+      # with a project tag stays not Ready (CreateLaunchTemplateAuthCheckFailed).
     }
   }
 }

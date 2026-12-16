@@ -263,10 +263,11 @@ def pod_state(ns: str, name: str) -> dict[str, Any]:
 
 
 INSPECT_COMMANDS = [
-    ("kernel build", ["uname", "-r"]),
+    ("kernel release", ["uname", "-r"]),
+    ("kernel build", ["uname", "-v"]),
     ("boot command line", ["cat", "/proc/cmdline"]),
     ("time since boot (s, idle s)", ["cat", "/proc/uptime"]),
-    ("block devices", ["lsblk"]),
+    ("block devices", ["cat", "/proc/partitions"]),
     ("block device bus", ["ls", "-l", "/sys/block"]),
 ]
 
@@ -295,7 +296,9 @@ def inspect(args: argparse.Namespace) -> None:
             say(f"== {name} (node kernel {kernel})")
             for title, cmd in INSPECT_COMMANDS:
                 say(f"-- {title}: {' '.join(cmd)}")
-                say(exec_in(ns, name, cmd).rstrip("\n"))
+                got = kubectl(["exec", name, "--", *cmd], ns, check=False)
+                text = (got.stdout + got.stderr).rstrip("\n")
+                say(text if got.returncode == 0 else f"{text}\n(exit code {got.returncode})")
     finally:
         delete_pods(ns, names)
 

@@ -110,6 +110,7 @@ def write_direct_csv() -> None:
 
 
 def write_csv() -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
     write_pvc_csv()
     write_direct_csv()
     rows: list[list[Any]] = []
@@ -228,6 +229,7 @@ def summary() -> None:
 
 def cw() -> None:
     """Read EBS bytes and ops of each volume for the test window and the fsync check."""
+    OUT.mkdir(parents=True, exist_ok=True)
     rows = []
     for d in sorted(RAW.glob("*/pvc-check.json")):
         runtime = d.parent.name

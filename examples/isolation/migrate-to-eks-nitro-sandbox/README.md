@@ -85,15 +85,16 @@ aws eks describe-cluster --name $CLUSTER_NAME --region $AWS_REGION \
 [
     "coredns",
     "kube-proxy",
+    "metrics-server",
     "vpc-cni"
 ]
 [
     true,
-    "arn:aws:iam::123456789012:role/<auto-mode-node-role>"
+    "arn:aws:iam::123456789012:role/eksctl-my-auto-mode-cluster-cluster-AutoModeNodeRole-<suffix>"
 ]
 ```
 
-The cluster may list more add-ons. The account number and the role name are yours, and
+Output from the fresh run on December 15, 2026. The account number is replaced by `123456789012`, the cluster name by `my-auto-mode-cluster`, and node names by placeholders. The cluster may list more add-ons, such as `metrics-server`, which `eksctl` adds. The account number and the role name are yours, and
 `123456789012` stands for your account in every example on this page. Terraform reuses the
 Auto Mode node role for its own node class and creates a separate IAM role for each managed
 node group.
@@ -180,6 +181,15 @@ kubectl get runtimeclass kata-qemu
 kubectl get nodes -l pool=kata
 ```
 
+```text
+NAME        HANDLER     AGE
+kata-qemu   kata-qemu   28s
+NAME          STATUS   ROLES    AGE   VERSION
+<kata-node>   Ready    <none>   79s   v1.36.7-eks-ea69a9e
+```
+
+Output from the fresh run on December 15, 2026. The account number is replaced by `123456789012`, the cluster name by `my-auto-mode-cluster`, and node names by placeholders.
+
 Terraform creates the gVisor node group from a second launch template. Its user data
 (`terraform/userdata-gvisor.mime`) downloads `gvisor.tar.bz2` for the release in the variable
 `gvisor_release`, checks it against the SHA-512 in `terraform/gvisor.tar.bz2.sha512`, and installs `runsc` and
@@ -194,6 +204,15 @@ Terraform also creates the `gvisor` RuntimeClass (handler `runsc`, scheduled to 
 kubectl get runtimeclass gvisor
 kubectl get nodes -l pool=gvisor
 ```
+
+```text
+NAME     HANDLER   AGE
+gvisor   runsc     2m23s
+NAME           STATUS   ROLES    AGE   VERSION
+<gvisor-node>  Ready    <none>   76s   v1.36.7-eks-ea69a9e
+```
+
+Output from the fresh run on December 15, 2026. The account number is replaced by `123456789012`, the cluster name by `my-auto-mode-cluster`, and node names by placeholders.
 
 The API token is a random string that Terraform stores in the Secret `tool-runner-token`. It
 is also in the Terraform state, so keep the state private.
@@ -211,9 +230,9 @@ docker push "$LT_REPO:v1"
 docker inspect --format '{{index .RepoDigests 0}}' "$TR_REPO:v1" "$LT_REPO:v1"
 ```
 
-Copy each repository and digest into `manifests/base/kustomization.yaml`, in place of the two
-`123456789012.dkr.ecr.us-west-2.amazonaws.com` entries under `images:`. The pods pull by digest, so a tag that moves cannot
-change what runs.
+In `manifests/base/kustomization.yaml`, under `images:`, set `newName` of each entry to its repository
+and `digest` to its digest. Keep `name` as it is, because it must match the image name in the manifests.
+The pods pull by digest, so a tag that moves cannot change what runs.
 
 ## Source phase one: Kata Containers
 
@@ -229,13 +248,22 @@ has the Guaranteed QoS class. Check that a request works and that the token is n
 ```bash
 # No token
 kubectl --namespace tool-runner exec deploy/loadgen -- sh -c \
-  'hey -n 1 -m POST -d "{\"script\":\"file-write\"}" http://tool-runner:8080/run' | grep -A1 'Status code'
+  'hey -n 1 -c 1 -m POST -d "{\"script\":\"file-write\"}" http://tool-runner:8080/run' | grep -A1 'Status code'
 # With the token
 kubectl --namespace tool-runner exec deploy/loadgen -- sh -c \
-  'hey -n 1 -m POST -d "{\"script\":\"file-write\"}" -H "Authorization: Bearer $(cat /run/secrets/api/token)" http://tool-runner:8080/run' | grep -A1 'Status code'
+  'hey -n 1 -c 1 -m POST -d "{\"script\":\"file-write\"}" -H "Authorization: Bearer $(cat /run/secrets/api/token)" http://tool-runner:8080/run' | grep -A1 'Status code'
 ```
 
-The app returns status 401 to the first request and status 200 to the second.
+```text
+# No token
+Status code distribution:
+  [401]	1 responses
+# With the token
+Status code distribution:
+  [200]	1 responses
+```
+
+Output from the fresh run on December 15, 2026. The account number is replaced by `123456789012`, the cluster name by `my-auto-mode-cluster`, and node names by placeholders.
 
 ### Run the load test on Kata
 
@@ -336,6 +364,16 @@ Terraform sets. Pass `--namespace` if you changed the namespace name. It creates
 if a class of that name exists without the label. `cleanup` deletes the pods and claims by name, and a
 StorageClass only when it has the label.
 
+### Test setup
+
+Before the first `fio` command, `disk_test.py run` saves the live objects of the volume to
+`results/raw/disk-test/<runtime>/`: the StorageClass, the claim, the PersistentVolume, and the output of
+`aws ec2 describe-volumes` and `aws ec2 describe-volumes-modifications`. The sample asks for gp3 with the
+default 3000 IOPS and 125 MiB/s. The record below shows what the volume has, which can differ from what the
+StorageClass asks for.
+
+TODO: output from the fresh run (volume record, one block per runtime)
+
 Each run first records whether the pod starts and the volume mounts, and what the guest sees.
 It then runs reads and writes with 4 KiB, 1 MiB and 64 MiB blocks, with and without `fsync`,
 on cached and on cold data. `cw` reads the `AWS/EBS` metrics of each volume from CloudWatch, so
@@ -383,11 +421,106 @@ drain with `--dry-run=server`, and changes nothing:
 scripts/migrate.sh --cluster <cluster> --dry-run
 ```
 
+```text
+== dry run: nothing will change
+
+== 1/3 patch the Deployments to run in Nitro sandboxes
+the app runs with runtimeClassName 'gvisor' now
+deployment.apps/tool-runner patched
+deployment.apps/neighbour-low patched
+deployment.apps/neighbour-high patched
+
+== 2/3 wait for the app rollout
+DRY RUN, not run: kubectl rollout status deployment/tool-runner
+
+== 3/3 cordon, drain and delete the community node groups: kata-qemu gvisor-runsc
+-- node group 'kata-qemu'
+DRY RUN, not run: kubectl cordon node/<kata-node>
+node/<kata-node> cordoned (server dry run)
+Warning: ignoring DaemonSet-managed Pods: kube-system/aws-node-xs62x, kube-system/ebs-csi-node-7hv26, kube-system/eks-pod-identity-agent-qhpdb, kube-system/kata-deploy-75cnk, kube-system/kube-proxy-j88sq
+evicting pod kube-system/metrics-server-5bdfbbc7b5-qgxcp (server dry run)
+evicting pod kube-system/coredns-669b99587c-9zdz5 (server dry run)
+evicting pod kube-system/ebs-csi-controller-74b55f78d7-jbjbz (server dry run)
+node/<kata-node> drained (server dry run)
+DRY RUN, not run: aws eks delete-nodegroup --region us-west-2 --cluster-name my-auto-mode-cluster --nodegroup-name kata-qemu
+-- node group 'gvisor-runsc'
+DRY RUN, not run: kubectl cordon node/<gvisor-node>
+node/<gvisor-node> cordoned (server dry run)
+Warning: ignoring DaemonSet-managed Pods: kube-system/aws-node-frwqr, kube-system/ebs-csi-node-72w99, kube-system/eks-pod-identity-agent-g8rnd, kube-system/kube-proxy-tl92p
+evicting pod tool-runner/tool-runner-c67c5489f-gtjtd (server dry run)
+evicting pod kube-system/metrics-server-5bdfbbc7b5-k66t9 (server dry run)
+evicting pod kube-system/coredns-669b99587c-l6vrp (server dry run)
+evicting pod kube-system/ebs-csi-controller-74b55f78d7-8szkz (server dry run)
+node/<gvisor-node> drained (server dry run)
+DRY RUN, not run: aws eks delete-nodegroup --region us-west-2 --cluster-name my-auto-mode-cluster --nodegroup-name gvisor-runsc
+
+== done
+Run 'terraform apply -var enable_kata=false -var enable_gvisor=false' in terraform/ to remove the rest of the community runtime resources.
+```
+
+Output from the fresh run on December 15, 2026. The account number is replaced by `123456789012`, the cluster name by `my-auto-mode-cluster`, and node names and pod IP addresses by placeholders.
+
 Then run it for real:
 
 ```bash
 scripts/migrate.sh --cluster <cluster>
 ```
+
+```text
+== 1/3 patch the Deployments to run in Nitro sandboxes
+the app runs with runtimeClassName 'gvisor' now
+deployment.apps/tool-runner patched
+deployment.apps/neighbour-low patched
+deployment.apps/neighbour-high patched
+
+== 2/3 wait for the app rollout
+Waiting for deployment "tool-runner" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "tool-runner" rollout to finish: 1 old replicas are pending termination...
+deployment "tool-runner" successfully rolled out
+NAME                           READY   STATUS    RESTARTS   AGE   IP                NODE                  NOMINATED NODE   READINESS GATES
+tool-runner-6f4cd75577-s76mp   1/1     Running   0          50s   <pod-ip>   <nitro-node>   <none>           <none>
+
+== 3/3 cordon, drain and delete the community node groups: kata-qemu gvisor-runsc
+-- node group 'kata-qemu'
+node/<kata-node> cordoned
+node/<kata-node> already cordoned
+Warning: ignoring DaemonSet-managed Pods: kube-system/aws-node-xs62x, kube-system/ebs-csi-node-7hv26, kube-system/eks-pod-identity-agent-qhpdb, kube-system/kata-deploy-75cnk, kube-system/kube-proxy-j88sq
+evicting pod kube-system/metrics-server-5bdfbbc7b5-qgxcp
+evicting pod kube-system/ebs-csi-controller-74b55f78d7-jbjbz
+evicting pod kube-system/coredns-669b99587c-9zdz5
+pod/ebs-csi-controller-74b55f78d7-jbjbz evicted
+pod/metrics-server-5bdfbbc7b5-qgxcp evicted
+pod/coredns-669b99587c-9zdz5 evicted
+node/<kata-node> drained
+<JSON of aws eks delete-nodegroup, cut>
+-- node group 'gvisor-runsc'
+node/<gvisor-node> cordoned
+node/<gvisor-node> already cordoned
+Warning: ignoring DaemonSet-managed Pods: kube-system/aws-node-frwqr, kube-system/ebs-csi-node-72w99, kube-system/eks-pod-identity-agent-g8rnd, kube-system/kube-proxy-tl92p
+evicting pod kube-system/metrics-server-5bdfbbc7b5-k66t9
+evicting pod kube-system/coredns-669b99587c-l6vrp
+evicting pod kube-system/ebs-csi-controller-74b55f78d7-8szkz
+error when evicting pods/"ebs-csi-controller-74b55f78d7-8szkz" -n "kube-system" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+error when evicting pods/"metrics-server-5bdfbbc7b5-k66t9" -n "kube-system" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+evicting pod kube-system/ebs-csi-controller-74b55f78d7-8szkz
+evicting pod kube-system/metrics-server-5bdfbbc7b5-k66t9
+error when evicting pods/"ebs-csi-controller-74b55f78d7-8szkz" -n "kube-system" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+error when evicting pods/"metrics-server-5bdfbbc7b5-k66t9" -n "kube-system" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+pod/coredns-669b99587c-l6vrp evicted
+evicting pod kube-system/ebs-csi-controller-74b55f78d7-8szkz
+evicting pod kube-system/metrics-server-5bdfbbc7b5-k66t9
+error when evicting pods/"metrics-server-5bdfbbc7b5-k66t9" -n "kube-system" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+pod/ebs-csi-controller-74b55f78d7-8szkz evicted
+evicting pod kube-system/metrics-server-5bdfbbc7b5-k66t9
+pod/metrics-server-5bdfbbc7b5-k66t9 evicted
+node/<gvisor-node> drained
+<JSON of aws eks delete-nodegroup, cut>
+
+== done
+Run 'terraform apply -var enable_kata=false -var enable_gvisor=false' in terraform/ to remove the rest of the community runtime resources.
+```
+
+Output from the fresh run on December 15, 2026. The account number is replaced by `123456789012`, the cluster name by `my-auto-mode-cluster`, and node names and pod IP addresses by placeholders. The block is abridged. It cuts the JSON that `aws eks delete-nodegroup` prints for each group.
 
 The Deployment uses `maxSurge: 1` and `maxUnavailable: 0`. Auto Mode starts a node in the
 `nitro` pool for the new pod. The old pod stays until the new pod passes its probe.
@@ -401,7 +534,9 @@ terraform -chdir=terraform apply -var enable_kata=false -var enable_gvisor=false
 ```
 
 Terraform sees that the groups are gone and removes the IAM roles, the launch templates, the
-`kata-deploy` release and the `gvisor` RuntimeClass. Pass the same `-var` or `terraform.tfvars` values you used before.
+`kata-deploy` release and the `gvisor` RuntimeClass. If Terraform installed the `eks-pod-identity-agent` and
+`aws-ebs-csi-driver` add-ons, it removes them and the role of the driver too. In the fresh run the plan
+was `0 to add, 0 to change, 16 to destroy`. Pass the same `-var` or `terraform.tfvars` values you used before.
 
 ## The Nitro phase
 
@@ -410,6 +545,31 @@ kubectl --namespace tool-runner get pods -o wide
 python3 load/run_load.py --phase nitro-sandbox
 python3 load/summarize.py
 ```
+
+After the migration the app pod runs on the `nitro` node, with the runtime class and the annotations
+of the patch:
+
+```text
+$ kubectl --namespace tool-runner get pods -o wide
+NAME                           READY   STATUS    RESTARTS   AGE     IP                NODE                  NOMINATED NODE   READINESS GATES
+loadgen-99cc9c859-jgvmr        1/1     Running   0          87m     <pod-ip>    <loadgen-node>   <none>           <none>
+tool-runner-6f4cd75577-s76mp   1/1     Running   0          3m47s   <pod-ip>   <nitro-node>   <none>           <none>
+tr-echo-5754787df9-hdhtg       1/1     Running   0          87m     <pod-ip>    <loadgen-node>   <none>           <none>
+$ kubectl --namespace tool-runner get pod -l app.kubernetes.io/name=tool-runner -o jsonpath=...
+isolated-sandbox
+runtimeClassName: isolated-sandbox
+sandbox.amazonaws.com/conntrack-limit: 65536
+sandbox.amazonaws.com/dns-packets-per-second: disabled
+sandbox.amazonaws.com/egress-bandwidth: disabled
+sandbox.amazonaws.com/egress-packets-per-second: disabled
+sandbox.amazonaws.com/ingress-bandwidth: disabled
+sandbox.amazonaws.com/ingress-packets-per-second: disabled
+sandbox.amazonaws.com/log-bandwidth: disabled
+sandbox.amazonaws.com/overlay-disk-bandwidth: disabled
+sandbox.amazonaws.com/overlay-disk-iops: disabled
+```
+
+Output from the fresh run on December 15, 2026. The account number is replaced by `123456789012`, the cluster name by `my-auto-mode-cluster`, and node names and pod IP addresses by placeholders.
 
 Use the same options as in the source phases. The driver saves them, and `summarize.py`
 refuses to compare phases that ran with different ones. `summarize.py` writes two tables to
@@ -427,6 +587,100 @@ requests, so at most 200). `p99` is n/a where `n` is below 100. A ratio of 0.80 
 `comparison.csv` means the Nitro latency is 20% lower. Each cell has 10 repetitions on one node.
 The node is in one Availability Zone. Treat a difference of 2 or 3% as noise, and look at the
 spread across repetitions in the raw files.
+
+## See the sandbox
+
+`load/bench.py inspect` starts two pods from the load tools image. `inspect-nitro` runs in a Nitro sandbox
+on the `nitro` pool. `inspect-ordinary` has no runtime class and runs on the `loadgen` pool. In each pod
+the command prints the kernel release and build, the boot command line, the time since boot and the block
+devices. It also prints the kernel of the node the pod runs on. It then deletes both pods.
+
+```bash
+python3 load/bench.py inspect --image "$LT_IMAGE"
+```
+
+```text
+== inspect-ordinary (node kernel 6.18.65)
+-- kernel release: uname -r
+6.18.65
+-- kernel build: uname -v
+#2 SMP PREEMPT_DYNAMIC Thu Dec 10 02:24:14 UTC 2026
+-- boot command line: cat /proc/cmdline
+SYSTEMD_CGROUP_ENABLE_LEGACY_FORCE=1 SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST=25 module_blacklist=i8042 BOOT_IMAGE=/vmlinuz console=tty0 console=ttyS0,115200n8 net.ifnames=0 netdog.default-interface=eth0:dhcp4,dhcp6? quiet nitro_enclaves.mempool=95%-1G bootconfig root=/dev/dm-0 rootwait ro raid=noautodetect random.trust_cpu=on selinux=1 enforcing=1 "dm-mod.create=root,,,ro,0 1765944 verity 1 PARTUUID=0617ae62-48c2-48af-825e-1928fd9188f7/PARTNROFF=1 PARTUUID=0617ae62-48c2-48af-825e-1928fd9188f7/PARTNROFF=2 4096 4096 220743 1 sha256 0a30c1c4467ddd156293e01b5e45a996f8273aa8bfca1d241cc2afeeb519dc88 cad39521cf87f3be326d1f4321894281f20cfe50ac2779ba2a98b6e64c90f494 2 restart_on_corruption ignore_zero_blocks" -- systemd.log_target=journal-or-kmsg systemd.log_color=0 systemd.show_status=true
+-- time since boot (s, idle s): cat /proc/uptime
+5109.81 40584.94
+-- block devices: cat /proc/partitions
+major minor  #blocks  name
+
+ 259        1    4194304 nvme0n1
+ 259        2       4096 nvme0n1p1
+ 259        3      10240 nvme0n1p2
+ 259        4     163840 nvme0n1p3
+ 259        5    3768320 nvme0n1p4
+ 259        6      40960 nvme0n1p5
+ 259        7     112640 nvme0n1p6
+ 259        8      91136 nvme0n1p7
+ 259        9       1024 nvme0n1p8
+ 259        0  104857600 nvme1n1
+ 259       11  104855552 nvme1n1p1
+ 252        0     882972 dm-0
+ 251        0    1048576 zram0
+-- block device bus: ls -l /sys/block
+total 0
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 dm-0 -> ../devices/virtual/block/dm-0
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 nvme0n1 -> ../devices/pci0000:00/0000:00:04.0/nvme/nvme0/nvme0n1
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 nvme1n1 -> ../devices/pci0000:01/0000:01:00.0/0000:02:00.0/0000:03:03.7/0000:23:00.0/nvme/nvme1/nvme1n1
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 zram0 -> ../devices/virtual/block/zram0
+== inspect-nitro (node kernel 6.18.65)
+-- kernel release: uname -r
+6.18.65
+-- kernel build: uname -v
+#1 SMP PREEMPT_DYNAMIC Thu Dec 10 02:18:38 UTC 2026
+-- boot command line: cat /proc/cmdline
+root=/dev/dm-0 ro rootwait console=ttyS0 initcall_blacklist=i8042_init dm-mod.create="root,,,ro,0 236096 verity 1 /dev/vda1 /dev/vda2 4096 4096 29512 1 sha256 af703c0d5ea6984828d3354b1a784653b598f7b9354b2169cb61d6d4b0eae0e3 1bd7d4000fb983b58e6c28b4499060545f871151ebfac0de0a131b41a9460716 2 restart_on_corruption ignore_zero_blocks" console=ttyS0,115200n8 quiet net.ifnames=0 systemd.unified_cgroup_hierarchy=1 raid=noautodetect random.trust_cpu=on selinux=1 enforcing=1 pci=realloc modprobe.blacklist=ghash_clmulni_intel,ghash_ce,aes_arm64,aes_ce_cipher,aes_ce_blk,aes_ce_ccm,aes_neon_blk,aes_neon_bs SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST=25 systemd.mask=modprobe@efi_pstore.service systemd.mask=modprobe@drm.service systemd.mask=systemd-logind.service systemd.mask=getty.target swiotlb=512
+-- time since boot (s, idle s): cat /proc/uptime
+15.35 28.47
+-- block devices: cat /proc/partitions
+major minor  #blocks  name
+
+ 253        0    2097152 vda
+ 253        1    2089984 vda1
+ 253        2       5120 vda2
+ 253       16    1048576 vdb
+ 253       17      51200 vdb1
+ 253       18     996335 vdb2
+ 252        0     118048 dm-0
+ 253       32      26512 vdc
+-- block device bus: ls -l /sys/block
+total 0
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 dm-0 -> ../devices/virtual/block/dm-0
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 loop0 -> ../devices/virtual/block/loop0
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 loop1 -> ../devices/virtual/block/loop1
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 loop2 -> ../devices/virtual/block/loop2
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 loop3 -> ../devices/virtual/block/loop3
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 loop4 -> ../devices/virtual/block/loop4
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 loop5 -> ../devices/virtual/block/loop5
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 loop6 -> ../devices/virtual/block/loop6
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 loop7 -> ../devices/virtual/block/loop7
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 vda -> ../devices/pci0000:01/0000:01:00.0/0000:02:00.0/0000:03:00.0/0000:04:00.0/virtio1/block/vda
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 vdb -> ../devices/pci0000:01/0000:01:00.0/0000:02:00.0/0000:03:00.1/0000:05:00.0/virtio2/block/vdb
+lrwxrwxrwx    1 root     root             0 Dec 16 00:33 vdc -> ../devices/pci0000:01/0000:01:00.0/0000:02:00.0/0000:03:00.4/0000:08:00.0/virtio5/block/vdc
+```
+
+Output from the fresh run on December 15, 2026. The account number is replaced by `123456789012`, the cluster name by `my-auto-mode-cluster`, and node names and pod IP addresses by placeholders.
+
+What the output shows, line by line:
+
+| Item | `inspect-ordinary` | `inspect-nitro` |
+|---|---|---|
+| Kernel release | `6.18.65`, the node's | `6.18.65` |
+| Kernel build | `#2 ... 02:24:14`, the node's kernel | `#1 ... 02:18:38`, a separate kernel build |
+| Time since boot | 5109 s, the node's uptime | 15 s, a guest that booted for this pod |
+| Boot command line | the node's (`BOOT_IMAGE=/vmlinuz`, root found by `PARTUUID`) | root on `/dev/vda1` with dm-verity |
+| Block devices | `nvme0n1`, `nvme1n1` | `vda`, `vdb`, `vdc` on `virtio` |
+
+Table note: each row is one item from the block above, from one run of `bench.py inspect` on December 15, 2026, with one pod of each kind. Uptime is in
+seconds. The other cells hold names, so no unit applies. No level applies.
 
 ## Check the Python code
 
