@@ -685,7 +685,13 @@ The first command starts a background daemon that keeps the browser open between
 through a Unix socket in `~/.agent-browser`, which is on the pod's local disk. agent-browser's
 [README](https://github.com/vercel-labs/agent-browser#how-it-works) says the daemon closes a headless browser
 after an hour without commands. The TCP ports a session opens listen on
-loopback only. agent-browser and `playwright-cli` run side by side, each with its own
+loopback only.
+
+The launcher starts Chromium with `--no-sandbox`, added to any `AGENT_BROWSER_ARGS` you set, because Chromium's
+own sandbox needs unprivileged user namespaces or a setuid helper and the pod has neither. Playwright starts its
+Chromium the same way. That removes the isolation between the browser and the rest of the pod: a page that
+compromised the browser could read what your user in the pod can. The Nitro sandbox keeps it inside the pod,
+not away from your files in it, so open pages you do not trust in a pod that holds nothing you would mind losing. agent-browser and `playwright-cli` run side by side, each with its own
 browser.
 
 ```text

@@ -686,12 +686,16 @@ done
 ab_launcher_ok() {  # ab_launcher_ok <script>
   local r="$scratch/abl.$RANDOM" s c; mkdir -p "$r/b/chromium_headless_shell-1/chrome-headless-shell-linux64" "$r/bin"
   s="$r/b/chromium_headless_shell-1/chrome-headless-shell-linux64/chrome-headless-shell"; printf '#!/bin/sh\n' >"$s"; chmod +x "$s"
-  printf '#!/bin/sh\necho "$AGENT_BROWSER_EXECUTABLE_PATH|$AGENT_BROWSER_SKILLS_DIR|$AGENT_BROWSER_NO_VERSION_CHECK|$*"\n' >"$r/bin/ab"; chmod +x "$r/bin/ab"
+  printf '#!/bin/sh\necho "$AGENT_BROWSER_EXECUTABLE_PATH|$AGENT_BROWSER_SKILLS_DIR|$AGENT_BROWSER_NO_VERSION_CHECK|$AGENT_BROWSER_ARGS|$*"\n' >"$r/bin/ab"; chmod +x "$r/bin/ab"
   grep -qxF 'exec /opt/agent-browser/bin/agent-browser "$@"' "$1" || return 1
   c="$r/launcher"; sed "s#^exec /opt/agent-browser/bin/agent-browser #exec $r/bin/ab #" "$1" >"$c"
-  [[ "$(env -u AGENT_BROWSER_EXECUTABLE_PATH -u AGENT_BROWSER_SKILLS_DIR -u AGENT_BROWSER_NO_VERSION_CHECK PLAYWRIGHT_BROWSERS_PATH="$r/b" sh "$c" open x 2>/dev/null)" == \
-     "$s|/opt/agent-browser/node_modules/agent-browser/skill-data|1|open x" ]] || return 1
-  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_EXECUTABLE_PATH=/mine AGENT_BROWSER_SKILLS_DIR=/sk AGENT_BROWSER_NO_VERSION_CHECK=0 sh "$c" 2>/dev/null)" == "/mine|/sk|0|" ]] || return 1
+  [[ "$(env -u AGENT_BROWSER_EXECUTABLE_PATH -u AGENT_BROWSER_SKILLS_DIR -u AGENT_BROWSER_NO_VERSION_CHECK -u AGENT_BROWSER_ARGS PLAYWRIGHT_BROWSERS_PATH="$r/b" sh "$c" open x 2>/dev/null)" == \
+     "$s|/opt/agent-browser/node_modules/agent-browser/skill-data|1|--no-sandbox|open x" ]] || return 1
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_EXECUTABLE_PATH=/mine AGENT_BROWSER_SKILLS_DIR=/sk AGENT_BROWSER_NO_VERSION_CHECK=0 AGENT_BROWSER_ARGS=--x sh "$c" 2>/dev/null)" == "/mine|/sk|0|--x,--no-sandbox|" ]] || return 1
+  # the caller's own arguments keep --no-sandbox once, and a newline-separated list gets it on a line of its own
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS=--a,--no-sandbox sh "$c" 2>/dev/null | cut -d'|' -f4)" == --a,--no-sandbox ]] || return 1
+  local o; o="$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS=$'--a=1,2\n--b' sh "$c" 2>/dev/null)"; o="${o#*|*|*|}"
+  [[ "${o%|*}" == $'--a=1,2\n--b\n--no-sandbox' ]] || return 1
   # a caller's own browser needs no headless shell in the image
   [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/none" AGENT_BROWSER_EXECUTABLE_PATH=/mine sh "$c" 2>/dev/null | cut -d'|' -f1)" == /mine ]] || return 1
   ! env -u AGENT_BROWSER_EXECUTABLE_PATH PLAYWRIGHT_BROWSERS_PATH="$r/none" sh "$c" >/dev/null 2>"$r/err" && grep -q 'no Chromium headless shell' "$r/err"
@@ -700,7 +704,9 @@ abl="$DIR/image/agent-browser.sh"
 ab_launcher_ok "$abl" || fail "agent-browser.sh does not pass the headless shell, the skill guides and no update check, let a caller's value win, or stop when the shell is missing"
 for e in 's/AGENT_BROWSER_EXECUTABLE_PATH="\$shell"/AGENT_BROWSER_EXECUTABLE_PATH=\/x/' 's#agent-browser/skill-data}#agent-browser/skills}#' \
     's/AGENT_BROWSER_NO_VERSION_CHECK="\${AGENT_BROWSER_NO_VERSION_CHECK:-1}"/AGENT_BROWSER_NO_VERSION_CHECK=1/' 's/^  \[ -x "\$shell" \] || //' \
-    's/^if \[ -z "\${AGENT_BROWSER_EXECUTABLE_PATH:-}" \]; then/if true; then/' 's/^export AGENT_BROWSER_EXECUTABLE_PATH \\/export \\/' \
+    's/^if \[ -z "\${AGENT_BROWSER_EXECUTABLE_PATH:-}" \]; then/if true; then/' 's/^export AGENT_BROWSER_EXECUTABLE_PATH /export /' \
+    's/"") AGENT_BROWSER_ARGS=--no-sandbox ;;/"") ;;/' 's/^  \*--no-sandbox\*) ;;/  *--no-sandbox-x*) ;;/' \
+    's/AGENT_BROWSER_ARGS,--no-sandbox"/AGENT_BROWSER_ARGS"/' 's/^  \*"\$nl"\*) .*//' 's/^export AGENT_BROWSER_EXECUTABLE_PATH AGENT_BROWSER_ARGS /export AGENT_BROWSER_EXECUTABLE_PATH /' \
     's#^exec /opt/agent-browser/bin/agent-browser#exec /opt/agent-browser/node_modules/agent-browser/bin/agent-browser.js#'; do
   m="$(mutate "$abl" "$e")" || { fail "agent-browser.sh mutant $e is stale"; continue; }
   ! ab_launcher_ok "$m" || fail "agent-browser.sh mutant not caught: $e"
