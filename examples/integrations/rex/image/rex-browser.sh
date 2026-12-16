@@ -22,7 +22,7 @@ unmerge() {
   [[ -s "$f" ]] && jq -e type "$f" >/dev/null 2>&1 || return 0
   jq -e --arg cmd "$PW" "getpath($path) == $want" "$f" >/dev/null 2>&1 || return 0
   local tmp; tmp="$(mktemp "$f.XXXXXX")" || return 0
-  chmod --reference="$f" "$tmp" 2>/dev/null
+  chmod --reference="$f" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
   jq --arg cmd "$PW" "delpaths([$path])" "$f" >"$tmp" && mv "$tmp" "$f" && log "removed the Playwright MCP entry from $f" || rm -f "$tmp"
 }
 
@@ -42,8 +42,8 @@ if [[ -f "$codex_cfg" ]]; then
   old=$'\n[mcp_servers.playwright]\ncommand = "'"$PW"$'"\nargs = []\n'
   txt="$(cat "$codex_cfg"; echo x)"; txt="${txt%x}"
   if [[ "$txt" == *"$old"* && "$(LC_ALL=C; echo ${#txt})" == "$(wc -c <"$codex_cfg")" ]]; then   # no NUL byte was dropped
-    before="${txt%%"$old"*}"; q1="${before//\"\"\"/}"; q2="${before//\'\'\'/}"
-    if (( ( (${#before} - ${#q1}) / 3 ) % 2 == 0 && ( (${#before} - ${#q2}) / 3 ) % 2 == 0 )); then
+    before="${txt%%"$old"*}"   # a triple quote anywhere before the block, even in a comment, may mean it is inside a string: leave the file
+    if [[ "$before" != *'"""'* && "$before" != *"'''"* ]]; then
       tmp="$(mktemp "$codex_cfg.XXXXXX")" && chmod --reference="$codex_cfg" "$tmp" 2>/dev/null &&
         printf '%s' "${txt/"$old"/}" >"$tmp" && mv "$tmp" "$codex_cfg" && log "removed the Playwright MCP table from $codex_cfg" || { rm -f "$tmp"; log "could not edit $codex_cfg"; }
     fi
