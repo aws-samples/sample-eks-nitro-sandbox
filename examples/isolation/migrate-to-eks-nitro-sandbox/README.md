@@ -1076,9 +1076,11 @@ Run these steps in order:
    ```
 
    No output means no volume is left. A volume in the state `available` or `in-use` is left. Delete it
-   in the console or with `aws ec2 delete-volume` after you check that it is yours. This check has not run on a cluster. The Auto Mode driver may
-   tag its volumes in another way, and then the command prints nothing for them. If you are not sure, list
-   the volumes of the cluster in the EC2 console.
+   in the console or with `aws ec2 delete-volume` after you check that it is yours. In the fresh run on
+   December 15, 2026 the command printed nothing, and `aws ec2 describe-volumes --volume-ids` returned
+   `InvalidVolume.NotFound` for each of the three volume IDs that the disk test recorded. The run did not
+   confirm that the Auto Mode driver sets the `kubernetes.io/created-for/pvc/name` tag, so the volume IDs in
+   `results/raw/disk-test/<runtime>/live-volume.json` are the surer check.
 
 If you have not run the migration, run `terraform destroy` without changes. It deletes both node
 groups too. Auto Mode removes the empty `nitro` and `loadgen` nodes after about a minute.
