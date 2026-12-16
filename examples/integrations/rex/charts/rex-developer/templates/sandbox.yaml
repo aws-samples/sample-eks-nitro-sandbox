@@ -83,11 +83,23 @@ spec:
             - {name: CODEX_MODEL, value: {{ .Values.codexModel | quote }}}         # Codex, OpenAI Responses API
           ports:
             - {name: ssh, containerPort: 2222}
+          # The developer runs as uid 1000 and may use sudo (image/Dockerfile, /etc/sudoers.d/rex) so that
+          # `sudo apt install` works. That needs three things, each measured (README, "Installing software"):
+          # - allowPrivilegeEscalation: true, because sudo is a setuid program and "no new privileges"
+          #   would stop it ("The no new privileges flag is set, which prevents sudo from running as root");
+          # - a writable root file system, because dpkg writes /usr, /etc and /var; /opt (the image's
+          #   tools) is still writable by root now, but everything written is lost when the pod goes;
+          # - the capabilities sudo, apt and dpkg use as root, and no others: SETUID and SETGID (sudo, and
+          #   apt's download user), CHOWN and FOWNER (dpkg sets owners and modes), DAC_OVERRIDE (apt reads
+          #   and writes files of its own users), AUDIT_WRITE (sudo's audit message, else a warning on each run).
+          # runAsNonRoot stays true: the container still starts as uid 1000.
           securityContext:
             runAsNonRoot: true
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL]}
+            allowPrivilegeEscalation: true
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: [ALL]
+              add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, AUDIT_WRITE]
           readinessProbe:
             exec: {command: ["/opt/rex/ready.sh"]}
             periodSeconds: 10

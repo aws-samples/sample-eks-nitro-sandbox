@@ -735,5 +735,70 @@ for e in 's#SK="\${AB_SK:-/opt/rex/agent-browser-skills}" install_skill agent-br
 done
 [[ $rc == 0 ]] && echo "OK: agent-browser pinned with both integrities checked and no install script, its launcher on the image's headless shell, its skill installed for the six CLIs without touching a developer's own"
 
+# 20. Ubuntu 24.04 and a developer who can use sudo. The base image is Ubuntu 24.04 from the ECR Public mirror, pinned by digest. Ubuntu's own
+# user at uid 1000 is removed before rex is made, the Docker repository and the GTK package are Ubuntu's (noble, libgtk-3-0t64), and
+# /etc/sudoers.d/rex gives rex passwordless sudo, syntax-checked in the build. The rex container may escalate (sudo is setuid), has a writable
+# root file system (dpkg writes /usr, /etc and /var) and holds exactly the capabilities that were measured, no others. The developer's
+# mise installs go to /workspace/.home (data dir, global config) with the image's tools found through the shared install dir, and the
+# entrypoint makes the config folder before `mise env` reads it. Each condition also runs on a copy with one mistake put in, which must fail.
+ubuntu_ok() {  # ubuntu_ok <Dockerfile>
+  grep -qE '^FROM public\.ecr\.aws/ubuntu/ubuntu:24\.04@sha256:[0-9a-f]{64}$' "$1" && [[ "$(grep -c '^FROM ' "$1")" == 1 ]] &&
+  grep -qF 'https://download.docker.com/linux/ubuntu/gpg' "$1" && grep -qF 'linux/ubuntu noble stable' "$1" &&
+  [[ "$(grep -cF '~ubuntu.24.04~noble"' "$1")" == 2 ]] && ! grep -qiE 'bookworm|debian\.12|linux/debian' "$1" &&
+  grep -qF 'apt-get install -y --no-install-recommends libgtk-3-0t64;' "$1" &&
+  grep -qE 'jq tmux locales sudo; \\$' "$1" &&
+  grep -qE '^RUN userdel -r ubuntu; groupdel ubuntu 2>/dev/null \|\| true; \\$' "$1" &&
+  awk '/userdel -r ubuntu/{u=NR} /groupadd -g 1000 rex/{g=NR} END{exit !(u && g && u < g)}' "$1" &&
+  grep -qF "echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c" "$1"
+}
+ubuntu_ok "$df" || fail "the image is not Ubuntu 24.04 pinned by digest with Ubuntu's Docker repository and GTK package, the ubuntu user removed before rex, and a checked sudoers rule for rex"
+for e in 's#^FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:#FROM public.ecr.aws/ubuntu/ubuntu:24.04\n\# @sha256:#' 's#ubuntu/ubuntu:24.04@#ubuntu/ubuntu:latest@#' 's#@sha256:[0-9a-f]\{64\}$#@sha256:abc#' \
+    's#linux/ubuntu noble stable#linux/debian bookworm stable#' 's#linux/ubuntu/gpg#linux/debian/gpg#' 's#~ubuntu.24.04~noble"; \\#~debian.12~bookworm"; \\#' 's#libgtk-3-0t64;#libgtk-3-0;#' \
+    's# locales sudo; # locales; #' 's#^RUN userdel -r ubuntu; groupdel ubuntu 2>/dev/null || true; \\#RUN true; \\#' \
+    's#NOPASSWD: ALL#ALL#' 's#; chmod 0440 /etc/sudoers.d/rex; visudo -c#; chmod 0440 /etc/sudoers.d/rex#' 's#^FROM \(.*\)$#FROM \1\nFROM scratch#'; do
+  m="$(mutate "$df" "$e")" || { fail "ubuntu mutant $e is stale"; continue; }
+  ! ubuntu_ok "$m" || fail "ubuntu mutant not caught: $e"
+done
+# The user is removed before it is made: swap the two lines' order
+m="$scratch/ub-order"; awk '/^RUN userdel -r ubuntu/{sub(/userdel -r ubuntu; groupdel ubuntu 2>\/dev\/null \|\| true; \\/,"true; \\")} {print} END{print "RUN userdel -r ubuntu; groupdel ubuntu 2>/dev/null || true; \\"}' "$df" >"$m"
+! ubuntu_ok "$m" || fail "ubuntu mutant not caught: the ubuntu user is removed after rex is made"
+pod_ok() {  # pod_ok <developer chart folder>: the rex container's securityContext, as rendered
+  local out blk; out="$(helm template dev1 "$1" -f "$1/ci/lint-values.yaml" 2>&1)" || return 1
+  blk="$(awk '/^        - name: rex$/{f=1} f&&/^          securityContext:$/{g=1} g{print} g&&/^          readinessProbe:$/{exit}' <<<"$out")"
+  [[ -n "$blk" ]] && grep -qx '            runAsNonRoot: true' <<<"$blk" && grep -qx '            allowPrivilegeEscalation: true' <<<"$blk" &&
+  grep -qx '            readOnlyRootFilesystem: false' <<<"$blk" && grep -qx '              drop: \[ALL\]' <<<"$blk" &&
+  grep -qx '              add: \[SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, AUDIT_WRITE\]' <<<"$blk" &&
+  # nothing else escalates: the init container that fixes /tmp stays unprivileged and read-only, and only the dind sidecar is privileged
+  [[ "$(grep -c '^            privileged: true$' <<<"$out")" == 1 ]] && [[ "$(grep -c '^            allowPrivilegeEscalation: true$' <<<"$out")" == 1 ]] &&
+  [[ "$(grep -c '^            allowPrivilegeEscalation: false$' <<<"$out")" == 1 ]] && [[ "$(grep -c '^            readOnlyRootFilesystem: true$' <<<"$out")" == 2 ]]
+}
+pod_ok "$DIR/charts/rex-developer" || fail "the rex container is not (allowPrivilegeEscalation true, writable root, drop ALL and add only SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, AUDIT_WRITE), or another container escalates"
+for e in 's/allowPrivilegeEscalation: true/allowPrivilegeEscalation: false/' 's/readOnlyRootFilesystem: false/readOnlyRootFilesystem: true/' 's/drop: \[ALL\]$/drop: []/' \
+    's/add: \[SETUID, SETGID, /add: [SETGID, /' 's/add: \[SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, AUDIT_WRITE\]/add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, AUDIT_WRITE, SYS_ADMIN]/' \
+    's/DAC_OVERRIDE, FOWNER, AUDIT_WRITE\]/DAC_OVERRIDE, AUDIT_WRITE]/' 's/runAsNonRoot: true/runAsNonRoot: false/' \
+    '/name: tmp-sticky/,/capabilities/s/allowPrivilegeEscalation: false/allowPrivilegeEscalation: true/' '/name: tmp-sticky/,/capabilities/s/readOnlyRootFilesystem: true/readOnlyRootFilesystem: false/'; do
+  c="$scratch/podchart.$RANDOM"; cp -r "$DIR/charts/rex-developer" "$c"; sed -i "$e" "$c/templates/sandbox.yaml"
+  cmp -s "$c/templates/sandbox.yaml" "$DIR/charts/rex-developer/templates/sandbox.yaml" && { fail "pod mutant $e is stale"; continue; }
+  ! pod_ok "$c" || fail "pod mutant not caught: $e"
+done
+mise_ok() {  # mise_ok <Dockerfile> <entrypoint>
+  local env_blk; env_blk="$(awk '/^ENV MISE_DATA_DIR=\/workspace\/.home\/mise \\$/{f=1} f{print} f&&!/\\$/{exit}' "$1")"
+  [[ "$(grep -c '^ENV MISE_DATA_DIR=/opt/mise' "$1")" == 1 ]] && [[ "$(grep -c '^ENV MISE_DATA_DIR=/workspace/.home/mise' "$1")" == 1 ]] &&
+  awk '/^ENV MISE_DATA_DIR=\/opt\/mise/{a=NR} /^ENV MISE_DATA_DIR=\/workspace\/.home\/mise/{b=NR} /^USER /{u=NR} END{exit !(a && b && a < b && b < u)}' "$1" &&
+  grep -qx '    MISE_SHARED_INSTALL_DIRS=/opt/mise/installs \\' <<<"$env_blk" &&
+  grep -qx '    MISE_GLOBAL_CONFIG_FILE=/workspace/.home/config/mise/config.toml \\' <<<"$env_blk" &&
+  grep -qE '^    PATH=/opt/mise/shims:/workspace/\.home/mise/shims:' <<<"$env_blk" &&
+  awk '/mkdir -p "\$KEEP\/config\/mise"/{m=NR} /^mise env -s bash >/{e=NR} END{exit !(m && e && m < e)}' "$2"
+}
+mise_ok "$df" "$ep" || fail "the developer's mise data dir, shared install dir and global config are not set after the image's mise steps, with their shims after the image's, or the entrypoint does not make the config folder before mise env"
+for e in 's#^ENV MISE_DATA_DIR=/workspace/.home/mise \\#ENV MISE_DATA_DIR=/opt/mise \\#' '/MISE_SHARED_INSTALL_DIRS=/d' 's#MISE_SHARED_INSTALL_DIRS=/opt/mise/installs#MISE_SHARED_INSTALL_DIRS=/opt/mise/shims#' \
+    's#MISE_GLOBAL_CONFIG_FILE=/workspace/.home/config/mise/config.toml#MISE_GLOBAL_CONFIG_FILE=/home/rex/.config/mise/config.toml#' \
+    's#PATH=/opt/mise/shims:/workspace/.home/mise/shims:#PATH=/workspace/.home/mise/shims:/opt/mise/shims:#'; do
+  m="$(mutate "$df" "$e")" || { fail "mise mutant $e is stale"; continue; }
+  ! mise_ok "$m" "$ep" || fail "mise mutant not caught: $e"
+done
+m="$(mutate "$ep" '/^mkdir -p "\$KEEP\/config\/mise"/d')" && { ! mise_ok "$df" "$m" || fail "mise mutant not caught: the config folder is not made"; } || fail "mise entrypoint mutant is stale"
+[[ $rc == 0 ]] && echo "OK: Ubuntu 24.04 pinned by digest with the ubuntu user removed and a checked sudoers rule for rex; the rex container escalates, has a writable root and the six measured capabilities only; the developer's mise installs go to /workspace/.home beside the image's read-only tools"
+
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc

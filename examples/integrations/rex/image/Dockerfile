@@ -3,9 +3,10 @@
 # and mise.toml.
 #
 # Every download is pinned and checked before it is used: mise and Rex against their published
-# SHA-256, the Debian and Docker packages through apt's signature check, and the tools in mise.toml
+# SHA-256, the Ubuntu and Docker packages through apt's signature check, and the tools in mise.toml
 # by mise's own backends.
-FROM public.ecr.aws/docker/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+# Ubuntu 24.04 LTS (24.04.5 when pinned) from the ECR Public mirror, pinned by the digest of its multi-architecture index.
+FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:b95915f6d5c4980d07be5ed2f7daf886a6b4888096d408e5bd50b098f4038e60
 
 ARG TARGETARCH=amd64
 ARG MISE_VERSION=2026.12.6
@@ -51,41 +52,46 @@ ARG AGENT_BROWSER_INTEGRITY_AMD64=sha512-Qx8QtvN/t893L5IlOCPhM5N36k0687ER++Ha+z/
 ARG AGENT_BROWSER_INTEGRITY_ARM64=sha512-9vX0bkQ/HbkJ5fkt/i2Yie2wM8uKZLE2jMn8PhhQwh/J8hTdSJu6yCmmmha2KJFHbefGtAfTu/AYk+8eN4T56A==
 ARG DOCKER_VERSION=29.9.2
 ARG BUILDX_VERSION=0.39.1
-# Docker's release key (https://docs.docker.com/engine/install/debian/)
+# Docker's release key (https://docs.docker.com/engine/install/ubuntu/)
 ARG DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
 # System packages: sshd and the ssh client, git, a C toolchain for native modules and Rust crates,
-# tini as PID 1, and what the tools below need to unpack.
+# tini as PID 1, sudo for the developer (the sudoers file is below), and what the tools below need to unpack.
 RUN apt-get update; \
     apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg git openssh-server openssh-client tini procps less vim-tiny \
-      build-essential pkg-config libssl-dev unzip xz-utils zstd jq tmux locales; \
+      build-essential pkg-config libssl-dev unzip xz-utils zstd jq tmux locales sudo; \
     rm -rf /var/lib/apt/lists/*
 
 # Docker CLI and Buildx from Docker's own packages. No daemon here: it runs in the dind sidecar and is
 # reached through the Unix socket in DOCKER_HOST.
 RUN install -d -m 0755 /etc/apt/keyrings; \
-    curl -fsSL https://download.docker.com/linux/debian/gpg -o /tmp/docker.asc; \
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker.asc; \
     test "$(gpg --show-keys --with-colons /tmp/docker.asc | awk -F: '/^fpr/{print $10; exit}')" = "$DOCKER_KEY_FINGERPRINT"; \
     gpg --dearmor -o /etc/apt/keyrings/docker.gpg /tmp/docker.asc; rm /tmp/docker.asc; \
-    echo "deb [arch=$TARGETARCH signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian bookworm stable" \
+    echo "deb [arch=$TARGETARCH signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu noble stable" \
       > /etc/apt/sources.list.d/docker.list; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      "docker-ce-cli=5:${DOCKER_VERSION}-1~debian.12~bookworm" \
-      "docker-buildx-plugin=${BUILDX_VERSION}-1~debian.12~bookworm"; \
+      "docker-ce-cli=5:${DOCKER_VERSION}-1~ubuntu.24.04~noble" \
+      "docker-buildx-plugin=${BUILDX_VERSION}-1~ubuntu.24.04~noble"; \
     rm -rf /var/lib/apt/lists/*; \
     docker --version; docker buildx version
 
 # The developer: uid and gid 1000, the same identity as the S3 Files access point. Rex turns off
 # program resume when its server runs as root, so everything in the pod runs as this user. Group 2375
 # owns the Docker socket the sidecar creates.
-RUN groupadd -g 1000 rex; useradd -m -u 1000 -g 1000 -s /bin/bash rex; \
+# Ubuntu 24.04 ships a user and a group named ubuntu at 1000: they go first, so rex owns that uid and gid.
+# sudo: rex may run any command as root without a password; what root can do in the pod is set by the
+# pod's securityContext (README, "Installing software"). `visudo -c` stops the build on a syntax error.
+RUN userdel -r ubuntu; groupdel ubuntu 2>/dev/null || true; \
+    groupadd -g 1000 rex; useradd -m -u 1000 -g 1000 -s /bin/bash rex; \
     groupadd -g 2375 docker; usermod -aG docker rex; \
-    install -d -o 1000 -g 1000 /workspace /data /cache
+    install -d -o 1000 -g 1000 /workspace /data /cache; \
+    echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c
 
 # mise, checked against its release's SHA-256.
 RUN case "$TARGETARCH" in amd64) a=x64 s=$MISE_SHA256_AMD64 ;; arm64) a=arm64 s=$MISE_SHA256_ARM64 ;; esac; \
@@ -172,11 +178,11 @@ RUN npm install --prefix /opt/playwright-cli --no-audit --no-fund "@playwright/c
 # terminal-browser: a browser that opens in a Rex pane. It is an Electron app that carries its own
 # Chromium, and Playwright drives Chromium builds, not an Electron app, so the image keeps the headless
 # shell for Playwright and this for the pane. The release tarball is checked against its SHA-256 and
-# unpacked under /opt; the installer script is not used. libgtk-3-0 is the one system library its
+# unpacked under /opt; the installer script is not used. libgtk-3-0t64 is the one system library its
 # Electron binary needs that the image lacks (the ldd check stops the build if another is missing).
 # Telemetry is off. Crash-report upload was not tested.
 RUN case "$TARGETARCH" in amd64) a=x64 s=$TB_SHA256_AMD64 ;; arm64) a=arm64 s=$TB_SHA256_ARM64 ;; esac; \
-    apt-get update; apt-get install -y --no-install-recommends libgtk-3-0; rm -rf /var/lib/apt/lists/*; \
+    apt-get update; apt-get install -y --no-install-recommends libgtk-3-0t64; rm -rf /var/lib/apt/lists/*; \
     curl -fsSL -o /tmp/tb.tgz "https://terminal-browser.sh/install/dl/stable/v${TB_VERSION}/terminal-browser-linux-$a.tar.gz"; \
     echo "$s  /tmp/tb.tgz" | sha256sum -c -; \
     mkdir -p /opt/terminal-browser; tar -xzf /tmp/tb.tgz -C /opt/terminal-browser --strip-components 1; rm /tmp/tb.tgz; \
@@ -263,6 +269,16 @@ COPY --chmod=0644 gradle/ /opt/rex/gradle/
 # runtime state (the daemon's socket and token, logs, terminal breadcrumbs) goes to XDG_STATE_HOME on
 # local disk, because omp makes a hard link there and S3 Files does not support hard links.
 ENV HOME=/home/rex
+# What a developer installs with mise (`mise install`, `mise use -g`). The image's tools stay in /opt/mise,
+# read-only, and mise finds them through MISE_SHARED_INSTALL_DIRS; the developer's own installs, shims and
+# global config are written under /workspace/.home, on S3 Files, so they stay after a suspend and resume.
+# The developer's shims come after the image's, so a tool the image has is not replaced by one of the same
+# name (a version is chosen in the config, which the image's shims read). Set after the last `mise` step of
+# the build, which installs into /opt/mise.
+ENV MISE_DATA_DIR=/workspace/.home/mise \
+    MISE_SHARED_INSTALL_DIRS=/opt/mise/installs \
+    MISE_GLOBAL_CONFIG_FILE=/workspace/.home/config/mise/config.toml \
+    PATH=/opt/mise/shims:/workspace/.home/mise/shims:/opt/rustup-cargo/bin:/cache/go/bin:/cache/cargo/bin:/usr/local/bin:/usr/bin:/bin
 # A second ENV, because one ENV instruction cannot read a value it sets. The chart's home constant
 # (charts/rex-developer/templates/_helpers.tpl, "rex.home") must equal HOME above.
 ENV REX_CONFIG=/opt/rex/init.lua \

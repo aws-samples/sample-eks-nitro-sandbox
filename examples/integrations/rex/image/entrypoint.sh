@@ -66,6 +66,8 @@ log "machine-id $(cat /etc/machine-id), host key $(ssh-keygen -lf "$LIVE/ssh/ssh
 # --- the tools on PATH -------------------------------------------------------------------------
 # The real directory of each tool, ahead of the mise shims, so a program Rex resumes is the file it
 # finds on PATH. mise prints the same environment on every start of the same image.
+# The developer's global mise config (MISE_GLOBAL_CONFIG_FILE) is read here, so its folder exists first.
+mkdir -p "$KEEP/config/mise" 2>/dev/null || log "could not make $KEEP/config/mise: mise use -g will not persist"
 mise env -s bash >"$HOME/.rex-pod-env"
 # /opt/rex/shims comes first: its claude and kiro-cli record the folder trust, then run the real one.
 echo 'export PATH="/opt/rex/shims:$PATH"' >>"$HOME/.rex-pod-env"
