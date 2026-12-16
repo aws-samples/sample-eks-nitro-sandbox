@@ -1,6 +1,6 @@
 #!/bin/sh
 # /usr/local/bin/playwright-cli: the Playwright CLI the playwright-cli skill tells a coding CLI to run.
-# Like /opt/rex/pw-mcp, it is given the image's headless shell, because the CLI otherwise looks for a Google
+# It is given the image's headless shell, because the CLI otherwise looks for a Google
 # Chrome that the image does not have, and it runs headless. A value the caller already set wins.
 PATH="$PATH:/opt/mise/shims"   # node, for a caller with a bare PATH
 shell="$(ls -d "${PLAYWRIGHT_BROWSERS_PATH:-/opt/ms-playwright}"/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell | tail -1)"

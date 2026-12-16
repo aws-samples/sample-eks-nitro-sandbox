@@ -93,10 +93,14 @@ done
 grep -q 'ln -s claude /opt/rex/shims/kiro-cli' "$df" && grep -q 'kiro-cli) /opt/rex/rex-trust.sh --kiro' "$DIR/image/claude-shim.sh" ||
   fail "the kiro-cli shim is not installed or does not record the folder trust"
 
-# 8. Browser tools: rex-browser.sh gives each of the six CLIs the Playwright MCP server and the terminal-browser skill
-# on every start. Run it twice on a scratch HOME that already holds settings: the second run changes nothing,
-# existing settings and an existing playwright entry stay, a file that is not JSON stays, and the skills land
-# in each CLI's folder. Then the Dockerfile and entrypoint wiring.
+mutate() {  # mutate <file> <sed expression>: prints the path of a mutated copy
+  local m; m="$(mktemp "$scratch/mut.XXXXXX")"; sed "$2" "$1" >"$m"; cmp -s "$1" "$m" && { echo "mutant did not change $1" >&2; return 1; }; echo "$m"
+}
+# 8. Browser tools: rex-browser.sh drops the Playwright MCP entries an earlier image wrote for the six CLIs, and gives
+# them the terminal-browser skill on every start. The image no longer carries the MCP server. Run it on a scratch
+# HOME that holds the earlier image's entries beside the developer's own settings: the entries it wrote go,
+# an entry that differs (the developer's own or an edited one) stays, a file that is not JSON stays, a mode stays,
+# the second run changes nothing, and the skills land in each CLI's folder. Then the Dockerfile and entrypoint wiring.
 scratch4="$scratch/browser"; keep="$scratch4/keep"
 mkdir -p "$scratch4/home/.codex" "$scratch4/home/.config/opencode" "$scratch4/home/.kiro/settings" "$scratch4/home/.pi/agent" \
   "$scratch4/home/.agents/skills/rex" "$scratch4/cl" "$keep/omp/agent" "$scratch4/tb/skills/default/terminal-browser" "$scratch4/nobin"
@@ -105,62 +109,79 @@ mkdir -p "$scratch4/home/.codex" "$scratch4/home/.config/opencode" "$scratch4/ho
 printf '#!/bin/sh\nexit 0\n' >"$scratch4/nobin/terminal-browser"; chmod +x "$scratch4/nobin/terminal-browser"
 echo 'rex skill' >"$scratch4/home/.agents/skills/rex/SKILL.md"
 echo 'tb skill' >"$scratch4/tb/skills/default/terminal-browser/SKILL.md"
-printf '{"theme":"dark","mcpServers":{"other":{"command":"x"}}}\n' >"$scratch4/cl/.claude.json"
-printf '{"model":"m"}\n' >"$scratch4/home/.config/opencode/opencode.json"
-printf '{"mcpServers":{"playwright":{"command":"/mine"}}}\n' >"$keep/omp/agent/mcp.json"
-printf 'model = "m"\n' >"$scratch4/home/.codex/config.toml"
-# Oh My Pi's overlay as the entrypoint writes it, which rex-browser.sh extends.
+pwcmd=/opt/rex/pw-mcp
+# The earlier image's entries, exactly as it wrote them, beside settings and servers of the developer's.
+write_old() {  # write_old <browser scratch folder>: the settings files as an earlier image left them
+  local d="$1" k="$1/keep"
+  printf '{"theme":"dark","mcpServers":{"other":{"command":"x"},"playwright":{"type":"stdio","command":"%s","args":[],"env":{}}}}\n' "$pwcmd" >"$d/cl/.claude.json"
+  printf '{"model":"m","mcp":{"playwright":{"type":"local","command":["%s"],"enabled":true}}}\n' "$pwcmd" >"$d/home/.config/opencode/opencode.json"
+  printf '{"mcpServers":{"playwright":{"command":"%s"},"mine":{"command":"y"}}}\n' "$pwcmd" >"$d/home/.pi/agent/mcp.json"
+  printf '{"mcpServers":{"playwright":{"type":"stdio","command":"%s","args":[]}}}\n' "$pwcmd" >"$k/omp/agent/mcp.json"
+  printf '{"mcpServers":{"playwright":{"command":"%s","args":[],"env":{}}}}\n' "$pwcmd" >"$d/home/.kiro/settings/mcp.json"
+  printf 'model = "m"\n\n[mcp_servers.playwright]\ncommand = "%s"\nargs = []\n\n[mine]\nx = 1\n' "$pwcmd" >"$d/home/.codex/config.toml"
+}
+write_old "$scratch4"
 omp_overlay="$scratch4/home/.config/omp/gateway.yml"; mkdir -p "$(dirname "$omp_overlay")"
 printf 'modelRoles:\n  default: gateway/sonnet\nupdate:\n  auto: false\n' >"$omp_overlay"
-run_browser() {
+run_browser() {  # run_browser [script]
   HOME="$scratch4/home" CLAUDE_CONFIG_DIR="$scratch4/cl" KEEP="$keep" TB="$scratch4/tb" PATH="$scratch4/nobin:$PATH" PI_CONFIG_FILES="$omp_overlay" \
-    bash "$DIR/image/rex-browser.sh" >/dev/null 2>&1 || fail "rex-browser.sh exited non-zero"
+    bash "${1:-$DIR/image/rex-browser.sh}" >/dev/null 2>&1 || fail "rex-browser.sh exited non-zero"
 }
 state4() { (cd "$scratch4" && find home cl keep -type f ! -name '*.lock' -print0 | sort -z | xargs -0 sha256sum); }
+chmod 640 "$scratch4/home/.pi/agent/mcp.json"
 run_browser; first="$(state4)"; run_browser
 [[ "$(state4)" == "$first" ]] || fail "rex-browser.sh changed something on its second run"
-pwcmd=/opt/rex/pw-mcp
-# Each file's whole playwright entry, not only its command, and the settings beside it.
-entry_is() { jq -e --arg c "$pwcmd" "$2" "$1" >/dev/null 2>&1; } # entry_is <file> <jq test>
-entry_is "$scratch4/cl/.claude.json" '.mcpServers.playwright == {type: "stdio", command: $c, args: [], env: {}} and .mcpServers.other == {command: "x"} and .theme == "dark"' ||
-  fail "Claude Code's .claude.json lost a setting or its playwright entry is not the expected one"
-entry_is "$scratch4/home/.config/opencode/opencode.json" '.mcp.playwright == {type: "local", command: [$c], enabled: true} and .model == "m"' ||
-  fail "OpenCode's opencode.json lost a setting or its playwright entry is not the expected one"
-entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' || fail "Pi's playwright entry is not the expected one"
-entry_is "$keep/omp/agent/mcp.json" '.mcpServers.playwright == {command: "/mine"}' || fail "an existing playwright entry in Oh My Pi's mcp.json was changed"
-# omp skips a server named playwright while its own browser tool is on, so the overlay turns that tool off:
-# the whole overlay, so the entrypoint's settings stay and the block is there once.
-[[ "$(cat "$omp_overlay")" == $'modelRoles:\n  default: gateway/sonnet\nupdate:\n  auto: false\nbrowser:\n  enabled: false   # omp skips the Playwright MCP server while its own browser tool is on' ]] ||
-  fail "Oh My Pi's overlay does not turn its own browser tool off exactly once, or lost a setting"
-# The entrypoint writes the overlay afresh, so it must do that before it runs rex-browser.sh.
-ow="$(grep -n '^cat >"\$PI_CONFIG_FILES" <<YAML$' "$ep" | cut -d: -f1)"; rb="$(grep -n '^/opt/rex/rex-browser.sh$' "$ep" | cut -d: -f1)"
-[[ -n "$ow" && -n "$rb" && "$ow" -lt "$rb" ]] || fail "the entrypoint does not write Oh My Pi's overlay before it runs rex-browser.sh"
-entry_is "$scratch4/home/.kiro/settings/mcp.json" '.mcpServers.playwright == {command: $c, args: [], env: {}}' || fail "Kiro CLI's playwright entry is not the expected one"
-# A second pass with settings the developer changed: an own playwright entry and a file that is not JSON stay.
-jq '.mcpServers.playwright.command = "/mine"' "$scratch4/cl/.claude.json" >"$scratch4/cl/new" && mv "$scratch4/cl/new" "$scratch4/cl/.claude.json"
-printf 'not json\n' >"$scratch4/home/.kiro/settings/mcp.json"
-run_browser
-[[ "$(jq -r '.mcpServers.playwright.command' "$scratch4/cl/.claude.json")" == /mine ]] || fail "an existing playwright entry in Claude Code's .claude.json was replaced"
-[[ "$(cat "$scratch4/home/.kiro/settings/mcp.json")" == 'not json' ]] || fail "a Kiro CLI mcp.json that is not JSON was changed"
-[[ "$(grep -cxF '[mcp_servers.playwright]' "$scratch4/home/.codex/config.toml")" == 1 ]] || fail "Codex's config.toml does not hold the playwright table exactly once"
+entry_is() { jq -e "$2" "$1" >/dev/null 2>&1; } # entry_is <file> <jq test>
+# Every earlier entry is gone, the developer's settings and servers beside it are not.
+cleaned_ok() {  # cleaned_ok <browser scratch folder>
+  local d="$1" k="$1/keep"
+  entry_is "$d/cl/.claude.json" '.mcpServers == {other: {command: "x"}} and .theme == "dark"' &&
+  entry_is "$d/home/.config/opencode/opencode.json" '.mcp == {} and .model == "m"' &&
+  entry_is "$d/home/.pi/agent/mcp.json" '.mcpServers == {mine: {command: "y"}}' && [[ "$(stat -c %a "$d/home/.pi/agent/mcp.json")" == 640 ]] &&
+  entry_is "$k/omp/agent/mcp.json" '.mcpServers == {}' && entry_is "$d/home/.kiro/settings/mcp.json" '.mcpServers == {}' &&
+  [[ "$(cat "$d/home/.codex/config.toml")" == $'model = "m"\n\n[mine]\nx = 1' ]]
+}
+cleaned_ok "$scratch4" || fail "rex-browser.sh did not remove the earlier Playwright MCP entries, or removed a setting beside one, or changed a mode"
+# The overlay is not touched any more (omp's own browser tool stays on).
+[[ "$(cat "$omp_overlay")" == $'modelRoles:\n  default: gateway/sonnet\nupdate:\n  auto: false' ]] || fail "rex-browser.sh changed Oh My Pi's overlay"
+# What differs from what the earlier image wrote is the developer's: an edited command, an extra argument, a file
+# that is not JSON, and a Codex table with another line all stay.
+printf '{"mcpServers":{"playwright":{"type":"stdio","command":"/mine","args":[],"env":{}}}}\n' >"$scratch4/cl/.claude.json"
+printf '{"mcpServers":{"playwright":{"command":"%s","args":["--x"],"env":{}}}}\n' "$pwcmd" >"$scratch4/home/.kiro/settings/mcp.json"
+printf '{"mcpServers":{"playwright":{"command":"%s","env":{"A":"b"}}}}\n' "$pwcmd" >"$scratch4/home/.pi/agent/mcp.json"
+printf 'not json\n' >"$keep/omp/agent/mcp.json"
+printf '{"mcp":{"playwright":{"type":"local","command":["%s","--x"],"enabled":true}}}\n' "$pwcmd" >"$scratch4/home/.config/opencode/opencode.json"
+printf '[mcp_servers.playwright]\ncommand = "%s"\nargs = ["--x"]\n' "$pwcmd" >"$scratch4/home/.codex/config.toml"
+state_own="$(state4)"; run_browser
+[[ "$(state4)" == "$state_own" ]] || fail "rex-browser.sh changed a Playwright MCP entry that is not exactly the earlier image's, or a file that is not JSON"
 for s in "$scratch4/cl/skills/terminal-browser" "$scratch4/home/.kiro/skills/terminal-browser" "$scratch4/home/.agents/skills/terminal-browser"; do
   [[ "$(cat "$s/SKILL.md" 2>/dev/null)" == 'tb skill' ]] || fail "the terminal-browser skill is missing in $s"
 done
-# A settings file keeps its mode: a 0640 file with no playwright entry is merged and stays 0640 (mktemp makes 0600).
-jq 'del(.mcpServers.playwright)' "$scratch4/home/.pi/agent/mcp.json" >"$scratch4/pi.new" && cat "$scratch4/pi.new" >"$scratch4/home/.pi/agent/mcp.json"
-chmod 640 "$scratch4/home/.pi/agent/mcp.json"
-jq 'del(.mcpServers.playwright)' "$keep/omp/agent/mcp.json" >"$scratch4/omp.new" && cat "$scratch4/omp.new" >"$keep/omp/agent/mcp.json"
-run_browser
-entry_is "$keep/omp/agent/mcp.json" '.mcpServers.playwright == {type: "stdio", command: $c, args: []}' || fail "Oh My Pi's playwright entry is not the expected one"
-[[ "$(stat -c %a "$scratch4/home/.pi/agent/mcp.json")" == 640 ]] && entry_is "$scratch4/home/.pi/agent/mcp.json" '.mcpServers.playwright == {command: $c}' ||
-  fail "rex-browser.sh changed the mode of a 0640 mcp.json, or did not merge into it"
 [[ "$(cat "$scratch4/home/.kiro/skills/rex/SKILL.md" 2>/dev/null)" == 'rex skill' ]] || fail "the Rex skill is not in Kiro CLI's skills folder"
+# Mutants: each of these edits to rex-browser.sh must fail one of the checks above.
+mutant_browser_ok() {  # mutant_browser_ok <script>: true when the script still cleans the earlier entries and keeps the others
+  write_old "$scratch4"; chmod 640 "$scratch4/home/.pi/agent/mcp.json"; run_browser "$1"
+  cleaned_ok "$scratch4" || return 1
+  printf '{"mcpServers":{"playwright":{"type":"stdio","command":"/mine","args":[],"env":{}}}}\n' >"$scratch4/cl/.claude.json"
+  printf '{"mcpServers":{"playwright":{"command":"%s","args":["--x"],"env":{}}}}\n' "$pwcmd" >"$scratch4/home/.kiro/settings/mcp.json"
+  printf '[mcp_servers.playwright]\ncommand = "%s"\nargs = ["--x"]\n' "$pwcmd" >"$scratch4/home/.codex/config.toml"
+  local before; before="$(state4)"; run_browser "$1"; [[ "$(state4)" == "$before" ]]
+}
+mutant_browser_ok "$DIR/image/rex-browser.sh" || fail "the mutant check does not pass on the real rex-browser.sh"
+for e in 's/^  unmerge "\$claude_cfg" .*/  true/' 's/"\${txt\/"\$old"\/}"/"$txt"/' 's/getpath(\$path) == \$want/getpath($path) != null/' \
+    's/chmod --reference="\$f" "\$tmp" 2>\/dev\/null/true/' 's/^unmerge "\$HOME\/.kiro\/settings\/mcp.json".*/true/' 's/^unmerge "\$KEEP\/omp\/agent\/mcp.json".*/true/' \
+    's/^unmerge "\$HOME\/.pi\/agent\/mcp.json".*/true/' 's/^unmerge "\$HOME\/.config\/opencode\/opencode.json".*/true/'; do
+  m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "rex-browser.sh mutant $e is stale"; continue; }
+  ! mutant_browser_ok "$m" || fail "rex-browser.sh mutant not caught: $e"
+done
 grep -q 'sha256sum -c' "$df" && grep -q '^ARG TB_SHA256_AMD64=[0-9a-f]\{64\}$' "$df" && grep -q '^ARG TB_SHA256_ARM64=[0-9a-f]\{64\}$' "$df" &&
   grep -q 'terminal-browser-linux-\$a.tar.gz' "$df" && grep -q '^ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1$' "$df" &&
   grep -q 'TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|' "$ep" ||
   fail "the Dockerfile does not install a pinned, checked terminal-browser with telemetry off"
 ! grep -q 'terminal-browser.sh/install"\|install | *bash' "$df" || fail "the Dockerfile runs terminal-browser's installer script"
-grep -q 'pw-mcp.sh /opt/rex/pw-mcp' "$df" && grep -q 'rex-browser.sh /opt/rex/' "$df" && grep -q '^/opt/rex/rex-browser.sh$' "$ep" ||
+# No Playwright MCP server in the image: no package, no launcher.
+! grep -qi 'playwright/mcp\|playwright-mcp\|pw-mcp' "$df" && [[ ! -e "$DIR/image/pw-mcp.sh" ]] || fail "the image still installs the Playwright MCP server"
+grep -q 'rex-browser.sh /opt/rex/' "$df" && grep -q '^/opt/rex/rex-browser.sh$' "$ep" ||
   fail "the Dockerfile or the entrypoint does not install or run the browser tools' start-up config"
 
 # 9. What the developer sets up or installs persists on S3 Files: the entrypoint links each CLI's skills and settings
@@ -246,9 +267,6 @@ STUB
   rm -f "$d/n" "$d/ran"
   PATH="$d/bin:$PATH" STUB_DIR="$d" STUB_EMPTY_CALLS=999 OPENCODE_RESUME_WAIT=2 bash "$w" >/dev/null 2>&1 || return 1
   [[ "$(cat "$d/ran")" == "ran: " ]] || return 1                                     # no session: plain opencode after the bound
-}
-mutate() {  # mutate <file> <sed expression>: prints the path of a mutated copy
-  local m; m="$(mktemp "$scratch/mut.XXXXXX")"; sed "$2" "$1" >"$m"; cmp -s "$1" "$m" && { echo "mutant did not change $1" >&2; return 1; }; echo "$m"
 }
 init="$DIR/image/init.lua"; wrap="$DIR/image/opencode-resume.sh"
 init_ok "$init" || fail "init.lua lacks the kiro rule (sess_ ID, --agent-engine kept) or the OpenCode wrapper run"
@@ -613,5 +631,5 @@ for e in 's/\[\[ "\${mark%% \*}" == "\$ver" \]\] \&\& return 0/true/' \
   ! skills_ok "$m" || fail "skills mutant not caught: $e"
 done
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc

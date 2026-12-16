@@ -200,7 +200,7 @@ file: the pod's block in `gradle.properties` and its Gradle init script (below).
 | Tools installed with `uv tool install` | `~/.local/share/uv`, with a link in `~/.local/bin` | no: the tool is on local disk and is gone after a restart, and its link in `~/.local/bin` then points at nothing; install it again, or use pipx or `uv venv` ([Python tools](#python-tools)). Pointing `UV_TOOL_DIR` at S3 Files does not work: `uv` fails with `Too many links` |
 | Tools installed with `mise use` | `/opt/mise` | no: it is in the image and read-only |
 | Everything else in `~/.config`, `~/.local/share` and `~/.local/state` | `~/` | no |
-| Kiro CLI's workspace trust, the gateway provider settings, the Playwright and Rex entries | generated | written again at every start |
+| Kiro CLI's workspace trust, the gateway provider settings, the Rex entries | generated | written again at every start |
 
 How the generated entries and the developer's files share a file:
 
@@ -209,7 +209,7 @@ How the generated entries and the developer's files share a file:
   before its first table, adds `[tools]` and `[notice.model_migrations]` only when they are absent,
   and rewrites the gateway's `[model_providers.agentgateway]` table between two `# >>> rex-pod` and
   `# <<< rex-pod` marker lines at every start (so a change of the gateway address reaches it). Every other
-  key, table and comment is left alone, and the trust and Playwright tables are added once.
+  key, table and comment is left alone, and the trust table is added once.
 - **Maven.** The first start writes a `settings.xml` with an empty `<settings/>` element (an empty file is an error for
   Maven) only when `/workspace/.home/m2/settings.xml` is absent. After that the file is yours and is never rewritten.
 - **Gradle.** The pod adds `org.gradle.projectcachedir=/cache/gradle-project` to `gradle.properties` between two
@@ -479,10 +479,10 @@ Anyone who can read `/workspace` (one S3 Files access point per developer) can r
 Every coding CLI can drive a browser two ways, and the pod sets both up at every start
 ([`image/rex-browser.sh`](image/rex-browser.sh)):
 
-- **Playwright, headless.** The CLI starts the [Playwright MCP server](https://github.com/microsoft/playwright-mcp)
-  through `/opt/rex/pw-mcp` and gets tools to navigate, read and click a page. The server uses the
-  headless Chromium that is already in the image under `/opt/ms-playwright`. `@playwright/mcp` looks for a
-  full Chromium build unless it is given a path, so `pw-mcp` passes the headless shell's path.
+- **Playwright, headless, from the command line.** The CLI runs `playwright-cli` in its shell tool, as the
+  `playwright-cli` skill tells it to ([Playwright skills](#playwright-skills)). The command uses the
+  headless Chromium that is already in the image under `/opt/ms-playwright`. The image has no Playwright MCP
+  server: a CLI that lists MCP servers shows none for Playwright.
 - **[terminal-browser](https://github.com/zenbu-labs/terminal-browser), in a pane.** `terminal-browser open
   <url> --split right` shows a page in a new Rex pane beside the CLI, and `terminal-browser action --
   <command>` clicks, fills and evaluates in it, with a visible mark in the pane while the agent acts.
@@ -500,34 +500,31 @@ Every coding CLI can drive a browser two ways, and the pod sets both up at every
   run as the `rex` user and could read what that user can read: the workspace, the SSH keys and the
   coding CLIs' configuration. The variable is set for every process in the pod, not only the browser.
   The pod's Nitro sandbox keeps a compromised browser off the node and away from other pods. Browse
-  only sites you trust, as you trust what the agents run. The Playwright MCP server is pinned, and its
-  own npm dependencies resolve when the image is built.
+  only sites you trust, as you trust what the agents run.
 
 What each CLI gets:
 
-| CLI | Playwright MCP server | terminal-browser skill | Where it lives |
+| CLI | terminal-browser skill | Playwright skills | Where it lives |
 |---|---|---|---|
-| Claude Code | `mcpServers.playwright` in `.claude.json` | `skills/terminal-browser` in its config folder | `/workspace/.home/claude`, kept on S3 Files |
-| Codex | `[mcp_servers.playwright]` in `config.toml` | `terminal-browser setup` | `/workspace/.home/codex`, kept on S3 Files |
-| OpenCode | `mcp.playwright` in `opencode.json` | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/config/opencode` and `/workspace/.home/agents`, kept on S3 Files |
-| Pi | `mcpServers.playwright` in `~/.pi/agent/mcp.json` | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/pi`, kept on S3 Files |
-| Oh My Pi | `mcpServers.playwright` in its `mcp.json`, and `browser.enabled: false` in the pod's overlay | `terminal-browser setup` (`~/.agents/skills`) | `/workspace/.home/omp/agent`, kept on S3 Files; the overlay is local, written at every start |
-| Kiro CLI | `mcpServers.playwright` in `~/.kiro/settings/mcp.json` | copied to `~/.kiro/skills` | `/workspace/.home/kiro`, kept on S3 Files |
+| Claude Code | `skills/terminal-browser` in its config folder | `skills` in its config folder | `/workspace/.home/claude`, kept on S3 Files |
+| Codex | `terminal-browser setup` (`~/.agents/skills`) | `~/.agents/skills` | `/workspace/.home/codex` and `/workspace/.home/agents`, kept on S3 Files |
+| OpenCode | `terminal-browser setup` (`~/.agents/skills`) | `~/.agents/skills` | `/workspace/.home/config/opencode` and `/workspace/.home/agents`, kept on S3 Files |
+| Pi | `terminal-browser setup` (`~/.agents/skills`) | `~/.agents/skills` | `/workspace/.home/pi` and `/workspace/.home/agents`, kept on S3 Files |
+| Oh My Pi | `terminal-browser setup` (`~/.agents/skills`) | `~/.agents/skills` | `/workspace/.home/omp/agent` and `/workspace/.home/agents`, kept on S3 Files |
+| Kiro CLI | copied to `~/.kiro/skills` | `~/.kiro/skills` | `/workspace/.home/kiro`, kept on S3 Files |
 
-The files on S3 Files hold the developer's own settings, so the pod adds the `playwright` entry only
-when there is none, leaves any other setting alone, and leaves a file that is not valid JSON as it is.
 The Rex skill is also copied to Kiro CLI's skills folder, because `rex skill setup` has no Kiro CLI
 target. Oh My Pi reads the shared `~/.agents/skills` folder, where the Rex skill already is.
-Oh My Pi has a browser tool of its own, and while that tool is on it skips any MCP server named
-`playwright` ([its MCP documentation](https://github.com/can1357/oh-my-pi/blob/v19.5.0/docs/mcp-config.md)).
-The pod turns its own tool off in the overlay it writes at every start (`PI_CONFIG_FILES`), so Oh My
-Pi uses the same Playwright server as the other CLIs.
-Each CLI reads its MCP configuration when it starts, so a session that was open before the pod
-started needs a new session. To see the server: `claude mcp list`, `codex mcp list`, `opencode mcp
-list`, `pi mcp list` and `kiro-cli mcp list` print it (Claude Code only from a folder it trusts); in
-Oh My Pi, type `/mcp list` (`omp mcp list` is not a command: omp reads it as a prompt).
-In a folder OpenCode has not opened yet, the first `opencode mcp list` can print "No MCP servers
-configured" while its background service starts; run it again a few seconds later.
+
+**An earlier image wrote a Playwright MCP entry for each CLI, and this one removes it.** At every start
+`rex-browser.sh` deletes an entry named `playwright` from Claude Code's `.claude.json`, OpenCode's
+`opencode.json`, Pi's, Oh My Pi's and Kiro CLI's `mcp.json` and Codex's `config.toml`, but only when the entry
+is exactly what the earlier image wrote: the same fields, with the command `/opt/rex/pw-mcp`, which no longer
+exists. An entry that differs in any field (your own `playwright` server, or one you edited), every other
+server and setting, and a file that is not valid JSON are left as they are. If you pointed one of your own
+servers at `/opt/rex/pw-mcp` with exactly those fields, it is removed too, because it could not start. The
+earlier image also turned Oh My Pi's own browser tool off in the overlay the pod writes at every start; the
+pod no longer does, so Oh My Pi's own browser tool is on again.
 
 terminal-browser adds no hook to any CLI, so nothing needs approving in Codex. (If `rex skill setup`
 is run for Codex, Codex asks for approval of the Rex hook it adds: type `/hooks` in Codex and press
@@ -535,18 +532,37 @@ is run for Codex, Codex asks for approval of the Rex hook it adds: type `/hooks`
 
 A browser needs memory. On the default pod size ([Pod size](#pod-size)), with twelve coding-CLI sessions
 open, each terminal-browser added about 75 MiB, and five of them brought the pod's working set to about
-7 GiB of its 8 GiB. Playwright runs `--isolated`, so each CLI session has its own temporary profile.
+7 GiB of its 8 GiB. `playwright-cli` starts its own Chromium for each browser session it opens, so close it
+(`playwright-cli close`) when the task is done.
 
 #### Playwright skills
 
-The image also carries the Playwright command line, `playwright-cli`
-([@playwright/cli](https://www.npmjs.com/package/@playwright/cli) 0.1.26, pinned, its npm integrity checked in
-the build, and built on the same `playwright-core` as the MCP server so one headless shell serves both). A
-small launcher, `/usr/local/bin/playwright-cli`, passes the headless shell and headless mode, as `pw-mcp` does.
-Two skills from the packages tell a coding CLI how to use it: `playwright-cli` (open a page, fill and submit a
-form, take a screenshot, `eval`, record a trace or video) and `playwright-trace` (read a trace file with
-`npx playwright trace`). The `playwright-component-testing` skill is left out: it scaffolds React and Vue story
-galleries and needs a project the pod does not have.
+The image carries the Playwright command line, `playwright-cli`
+([@playwright/cli](https://www.npmjs.com/package/@playwright/cli) 0.1.26, pinned, its npm integrity and the
+`playwright-core` it brings checked in the build). A small launcher, `/usr/local/bin/playwright-cli`, passes
+the headless shell and headless mode, because the CLI otherwise looks for a Google Chrome the image does not
+have.
+Two skills from the packages tell a coding CLI how to use it: `playwright-cli` and `playwright-trace`. The
+`playwright-component-testing` skill is left out: it scaffolds React and Vue story galleries and needs a project
+the pod does not have.
+
+An agent drives the command line one command per tool call, and the commands share a browser session that
+stays open between them:
+
+```bash
+playwright-cli open http://localhost:8000/login   # starts the browser and prints the page as a snapshot with element refs
+playwright-cli fill e3 "ada" ; playwright-cli click e7   # a ref from the snapshot
+playwright-cli screenshot --filename=login.png
+playwright-cli eval "document.title"
+playwright-cli tracing-start                       # then the steps to record
+playwright-cli tracing-stop                        # writes the trace files under .playwright-cli/traces
+playwright-cli video-start video.webm ; playwright-cli video-stop
+playwright-cli close
+npx playwright trace open <trace.zip>              # the playwright-trace skill reads it: actions, network, console
+```
+
+The skill's own pages (`references/tracing.md`, `video-recording.md`, `session-management.md`) give the full
+set of commands; the agent reads them on demand.
 
 At every start the pod puts both skills in the folders the CLIs read: `skills` in Claude Code's config folder,
 `~/.kiro/skills` for Kiro CLI, and the shared `~/.agents/skills` for Codex, OpenCode, Pi and Oh My Pi. All
@@ -632,7 +648,6 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | Docker CLI and Buildx, in the image | 29.9.2, 0.39.1 |
 | Kiro CLI | 3.10.2 |
 | [terminal-browser](https://github.com/zenbu-labs/terminal-browser) | 0.19.0 |
-| [@playwright/mcp](https://www.npmjs.com/package/@playwright/mcp) | 0.0.87 |
 | [@playwright/cli](https://www.npmjs.com/package/@playwright/cli) | 0.1.26 |
 | [Gateway API](https://gateway-api.sigs.k8s.io/) CRDs | v1.7.0 (on the cluster, reused as it is) |
 | [agentgateway](https://agentgateway.dev/) CRDs and controller | v1.8.1 (on the cluster, reused as it is) |
@@ -681,7 +696,7 @@ fd = "10.5.2"
 | [`image/ready.sh`](image/ready.sh) | The readiness probe: Rex answers and sshd accepts connections |
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
 | [`image/opencode-resume.sh`](image/opencode-resume.sh) | Run by the OpenCode resume rule: waits until OpenCode lists a session for the folder, then runs `opencode --continue` |
-| [`image/rex-browser.sh`](image/rex-browser.sh), [`image/pw-mcp.sh`](image/pw-mcp.sh), [`image/playwright-cli.sh`](image/playwright-cli.sh) | At pod start, add the Playwright MCP server, the terminal-browser skill and the Playwright skills to each coding CLI's configuration; `pw-mcp` is the command that starts the server and `playwright-cli` the command the Playwright skill uses |
+| [`image/rex-browser.sh`](image/rex-browser.sh), [`image/playwright-cli.sh`](image/playwright-cli.sh) | At pod start, remove the Playwright MCP entries an earlier image wrote and add the terminal-browser and Playwright skills to each coding CLI; `playwright-cli` is the command the Playwright skill uses |
 | [`image/gradle/`](image/gradle/gradle.properties) | The pod's Gradle property and init script, which keep its project cache and build directories under `/cache`; the entrypoint adds them to your kept files |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |
