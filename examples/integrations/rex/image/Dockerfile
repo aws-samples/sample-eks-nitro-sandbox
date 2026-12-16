@@ -33,6 +33,10 @@ ARG TB_VERSION=0.19.0
 ARG TB_SHA256_AMD64=9244661b7905c52df1d54a7b1e8647b316ac81e3173c8b2971b6579772d1da7b
 ARG TB_SHA256_ARM64=3788d15c0c80c9db25e0acc4532a7f250b0c692079a8c9aaa517c4bf2d2d644f
 ARG PLAYWRIGHT_MCP_VERSION=0.0.87
+# pipx, as the release's single-file application pipx.pyz (the same file for amd64 and arm64), run by the
+# image's Python through its `#!/usr/bin/env python3` line.
+ARG PIPX_VERSION=1.21.5
+ARG PIPX_SHA256=e9e7b6e179824caac1cc97210d357f1d65a4bb697d0c1d934bda3d0a418a1655
 ARG DOCKER_VERSION=29.9.2
 ARG BUILDX_VERSION=0.39.1
 # Docker's release key (https://docs.docker.com/engine/install/debian/)
@@ -117,6 +121,11 @@ RUN mkdir -p /cache; \
     # first on PATH, so the path is this link, whatever the version: init.lua's rule names it.
     mkdir -p /opt/rex/shims; ln -s "$(mise which omp)" /opt/rex/shims/omp; \
     rm -rf /cache/* /root/.cache
+
+# pipx, checked against its release's SHA-256. It runs on the Python from mise.toml, which is first on PATH.
+RUN curl -fsSL -o /usr/local/bin/pipx "https://github.com/pypa/pipx/releases/download/${PIPX_VERSION}/pipx.pyz"; \
+    echo "$PIPX_SHA256  /usr/local/bin/pipx" | sha256sum -c -; chmod 0755 /usr/local/bin/pipx; \
+    pipx --version | grep -qx "$PIPX_VERSION"
 
 # Headless Chromium for Playwright, with the system libraries it needs.
 RUN apt-get update; \
@@ -225,6 +234,8 @@ ENV REX_CONFIG=/opt/rex/init.lua \
     XDG_STATE_HOME=$HOME/.local/state \
     GIT_CONFIG_GLOBAL=/workspace/.home/gitconfig \
     GH_CONFIG_DIR=/workspace/.home/config/gh \
+    PIPX_HOME=/workspace/.home/pipx \
+    PIPX_BIN_DIR=$HOME/.local/bin \
     npm_config_prefix=$HOME/.local \
     GOBIN=$HOME/.local/bin \
     CARGO_INSTALL_ROOT=$HOME/.local \

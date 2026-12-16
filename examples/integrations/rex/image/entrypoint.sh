@@ -149,6 +149,13 @@ for n in bin lib; do [[ -e "$KEEP/local/$n/.keep" ]] || : >"$KEEP/local/$n/.keep
 # commands in ~/.local/bin, so they persist with npm -g; its cache stays local.
 # `uv tool install` does not persist: uv's tool folder (~/.local/share/uv) is local, and with UV_TOOL_DIR on S3 Files
 # uv fails ("Too many links": it makes a hard link to place its files), so its link in ~/.local/bin then points at nothing.
+# pipx keeps its venvs in PIPX_HOME (= $KEEP/pipx, set in the Dockerfile) and its commands in ~/.local/bin, so a tool installed
+# with pipx persists. With PIPX_HOME set, pipx also puts its logs and its `pipx run` cache under it: both go to /cache, so
+# no cache is on S3 Files. A venv's python is a link into /opt/mise, so after an image with another Python it needs
+# `pipx reinstall-all`.
+mkdir -p "$KEEP/pipx" /cache/pipx/logs /cache/pipx/cache 2>/dev/null || :
+[[ -e "$KEEP/pipx/logs" || -L "$KEEP/pipx/logs" ]] || ln -s /cache/pipx/logs "$KEEP/pipx/logs"   # a folder a developer's pipx already made there stays
+[[ -e "$KEEP/pipx/.cache" || -L "$KEEP/pipx/.cache" ]] || ln -s /cache/pipx/cache "$KEEP/pipx/.cache"
 persist ssh "$HOME/.ssh" 700                                    # known_hosts, the developer's keys; the pod's keys are in /data and /etc/rex
 chmod 700 "$KEEP/ssh" 2>/dev/null
 persist_file dotfiles/bashrc "$HOME/.bashrc"
@@ -384,7 +391,7 @@ rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "re
       continue
     fi
     printf ' %s="%s"' "$name" "$value"
-  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|pnpm_config_store_dir|BUN_.*|YARN_.*|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL|GH_CONFIG_DIR)$' | sort)
+  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|pnpm_config_store_dir|BUN_.*|YARN_.*|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL|GH_CONFIG_DIR|PIPX_HOME|PIPX_BIN_DIR)$' | sort)
   echo
 } >/tmp/sshd_config
 /usr/sbin/sshd -f /tmp/sshd_config -E /tmp/sshd.log || { log "sshd did not start"; cat /tmp/sshd.log; exit 1; }

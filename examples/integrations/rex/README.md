@@ -146,8 +146,8 @@ Playwright's browser is installed in the image, under `/opt/ms-playwright`. The 
 intermediate files to local disk instead of S3 Files. What stays in a project is its own build
 output by design, such as Maven's `target/`, `node_modules/` or a `uv` `.venv`.
 
-What the image has, from [`image/mise.toml`](image/mise.toml): Node.js with npm, pnpm and Yarn Classic (1.22.22, from the npm registry at an exact version), bun, Python with pip and `uv`, Java
-with Maven and Gradle, Go, and Rust with Cargo. Node.js 26 ships no Corepack, so pnpm and Yarn come from `image/mise.toml`. It has no pipx, and no .NET, Ruby or PHP (not installed, not tested). The sections below say where each tool puts its
+What the image has, from [`image/mise.toml`](image/mise.toml): Node.js with npm, pnpm and Yarn Classic (1.22.22, from the npm registry at an exact version), bun, Python with pip, `uv` and pipx (1.21.5), Java
+with Maven and Gradle, Go, and Rust with Cargo. Node.js 26 ships no Corepack, so pnpm and Yarn come from `image/mise.toml`. It has no .NET, Ruby or PHP (not installed, not tested). The sections below say where each tool puts its
 files and what survives a restart; [Dependencies on S3 Files](#dependencies-on-s3-files) has the measurements.
 
 ### Rex state on local disk, saved at shutdown
@@ -190,12 +190,14 @@ file: the pod's block in `gradle.properties` and its Gradle init script (below).
 | `npm install -g` and `pip install --user` | `~/.local/bin` and `~/.local/lib` (the image sets `npm_config_prefix`; `~/.local/bin` is last on `PATH`) | yes |
 | `bun add -g` | `~/.local/lib/bun-global` and `~/.local/bin` (the image sets `BUN_INSTALL_GLOBAL_DIR` and `BUN_INSTALL_BIN`; the cache is `BUN_INSTALL_CACHE_DIR=/cache/bun`) | yes; a tool installed before a restart ran after it |
 | `yarn global add` | `~/.local/lib/yarn-global` and `~/.local/bin` (the image sets `YARN_GLOBAL_FOLDER`; the cache is `YARN_CACHE_FOLDER=/cache/yarn`) | yes; a tool installed before a restart ran after it |
+| `pipx install` | the venvs in `PIPX_HOME=/workspace/.home/pipx`, the commands in `~/.local/bin` (`PIPX_BIN_DIR`); pipx's logs and `pipx run` cache are in `/cache/pipx` | yes; see [Python tools](#python-tools) |
+| `uv venv` and `uv pip install` in a folder under `/workspace` | the venv, where you put it | yes; see [Python tools](#python-tools) |
 | `go install` and `cargo install` | `~/.local/bin` (the image sets `GOBIN` and `CARGO_INSTALL_ROOT`) | yes, the programs; Cargo's own list of what it installed (`~/.local/.crates.toml`) stays local |
 | `~/.config/gh` (the same folder as `GH_CONFIG_DIR`), `git`, `uv`, `pip` | `~/.config` | yes, links only |
 | Package and build caches | `/cache` | no, local on purpose: regenerable, and many small files |
 | Maven's `~/.m2/settings.xml` (mirrors, credentials) | a link to `/workspace/.home/m2/settings.xml`; the repository stays in `/cache/m2` (`MAVEN_ARGS`) | yes; Maven read the mirror in the file after a restart |
 | Gradle's `gradle.properties` and `init.d/` | links in `/cache/gradle` to `/workspace/.home/gradle`; the caches stay in `/cache/gradle` | yes; the pod adds its own entries without replacing yours (below) |
-| Tools installed with `uv tool install` | `~/.local/share/uv`, with a link in `~/.local/bin` | no: the tool is on local disk and is gone after a restart, and its link in `~/.local/bin` then points at nothing; install it again. Pointing `UV_TOOL_DIR` at S3 Files does not work: `uv` fails with `Too many links` |
+| Tools installed with `uv tool install` | `~/.local/share/uv`, with a link in `~/.local/bin` | no: the tool is on local disk and is gone after a restart, and its link in `~/.local/bin` then points at nothing; install it again, or use pipx or `uv venv` ([Python tools](#python-tools)). Pointing `UV_TOOL_DIR` at S3 Files does not work: `uv` fails with `Too many links` |
 | Tools installed with `mise use` | `/opt/mise` | no: it is in the image and read-only |
 | Everything else in `~/.config`, `~/.local/share` and `~/.local/state` | `~/` | no |
 | Kiro CLI's workspace trust, the gateway provider settings, the Playwright and Rex entries | generated | written again at every start |
@@ -254,7 +256,35 @@ the tools of the image, with nothing overridden:
 
 `mvn package` (7 s) and `gradle build` (20 s) of a one-dependency project worked with their caches and Gradle's build
 directory on local disk. The tools above put no cache directory of their own under `/workspace` (`uv` writes a `CACHEDIR.TAG` file in a venv).
-Not tested: a restart of a venv made on `/workspace`; a project with tens of thousands of files; `pnpm add -g`; Gradle
+
+### Python tools
+
+For a Python tool that must survive a pod delete, use pipx or a venv under `/workspace`. Do not use `uv tool install`.
+
+```bash
+pipx install cowsay==6.1                 # venv in /workspace/.home/pipx/venvs/cowsay, command in ~/.local/bin
+uv venv /workspace/tools/cowsay          # a venv you place yourself (any folder under /workspace)
+uv pip install --python /workspace/tools/cowsay/bin/python cowsay==6.1
+/workspace/tools/cowsay/bin/cowsay -t hi # run it by its path, or link it into ~/.local/bin
+```
+
+Measured on the running pod: `pipx install cowsay==6.1` took 2.1 s, and `uv venv` plus `uv pip install` 0.4 s and 0.6 s, against 10 s
+for `python -m venv`, which runs `ensurepip`. A package with many files is slower on S3 Files: `uv pip install pyfiglet==1.0.2` took 12 s.
+Neither pipx nor `uv venv` printed `Too many links` or a hard-link warning. After `suspend.sh` and `resume.sh` (a new pod), `cowsay`
+from pipx and `pyfiglet` from a venv under `/workspace` both ran, while `~/.local/bin/pyfiglet` from `uv tool install` pointed at nothing.
+`pipx` is the image's `/usr/local/bin/pipx`, the release's `pipx.pyz` checked against its SHA-256 at build time. With `PIPX_HOME` set,
+pipx would put its logs and its `pipx run` cache under that folder, on S3 Files, so the entrypoint links those two to `/cache/pipx`.
+`PIPX_MAN_DIR` stays at its default, `~/.local/share/man`, on local disk.
+
+A venv's `bin/python` is a symbolic link into `/opt/mise/installs/python/<version>/`, a path of the image. After an image that has
+another Python version the link points at nothing and the tool's command fails with `required file not found`. Tested by pointing the link at a path that
+does not exist:
+
+| Tool | After an image with another Python | Repair | Tested |
+|---|---|---|---|
+| pipx | `pipx list` reports `invalid interpreter ... To fix, execute: pipx reinstall-all` | `pipx reinstall-all` (1.6 s for one tool) | yes |
+| `uv venv` | the commands in the venv fail | `uv venv --clear <folder>`, then `uv pip install` again: `--clear` empties the venv, so keep a requirements file (`uv pip freeze > requirements.txt`) | yes |
+Not tested: a real image upgrade (the broken interpreter was simulated, above); pipx's man-page links; a project with tens of thousands of files; `pnpm add -g`; Gradle
 with its daemon.
 
 ### The AI gateway
