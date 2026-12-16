@@ -562,6 +562,35 @@ $ ls ~/.agents/skills
 playwright-cli  playwright-trace  rex  terminal-browser
 ```
 
+#### agent-browser
+
+[agent-browser](https://github.com/vercel-labs/agent-browser) is a second browser command line for the coding
+CLIs: a native binary that drives Chromium over the DevTools protocol and answers with a compact accessibility
+snapshot whose elements carry refs (`@e2`) the next command can click or fill. The image pins version 0.45.1 and
+installs it with npm's install scripts turned off, checking the npm integrity of the package and of the platform
+package that holds the binary. Turning the scripts off matters because the package's install script can download
+the binary from a GitHub release; here it comes only from the checked package.
+
+The launcher `/usr/local/bin/agent-browser` points it at the image's headless shell, the same browser
+`playwright-cli` uses, so you never run `agent-browser install` and the pod downloads no Chrome for Testing. It
+also turns off the update check. The `agent-browser` skill goes to the same three folders as the Playwright
+skills, with the same rule about your own copy. The skill is a short stub that tells the coding CLI to run
+`agent-browser skills get core`, which prints the full guide for the installed version.
+
+Each command starts a background daemon the first time it is needed. The daemon keeps its socket in
+`~/.agent-browser`, on the pod's local disk, and closes its browser after an hour without commands. The two TCP
+ports a session opens (the browser's DevTools port and the daemon's own) listen on loopback only. agent-browser and `playwright-cli` run side by side, each with its own
+browser.
+
+```text
+$ agent-browser open http://127.0.0.1:8301/
+✓ AB probe
+$ agent-browser snapshot -i
+- heading "Probe" [level=1, ref=e1]
+- textbox "Name" [ref=e2]
+- button "Go" [ref=e3]
+```
+
 ### The Sandbox lifecycle
 
 A developer's pod can be stopped, or suspended, and brought back. Both keep the workspace and
@@ -634,6 +663,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | [terminal-browser](https://github.com/zenbu-labs/terminal-browser) | 0.19.0 |
 | [@playwright/mcp](https://www.npmjs.com/package/@playwright/mcp) | 0.0.87 |
 | [@playwright/cli](https://www.npmjs.com/package/@playwright/cli) | 0.1.26 |
+| [agent-browser](https://github.com/vercel-labs/agent-browser) | 0.45.1 |
 | [Gateway API](https://gateway-api.sigs.k8s.io/) CRDs | v1.7.0 (on the cluster, reused as it is) |
 | [agentgateway](https://agentgateway.dev/) CRDs and controller | v1.8.1 (on the cluster, reused as it is) |
 | Base image | `debian:bookworm-slim` |
@@ -682,6 +712,7 @@ fd = "10.5.2"
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
 | [`image/opencode-resume.sh`](image/opencode-resume.sh) | Run by the OpenCode resume rule: waits until OpenCode lists a session for the folder, then runs `opencode --continue` |
 | [`image/rex-browser.sh`](image/rex-browser.sh), [`image/pw-mcp.sh`](image/pw-mcp.sh), [`image/playwright-cli.sh`](image/playwright-cli.sh) | At pod start, add the Playwright MCP server, the terminal-browser skill and the Playwright skills to each coding CLI's configuration; `pw-mcp` is the command that starts the server and `playwright-cli` the command the Playwright skill uses |
+| [`image/agent-browser.sh`](image/agent-browser.sh) | `/usr/local/bin/agent-browser`: runs the pinned agent-browser binary on the image's headless shell, with its skill guides and no update check |
 | [`image/gradle/`](image/gradle/gradle.properties) | The pod's Gradle property and init script, which keep its project cache and build directories under `/cache`; the entrypoint adds them to your kept files |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |
