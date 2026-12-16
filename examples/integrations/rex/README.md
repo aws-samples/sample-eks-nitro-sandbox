@@ -551,9 +551,9 @@ galleries and needs a project the pod does not have.
 At every start the pod puts both skills in the folders the CLIs read: `skills` in Claude Code's config folder,
 `~/.kiro/skills` for Kiro CLI, and the shared `~/.agents/skills` for Codex, OpenCode, Pi and Oh My Pi. All
 three are kept on S3 Files. A skill folder the image installed holds a `.rex-image-skill` file with the skill
-version: it is copied again only when the image carries a new version. A folder with the same name and no such
-file is yours, and the pod never changes it. To stop the pod from restoring a skill, put your own folder of that
-name in its place.
+version and a hash of its files: it is copied again only when the image carries a new version, and only if you
+have not changed its files. A folder with the same name and no such file is yours, and the pod never changes
+it. To keep your own version of a skill, edit the installed folder or replace it with your own.
 
 ```text
 $ playwright-cli --version

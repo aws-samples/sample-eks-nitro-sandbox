@@ -555,12 +555,14 @@ launcher_ok() {  # launcher_ok <script>
   printf '#!/bin/sh\necho "$PLAYWRIGHT_MCP_BROWSER|$PLAYWRIGHT_MCP_EXECUTABLE_PATH|$PLAYWRIGHT_MCP_HEADLESS|$*"\n' >"$r/bin/node"; chmod +x "$r/bin/node"
   [[ "$(PATH="$r/bin:$PATH" PLAYWRIGHT_BROWSERS_PATH="$r/b" sh "$1" open x 2>/dev/null)" == "chromium|$s|1|/opt/playwright-cli/node_modules/@playwright/cli/playwright-cli.js open x" ]] || return 1
   [[ "$(PATH="$r/bin:$PATH" PLAYWRIGHT_BROWSERS_PATH="$r/b" PLAYWRIGHT_MCP_HEADLESS=0 PLAYWRIGHT_MCP_BROWSER=firefox sh "$1" 2>/dev/null | cut -d'|' -f1,3)" == "firefox|0" ]] || return 1
+  # node for a caller with a bare PATH: the stub node above is first on PATH, so the fallback is checked as written
+  grep -qxF 'PATH="$PATH:/opt/mise/shims"   # node, for a caller with a bare PATH' "$1" || return 1
   ! PATH="$r/bin:$PATH" PLAYWRIGHT_BROWSERS_PATH="$r/none" sh "$1" >/dev/null 2>"$r/err" && grep -q 'no Chromium headless shell' "$r/err"
 }
 pl="$DIR/image/playwright-cli.sh"
 launcher_ok "$pl" || fail "playwright-cli.sh does not pass the headless shell, the browser and headless mode, let a caller's value win, or stop when the shell is missing"
 for e in 's/PLAYWRIGHT_MCP_HEADLESS="\${PLAYWRIGHT_MCP_HEADLESS:-1}"/PLAYWRIGHT_MCP_HEADLESS=1/' 's/PLAYWRIGHT_MCP_BROWSER:-chromium/PLAYWRIGHT_MCP_BROWSER:-chrome/' \
-    's/PLAYWRIGHT_MCP_EXECUTABLE_PATH:-\$shell/PLAYWRIGHT_MCP_EXECUTABLE_PATH:-\/x/' 's/^\[ -x "\$shell" \] || //' 's#/opt/playwright-cli/node_modules/@playwright/cli/playwright-cli.js#/opt/playwright-mcp/cli.js#'; do
+    's/PLAYWRIGHT_MCP_EXECUTABLE_PATH:-\$shell/PLAYWRIGHT_MCP_EXECUTABLE_PATH:-\/x/' 's/^\[ -x "\$shell" \] || //' 's#/opt/playwright-cli/node_modules/@playwright/cli/playwright-cli.js#/opt/playwright-mcp/cli.js#' 's#PATH="\$PATH:/opt/mise/shims"#PATH="$PATH:/definitely-missing"#'; do
   m="$(mutate "$pl" "$e")" || { fail "playwright-cli.sh mutant $e is stale"; continue; }
   ! launcher_ok "$m" || fail "playwright-cli.sh mutant not caught: $e"
 done
@@ -573,26 +575,34 @@ skills_ok() {  # skills_ok <rex-browser.sh>
   local run='HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cl" KEEP="$r/keep" TB="$r/none" SK="$r/sk" PATH="$r/nobin:$PATH" bash "$1" >/dev/null 2>&1'
   r="$r" bash -c "$run" _ "$1" || return 1
   for d in "$r/cl/skills" "$r/home/.kiro/skills" "$r/home/.agents/skills"; do
-    [[ "$(cat "$d/playwright-cli/SKILL.md" 2>/dev/null)" == 'cli skill' && "$(cat "$d/playwright-cli/.rex-image-skill" 2>/dev/null)" == v1 ]] || return 1
+    [[ "$(cat "$d/playwright-cli/SKILL.md" 2>/dev/null)" == 'cli skill' && "$(cut -d" " -f1 "$d/playwright-cli/.rex-image-skill" 2>/dev/null)" == v1 ]] || return 1
   done
   for d in "$r/cl/skills" "$r/home/.kiro/skills"; do [[ "$(cat "$d/playwright-trace/SKILL.md" 2>/dev/null)" == 'trace skill' ]] || return 1; done
   [[ "$(cat "$r/home/.agents/skills/playwright-trace/SKILL.md")" == mine && ! -e "$r/home/.agents/skills/playwright-trace/.rex-image-skill" ]] || return 1
-  # a second start at the same version copies nothing again: a file added to an installed folder is still there
-  echo extra >"$r/cl/skills/playwright-cli/extra"
+  # a second start at the same version copies nothing again: the folder is the same one (same inode)
+  local ino; ino="$(stat -c %i "$r/cl/skills/playwright-cli")"
   r="$r" bash -c "$run" _ "$1" || return 1
-  [[ -e "$r/cl/skills/playwright-cli/extra" ]] || return 1
-  # a new version refreshes it, and the developer's own folder is still theirs
+  [[ "$(stat -c %i "$r/cl/skills/playwright-cli")" == "$ino" ]] || return 1
+  # a new version refreshes it, and the developer's own folder is still theirs; a folder the developer edited after the image
+  # installed it (the marker stays) is left as it is too
+  echo edited >"$r/home/.kiro/skills/playwright-cli/SKILL.md"
   echo "cli skill 2" >"$r/sk/playwright-cli/SKILL.md"; echo v2 >"$r/sk/VERSION"
   r="$r" bash -c "$run" _ "$1" || return 1
-  [[ "$(cat "$r/cl/skills/playwright-cli/SKILL.md")" == 'cli skill 2' && ! -e "$r/cl/skills/playwright-cli/extra" && "$(cat "$r/cl/skills/playwright-cli/.rex-image-skill" 2>/dev/null)" == v2 ]] || return 1
+  [[ "$(cat "$r/home/.kiro/skills/playwright-cli/SKILL.md")" == edited ]] || return 1
+  [[ "$(cat "$r/cl/skills/playwright-cli/SKILL.md")" == 'cli skill 2' && "$(cut -d" " -f1 "$r/cl/skills/playwright-cli/.rex-image-skill" 2>/dev/null)" == v2 ]] || return 1
   [[ "$(cat "$r/home/.agents/skills/playwright-trace/SKILL.md")" == mine ]] || return 1
+  # a copy that fails leaves the folder that was there, and no half-copied one
+  mkdir -p "$r/failcp"; printf '#!/bin/sh\nexit 1\n' >"$r/failcp/cp"; chmod +x "$r/failcp/cp"; echo v3 >"$r/sk/VERSION"
+  r="$r" bash -c "PATH=$r/failcp:\$PATH; $run" _ "$1" || return 1
+  [[ "$(cat "$r/cl/skills/playwright-cli/SKILL.md")" == 'cli skill 2' && ! -e "$r/cl/skills/.playwright-cli.rex-new" ]] || return 1
   # no skills in the image (an older image): nothing is made and the start still succeeds
   rm -r "$r/sk"; r="$r" bash -c "$run" _ "$1"
 }
 skills_ok "$DIR/image/rex-browser.sh" || fail "rex-browser.sh does not install the Playwright skills for the six CLIs, copies them again at the same version, or changes a developer's own skill"
-for e in 's/ \&\& ! -f "\$to\/.rex-image-skill" \]\]/ ]]/' 's/^  \[\[ "\$(cat "\$to\/.rex-image-skill" 2>\/dev\/null)" == "\$ver" \]\] \&\& return 0$/  true/' \
+for e in 's/\[\[ "\${mark%% \*}" == "\$ver" \]\] \&\& return 0/true/' \
+    's/\[\[ "\${mark#\* }" == "\$(skill_hash "\$to")" \]\] || {.*return 0; }/true/' 's#rm -rf "\$to" \&\& mv "\$tmp" "\$to"#rm -rf "$to" \&\& mkdir -p "$to" \&\& cp -r "$from/." "$to/"#' \
     's#"\$HOME/.kiro/skills" "\$HOME/.agents/skills"; do#"$HOME/.agents/skills"; do#' 's#for d in "\$CLAUDE_CONFIG_DIR/skills" #for d in #' 's/for s in playwright-cli playwright-trace; do/for s in playwright-cli; do/' \
-    's/ \&\& echo "\$ver" >"\$to\/.rex-image-skill"//'; do
+    's# \&\& echo "\$ver \$(skill_hash "\$tmp")" >"\$tmp/.rex-image-skill" \&\&# \&\&#'; do
   m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "skills mutant $e is stale"; continue; }
   ! skills_ok "$m" || fail "skills mutant not caught: $e"
 done
