@@ -555,14 +555,18 @@ playwright-cli fill e3 "ada" ; playwright-cli click e7   # a ref from the snapsh
 playwright-cli screenshot --filename=login.png
 playwright-cli eval "document.title"
 playwright-cli tracing-start                       # then the steps to record
-playwright-cli tracing-stop                        # writes the trace files under .playwright-cli/traces
+playwright-cli tracing-stop                        # writes .playwright-cli/traces/trace-<time>.trace, .network and resources
 playwright-cli video-start video.webm ; playwright-cli video-stop
 playwright-cli close
-npx playwright trace open <trace.zip>              # the playwright-trace skill reads it: actions, network, console
+npx playwright trace open .playwright-cli/traces/trace-<time>.trace   # the playwright-trace skill reads it
+npx playwright trace actions                       # then: action, requests, console, errors, snapshot
 ```
 
 The skill's own pages (`references/tracing.md`, `video-recording.md`, `session-management.md`) give the full
 set of commands; the agent reads them on demand.
+
+The `playwright-trace` skill speaks of `.zip` traces, but `playwright-cli` writes `.trace` files, and `npx playwright trace open`
+accepts those as they are. The image has no `zip` command, so an agent that wants a zip makes one with Python's `shutil`.
 
 At every start the pod puts both skills in the folders the CLIs read: `skills` in Claude Code's config folder,
 `~/.kiro/skills` for Kiro CLI, and the shared `~/.agents/skills` for Codex, OpenCode, Pi and Oh My Pi. All
