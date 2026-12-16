@@ -424,5 +424,106 @@ for e in 's/^if \[\[ ! -e "\$KEEP\/m2\/settings.xml" \]\]; then/if true; then/' 
   ! mvg_ok "$m" || fail "Maven/Gradle mutant not caught: $e"
 done
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept"
+# 16. The GitHub CLI: gh is pinned in mise.toml (and checked in the image build), GH_CONFIG_DIR is the folder ~/.config/gh links
+# to on S3 Files (so a sign-in is kept across a stop and start, for SSH logins too), that folder is made 0700, and git gets gh's
+# credential helper only where the developer's git config has none for the host. Each condition also runs on a copy with one
+# mistake put in, which must fail.
+gh_ok() {  # gh_ok <Dockerfile> <mise.toml> <entrypoint>
+  grep -q '^gh = "[0-9][0-9.]*"' "$2" && grep -qF 'yarn --version; gh --version;' "$1" &&
+  grep -q '^    GH_CONFIG_DIR=/workspace/.home/config/gh \\$' "$1" && grep -qF '|GIT_CONFIG_GLOBAL|GH_CONFIG_DIR|' "$3" &&
+  grep -qF 'mkdir -p -m 700 "$KEEP/config/gh" && chmod 700 "$KEEP/config/gh"' "$3" && grep -qF 'for n in gh git uv pip; do persist "config/$n"' "$3"
+}
+gh_ok "$df" "$ml" "$ep" || fail "the image does not pin gh, or GH_CONFIG_DIR is not the kept ~/.config/gh folder (0700, passed to SSH shells)"
+for e in 's/^    GH_CONFIG_DIR=.*/    GH_X=1 \\/' 's#^    GH_CONFIG_DIR=.*#    GH_CONFIG_DIR=/home/rex/.config/gh \\#' 's/ gh --version;//'; do
+  m="$(mutate "$df" "$e")" || { fail "gh mutant $e is stale"; continue; }
+  ! gh_ok "$m" "$ml" "$ep" || fail "gh mutant not caught: $e"
+done
+m="$(mutate "$ml" '/^gh = /d')" && { ! gh_ok "$df" "$m" "$ep" || fail "gh mutant not caught: gh removed from mise.toml"; }
+m="$(mutate "$ml" 's/^gh = .*/gh = "latest"/')" && { ! gh_ok "$df" "$m" "$ep" || fail "gh mutant not caught: gh not pinned"; }
+for e in 's/|GH_CONFIG_DIR|/|/' 's/for n in gh git uv pip/for n in git uv pip/'; do
+  m="$(mutate "$ep" "$e")" || { fail "gh mutant $e is stale"; continue; }
+  ! gh_ok "$df" "$ml" "$m" || fail "gh mutant not caught: $e"
+done
+# The helper block, run on scratch git configs. Fresh config: each host gets the helper once however often the pod starts, with no
+# empty reset entry, next to what the developer has. A helper already set for a host, in the developer's config or at system
+# level, is left alone and nothing is added beside it.
+ghblk="$(sed -n '/^for h in https:\/\/github.com/,/^done$/p' "$ep")"
+gh_helper_ok() {  # gh_helper_ok <block>
+  local b="$1" r="$scratch/gh.$RANDOM" h=credential.https://github.com.helper g=credential.https://gist.github.com.helper; mkdir -p "$r"
+  local run='log() { echo "$*"; }; '"$b"
+  : >"$r/none"; printf '[user]\n\tname = Dev\n' >"$r/gc"
+  GIT_CONFIG_SYSTEM="$r/none" GIT_CONFIG_GLOBAL="$r/gc" bash -c "$run" >/dev/null 2>&1 && GIT_CONFIG_SYSTEM="$r/none" GIT_CONFIG_GLOBAL="$r/gc" bash -c "$run" >/dev/null 2>&1 || return 1
+  [[ "$(git config -f "$r/gc" --get-all $h)" == '!gh auth git-credential' && "$(git config -f "$r/gc" --get-all $g)" == '!gh auth git-credential' ]] || return 1
+  [[ "$(git config -f "$r/gc" user.name)" == Dev ]] || return 1
+  # a helper at system level for one host, the developer's own in their git config for the other
+  printf '[credential "https://github.com"]\n\thelper = sys\n' >"$r/sys"; printf '[credential "https://gist.github.com"]\n\thelper = store\n' >"$r/gc2"
+  GIT_CONFIG_SYSTEM="$r/sys" GIT_CONFIG_GLOBAL="$r/gc2" bash -c "$run" >/dev/null 2>&1 || return 1
+  [[ "$(git config -f "$r/gc2" --get-all $h | wc -l)" == 0 && "$(git config -f "$r/gc2" --get-all $g)" == store ]]
+}
+[[ -n "$ghblk" ]] || fail "the entrypoint has no gh credential helper block"
+gh_helper_ok "$ghblk" || fail "the gh credential helper block is not added once, added an empty reset entry, or changed a helper the developer or the system set"
+for e in 's#^  git config --get-all .* ||$#  false ||#' 's#git config --get-all#git config --global --get-all#' 's#!gh auth git-credential#!gh auth status#' \
+    "s#--add \"credential.\$h.helper\" '!gh#--add \"credential.\$h.helper\" '' \\&\\& git config --global --add \"credential.\$h.helper\" '!gh#"; do
+  m="$(sed "$e" <<<"$ghblk")"; [[ "$m" != "$ghblk" ]] && bash -n <<<"$m" 2>/dev/null || { fail "gh helper mutant $e is stale or does not parse"; continue; }
+  ! gh_helper_ok "$m" || fail "gh helper mutant not caught: $e"
+done
+# The folder's mode: the block that makes it, run on a scratch folder that starts 0755 (as on dev1) and, with the chmod mutated away, must not end 0700.
+modblk="$(grep -F 'mkdir -p -m 700 "$KEEP/config/gh"' "$ep")"
+mod_ok() {  # mod_ok <line>
+  local r="$scratch/mod.$RANDOM"; mkdir -p "$r/config/gh"; chmod 755 "$r/config/gh"
+  KEEP="$r" bash -c 'log() { echo "$*"; }; '"$1" >/dev/null 2>&1; [[ "$(stat -c %a "$r/config/gh")" == 700 ]]
+}
+[[ -n "$modblk" ]] && mod_ok "$modblk" || fail "the entrypoint does not make the gh folder mode 700, also when it already exists"
+m="$(sed 's# \&\& chmod 700 "\$KEEP/config/gh"##' <<<"$modblk")"; [[ "$m" != "$modblk" ]] && { ! mod_ok "$m" || fail "gh folder mode mutant not caught: chmod removed"; }
+
+# 17. pipx: pinned to a release and its pipx.pyz checked against a SHA-256 in the image build (no installer script), PIPX_HOME is a
+# folder under /workspace/.home (the venvs persist) and PIPX_BIN_DIR is ~/.local/bin (kept with npm -g), both passed to SSH shells.
+# The two folders pipx fills with caches and logs when PIPX_HOME is set are links to /cache, made once and never over a folder that
+# is there. Each condition also runs on a copy with one mistake put in, which must fail.
+pipx_ok() {  # pipx_ok <Dockerfile> <entrypoint>
+  # The download, the check and the version test are one RUN, in this order, and nothing else writes the pipx file.
+  local blk; blk="$(sed -n '/^RUN curl -fsSL -o \/usr\/local\/bin\/pipx /,/^$/p' "$1")"
+  [[ "$blk" == *'releases/download/${PIPX_VERSION}/pipx.pyz"; \
+    echo "$PIPX_SHA256  /usr/local/bin/pipx" | sha256sum -c -; chmod 0755 /usr/local/bin/pipx; \
+    pipx --version | grep -qx "$PIPX_VERSION"'* ]] && [[ "$(grep -c '/usr/local/bin/pipx' "$1")" == 2 ]] &&
+  grep -q '^ARG PIPX_VERSION=[0-9][0-9.]*$' "$1" && grep -q '^ARG PIPX_SHA256=[0-9a-f]\{64\}$' "$1" &&
+  grep -q '^    PIPX_HOME=/workspace/.home/pipx \\$' "$1" && grep -q '^    PIPX_BIN_DIR=\$HOME/.local/bin \\$' "$1" &&
+  grep -qF '|GH_CONFIG_DIR|PIPX_HOME|PIPX_BIN_DIR)$' "$2" && grep -qF 'for n in bin lib; do persist "local/$n"' "$2"
+}
+pipx_ok "$df" "$ep" || fail "the image does not install a pinned, checked pipx, or PIPX_HOME and PIPX_BIN_DIR are not the kept folders passed to SSH shells"
+! grep -qE 'pip3? install .*pipx|install-pipx|pipx\.pypa\.io/.*install' "$df" || fail "the Dockerfile installs pipx some other way than the checked pipx.pyz"
+for e in '/^ARG PIPX_SHA256=/d' 's/sha256sum -c -; chmod 0755 \/usr\/local\/bin\/pipx/true; chmod 0755 \/usr\/local\/bin\/pipx/' \
+    's/^ARG PIPX_VERSION=.*/ARG PIPX_VERSION=latest/' '/^    pipx --version | grep/a RUN curl -fsSL -o /usr/local/bin/pipx https://example.invalid/pipx.pyz' \
+    's#^    echo "\$PIPX_SHA256 .*#    true; chmod 0755 /usr/local/bin/pipx; \\#' \
+    's#^    pipx --version | grep -qx "\$PIPX_VERSION"#    pipx --version | grep -qx "$PIPX_VERSION"; cp /dev/null /usr/local/bin/pipx#' 's/^    PIPX_HOME=.*/    PIPX_X=1 \\/' 's#^    PIPX_HOME=.*#    PIPX_HOME=/home/rex/.local/pipx \\#' \
+    's/^    PIPX_BIN_DIR=.*/    PIPX_X=2 \\/' 's/^    PIPX_BIN_DIR=.*/    PIPX_BIN_DIR=\/cache\/bin \\/' '/pipx --version | grep/d'; do
+  m="$(mutate "$df" "$e")" || { fail "pipx mutant $e is stale"; continue; }
+  ! pipx_ok "$m" "$ep" || fail "pipx mutant not caught: $e"
+done
+for e in 's/|PIPX_HOME|PIPX_BIN_DIR)\$/)$/' 's/|PIPX_BIN_DIR)\$/)$/' 's/for n in bin lib; do persist "local\/\$n"/for n in lib; do persist "local\/$n"/'; do
+  m="$(mutate "$ep" "$e")" || { fail "pipx mutant $e is stale"; continue; }
+  ! pipx_ok "$df" "$m" || fail "pipx mutant not caught: $e"
+done
+# The block that makes the folders and the links, run twice on a scratch volume: the links point at the scratch /cache, nothing is
+# overwritten when it runs again, and a logs folder the developer's pipx already made on the volume stays a folder with its files.
+pxblk="$(sed -n '/^mkdir -p "\$KEEP\/pipx"$/,/^fi$/p' "$ep")"
+pipx_links_ok() {  # pipx_links_ok <block>
+  local r="$scratch/px.$RANDOM" b; mkdir -p "$r/keep/pipx/logs"; echo old >"$r/keep/pipx/logs/log1"
+  b="${1//\/cache\/pipx/$r/cache/pipx}"
+  KEEP="$r/keep" bash -c "$b" >/dev/null 2>&1 && KEEP="$r/keep" bash -c "$b" >/dev/null 2>&1 || return 1
+  [[ -d "$r/keep/pipx/logs" && ! -L "$r/keep/pipx/logs" && "$(cat "$r/keep/pipx/logs/log1")" == old ]] || return 1
+  [[ "$(readlink "$r/keep/pipx/.cache")" == "$r/cache/pipx/cache" && -d "$r/cache/pipx/cache" && -d "$r/cache/pipx/logs" ]] || return 1
+  # /cache/pipx cannot be made (a file is in the way): no link is made, the block still ends 0 and says so
+  local n="$scratch/px.$RANDOM" out; mkdir -p "$n/keep" && : >"$n/blocked"
+  out="$(KEEP="$n/keep" bash -c 'log() { echo "$*"; }; '"${1//\/cache\/pipx/$n/blocked/pipx}" 2>&1)" || return 1
+  [[ ! -e "$n/keep/pipx/logs" && ! -L "$n/keep/pipx/.cache" && "$out" == *"could not make"* ]]
+}
+[[ -n "$pxblk" ]] && pipx_links_ok "$pxblk" || fail "the entrypoint does not link pipx's cache to /cache, or replaced a logs folder that was there"
+for e in 's#ln -s /cache/pipx/cache "\$KEEP/pipx/.cache"#true#' 's#^if mkdir -p /cache/pipx/logs /cache/pipx/cache; then#if true; then mkdir -p /cache/pipx/logs /cache/pipx/cache;#' 's#"\$KEEP/pipx/.cache"#"$KEEP/pipx/cache"#g' \
+    's#\[\[ -e "\$KEEP/pipx/logs" || -L "\$KEEP/pipx/logs" \]\] ||#rm -rf "$KEEP/pipx/logs";#' 's#/cache/pipx/cache#"$KEEP/pipx/cache"#'; do
+  m="$(sed "$e" <<<"$pxblk")"; [[ "$m" != "$pxblk" ]] && bash -n <<<"$m" 2>/dev/null || { fail "pipx links mutant $e is stale or does not parse"; continue; }
+  ! pipx_links_ok "$m" || fail "pipx links mutant not caught: $e"
+done
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local"
 exit $rc

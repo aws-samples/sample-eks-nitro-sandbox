@@ -138,6 +138,9 @@ persist kiro/settings "$HOME/.kiro/settings" 700
 /opt/rex/rex-kiro-engine.sh                                      # Kiro CLI starts on V3 without asking
 persist agents "$HOME/.agents"                                  # the skills folder shared by OpenCode, Pi, Oh My Pi, Codex
 persist config/opencode "$HOME/.config/opencode"
+# gh keeps its sign-in in GH_CONFIG_DIR (= $KEEP/config/gh, the folder ~/.config/gh links to): hosts.yml, mode 0600, because the pod
+# has no keyring for gh to use. The folder is made 0700 before the link below can make it with the default mode.
+mkdir -p -m 700 "$KEEP/config/gh" && chmod 700 "$KEEP/config/gh" || log "could not make $KEEP/config/gh with mode 700: the gh sign-in folder may be readable by others"
 for n in gh git uv pip; do persist "config/$n" "$HOME/.config/$n"; done
 for n in bin lib; do persist "local/$n" "$HOME/.local/$n"; done # npm -g, pip --user, go install, cargo install
 # npm removes an empty bin folder when the last global package goes, which would leave ~/.local/bin a dangling link.
@@ -146,6 +149,17 @@ for n in bin lib; do [[ -e "$KEEP/local/$n/.keep" ]] || : >"$KEEP/local/$n/.keep
 # commands in ~/.local/bin, so they persist with npm -g; its cache stays local.
 # `uv tool install` does not persist: uv's tool folder (~/.local/share/uv) is local, and with UV_TOOL_DIR on S3 Files
 # uv fails ("Too many links": it makes a hard link to place its files), so its link in ~/.local/bin then points at nothing.
+# pipx keeps its venvs in PIPX_HOME (= $KEEP/pipx, set in the Dockerfile) and its commands in ~/.local/bin, so a tool installed
+# with pipx persists. With PIPX_HOME set, pipx also puts its logs and its `pipx run` cache under it: both go to /cache, so
+# no cache is on S3 Files. A venv's python is a link into /opt/mise, so after an image with another Python it needs
+# `pipx reinstall-all`.
+mkdir -p "$KEEP/pipx"
+if mkdir -p /cache/pipx/logs /cache/pipx/cache; then
+  [[ -e "$KEEP/pipx/logs" || -L "$KEEP/pipx/logs" ]] || ln -s /cache/pipx/logs "$KEEP/pipx/logs"   # a folder a developer's pipx already made there stays
+  [[ -e "$KEEP/pipx/.cache" || -L "$KEEP/pipx/.cache" ]] || ln -s /cache/pipx/cache "$KEEP/pipx/.cache"
+else
+  log "could not make /cache/pipx: pipx keeps its logs and cache in $KEEP/pipx"
+fi
 persist ssh "$HOME/.ssh" 700                                    # known_hosts, the developer's keys; the pod's keys are in /data and /etc/rex
 chmod 700 "$KEEP/ssh" 2>/dev/null
 persist_file dotfiles/bashrc "$HOME/.bashrc"
@@ -154,6 +168,14 @@ persist_file dotfiles/bash_history "$HOME/.bash_history"
 # Claude Code and git take their directory or file from a variable (set in the image), so they write
 # there directly rather than replace a link to a file.
 [[ -e "$GIT_CONFIG_GLOBAL" ]] || : >"$GIT_CONFIG_GLOBAL"
+# git asks gh for the token of github.com, as `gh auth setup-git` sets it up, but without the empty entry that command adds
+# first (it would reset every other helper). One write, only when no helper for that host is set at any level (system,
+# the developer's git config, a variable), so a helper of their own, or one set earlier, is never changed or doubled.
+for h in https://github.com https://gist.github.com; do
+  git config --get-all "credential.$h.helper" >/dev/null 2>&1 ||
+    git config --global --add "credential.$h.helper" '!gh auth git-credential' ||
+    log "could not add the gh credential helper for $h"
+done
 # Maven's settings.xml (mirrors, credentials) is the developer's, kept on S3 Files; the repository stays on
 # local disk (MAVEN_ARGS). An empty settings.xml is a Maven error, so the first start seeds a valid one that
 # only says what it is for. A file that is there is never changed.
@@ -373,7 +395,7 @@ rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "re
       continue
     fi
     printf ' %s="%s"' "$name" "$value"
-  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|pnpm_config_store_dir|BUN_.*|YARN_.*|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL)$' | sort)
+  done < <(compgen -e | grep -E '^(PATH|HOME|LANG|TMPDIR|XDG_CACHE_HOME|XDG_STATE_HOME|MISE_.*|GO.*|CARGO_.*|RUSTUP_.*|RUSTUP_TOOLCHAIN|JAVA_HOME|MAVEN_ARGS|GRADLE_USER_HOME|UV_.*|PIP_CACHE_DIR|PYTHONPYCACHEPREFIX|npm_config_cache|npm_config_prefix|pnpm_config_store_dir|BUN_.*|YARN_.*|PLAYWRIGHT_BROWSERS_PATH|TERMINAL_BROWSER_NO_TELEMETRY|ELECTRON_DISABLE_SANDBOX|DOCKER_HOST|REX_.*|CLAUDE_.*|ANTHROPIC_MODEL|ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|DISABLE_AUTOUPDATER|CODEX_MODEL|PI_SKIP_VERSION_CHECK|PI_CONFIG_FILES|PI_CONFIG_DIR|GIT_CONFIG_GLOBAL|GH_CONFIG_DIR|PIPX_HOME|PIPX_BIN_DIR)$' | sort)
   echo
 } >/tmp/sshd_config
 /usr/sbin/sshd -f /tmp/sshd_config -E /tmp/sshd.log || { log "sshd did not start"; cat /tmp/sshd.log; exit 1; }

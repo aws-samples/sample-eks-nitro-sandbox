@@ -146,8 +146,8 @@ Playwright's browser is installed in the image, under `/opt/ms-playwright`. The 
 intermediate files to local disk instead of S3 Files. What stays in a project is its own build
 output by design, such as Maven's `target/`, `node_modules/` or a `uv` `.venv`.
 
-What the image has, from [`image/mise.toml`](image/mise.toml): Node.js with npm, pnpm and Yarn Classic (1.22.22, from the npm registry at an exact version), bun, Python with pip and `uv`, Java
-with Maven and Gradle, Go, and Rust with Cargo. Node.js 26 ships no Corepack, so pnpm and Yarn come from `image/mise.toml`. It has no pipx, and no .NET, Ruby or PHP (not installed, not tested). The sections below say where each tool puts its
+What the image has, from [`image/mise.toml`](image/mise.toml) (pipx is added by the [`Dockerfile`](image/Dockerfile)): Node.js with npm, pnpm and Yarn Classic (1.22.22, from the npm registry at an exact version), bun, Python with pip, `uv` and pipx (1.21.5), Java
+with Maven and Gradle, Go, and Rust with Cargo. Node.js 26 ships no Corepack, so pnpm and Yarn come from `image/mise.toml`. It has no .NET, Ruby or PHP (not installed, not tested). The sections below say where each tool puts its
 files and what survives a restart; [Dependencies on S3 Files](#dependencies-on-s3-files) has the measurements.
 
 ### Rex state on local disk, saved at shutdown
@@ -185,16 +185,19 @@ file: the pod's block in `gradle.properties` and its Gradle init script (below).
 | Kiro CLI sessions | `~/.kiro/sessions`, a link into the Rex state (`/data/kiro-sessions`) | yes, saved with the Rex state when the pod stops gracefully |
 | The skills folder Codex, OpenCode, Pi and Oh My Pi share | `~/.agents` | yes |
 | `~/.bashrc`, `~/.profile`, shell history, `known_hosts` and the developer's own SSH keys | `~/` and `~/.ssh` | yes |
-| `git config --global` | `/workspace/.home/gitconfig` | yes |
+| `git config --global` | `/workspace/.home/gitconfig` | yes; the pod adds `gh`'s credential helper for `github.com` only if you have none ([GitHub CLI](#github-cli)) |
+| GitHub CLI sign-in (`gh auth login`) | `GH_CONFIG_DIR=/workspace/.home/config/gh` (`hosts.yml`) | yes |
 | `npm install -g` and `pip install --user` | `~/.local/bin` and `~/.local/lib` (the image sets `npm_config_prefix`; `~/.local/bin` is last on `PATH`) | yes |
 | `bun add -g` | `~/.local/lib/bun-global` and `~/.local/bin` (the image sets `BUN_INSTALL_GLOBAL_DIR` and `BUN_INSTALL_BIN`; the cache is `BUN_INSTALL_CACHE_DIR=/cache/bun`) | yes; a tool installed before a restart ran after it |
 | `yarn global add` | `~/.local/lib/yarn-global` and `~/.local/bin` (the image sets `YARN_GLOBAL_FOLDER`; the cache is `YARN_CACHE_FOLDER=/cache/yarn`) | yes; a tool installed before a restart ran after it |
+| `pipx install` | the venvs in `PIPX_HOME=/workspace/.home/pipx`, the commands in `~/.local/bin` (`PIPX_BIN_DIR`); pipx's logs and `pipx run` cache are links to `/cache/pipx` (unless a folder of that name is already in `PIPX_HOME`) | yes; see [Python tools](#python-tools) |
+| `uv venv` and `uv pip install` in a folder under `/workspace` | the venv, where you put it | yes; see [Python tools](#python-tools) |
 | `go install` and `cargo install` | `~/.local/bin` (the image sets `GOBIN` and `CARGO_INSTALL_ROOT`) | yes, the programs; Cargo's own list of what it installed (`~/.local/.crates.toml`) stays local |
-| `~/.config/gh`, `git`, `uv`, `pip` | `~/.config` | yes, links only |
+| `~/.config/gh` (the same folder as `GH_CONFIG_DIR`), `git`, `uv`, `pip` | `~/.config` | yes, links only |
 | Package and build caches | `/cache` | no, local on purpose: regenerable, and many small files |
 | Maven's `~/.m2/settings.xml` (mirrors, credentials) | a link to `/workspace/.home/m2/settings.xml`; the repository stays in `/cache/m2` (`MAVEN_ARGS`) | yes; Maven read the mirror in the file after a restart |
 | Gradle's `gradle.properties` and `init.d/` | links in `/cache/gradle` to `/workspace/.home/gradle`; the caches stay in `/cache/gradle` | yes; the pod adds its own entries without replacing yours (below) |
-| Tools installed with `uv tool install` | `~/.local/share/uv`, with a link in `~/.local/bin` | no: the tool is on local disk and is gone after a restart, and its link in `~/.local/bin` then points at nothing; install it again. Pointing `UV_TOOL_DIR` at S3 Files does not work: `uv` fails with `Too many links` |
+| Tools installed with `uv tool install` | `~/.local/share/uv`, with a link in `~/.local/bin` | no: the tool is on local disk and is gone after a restart, and its link in `~/.local/bin` then points at nothing; install it again, or use pipx or `uv venv` ([Python tools](#python-tools)). Pointing `UV_TOOL_DIR` at S3 Files does not work: `uv` fails with `Too many links` |
 | Tools installed with `mise use` | `/opt/mise` | no: it is in the image and read-only |
 | Everything else in `~/.config`, `~/.local/share` and `~/.local/state` | `~/` | no |
 | Kiro CLI's workspace trust, the gateway provider settings, the Playwright and Rex entries | generated | written again at every start |
@@ -253,7 +256,35 @@ the tools of the image, with nothing overridden:
 
 `mvn package` (7 s) and `gradle build` (20 s) of a one-dependency project worked with their caches and Gradle's build
 directory on local disk. The tools above put no cache directory of their own under `/workspace` (`uv` writes a `CACHEDIR.TAG` file in a venv).
-Not tested: a restart of a venv made on `/workspace`; a project with tens of thousands of files; `pnpm add -g`; Gradle
+
+### Python tools
+
+For a Python tool that must survive a pod delete, use pipx or a venv under `/workspace`. Do not use `uv tool install`.
+
+```bash
+pipx install cowsay==6.1                 # venv in /workspace/.home/pipx/venvs/cowsay, command in ~/.local/bin
+uv venv /workspace/tools/cowsay          # a venv you place yourself (any folder under /workspace)
+uv pip install --python /workspace/tools/cowsay/bin/python cowsay==6.1
+/workspace/tools/cowsay/bin/cowsay -t hi # run it by its path, or link it into ~/.local/bin
+```
+
+Measured on the running pod: `pipx install cowsay==6.1` took 2.1 s, and `uv venv` plus `uv pip install` 0.4 s and 0.6 s, against 10 s
+for `python -m venv`, which runs `ensurepip`. A package with many files is slower on S3 Files: `uv pip install pyfiglet==1.0.2` took 12 s.
+Neither pipx nor `uv venv` printed `Too many links` or a hard-link warning. After `suspend.sh` and `resume.sh` (a new pod), `cowsay`
+from pipx and `pyfiglet` from a venv under `/workspace` both ran, while `~/.local/bin/pyfiglet` from `uv tool install` pointed at nothing.
+`pipx` is the image's `/usr/local/bin/pipx`, the release's `pipx.pyz` checked against its SHA-256 at build time. With `PIPX_HOME` set,
+pipx would put its logs and its `pipx run` cache under that folder, on S3 Files, so the entrypoint links those two to `/cache/pipx`, unless a folder of that name is already there.
+`PIPX_MAN_DIR` stays at its default, `~/.local/share/man`, on local disk.
+
+A venv's `bin/python` is a symbolic link into `/opt/mise/installs/python/<version>/`, a path of the image. After an image that has
+another Python version the link points at nothing and the tool's command fails with `required file not found`. Tested by pointing the link at a path that
+does not exist:
+
+| Tool | After an image with another Python | Repair | Tested |
+|---|---|---|---|
+| pipx | `pipx list` reports `invalid interpreter ... To fix, execute: pipx reinstall-all` | `pipx reinstall-all` (1.6 s for one tool) | yes |
+| `uv venv` | the commands in the venv fail | `uv venv --clear <folder>`, then `uv pip install` again: `--clear` empties the venv, so keep a requirements file (`uv pip freeze > requirements.txt`) | yes |
+Not tested: a real image upgrade (the broken interpreter was simulated, above); pipx's man-page links; a project with tens of thousands of files; `pnpm add -g`; Gradle
 with its daemon.
 
 ### The AI gateway
@@ -429,6 +460,20 @@ Kiro CLI 3.x asks a developer with saved V2 sessions to choose between V3 and V2
 `chat.agentEngine` as `v3` in `~/.kiro/settings/cli.json` at every start, so Kiro CLI opens on V3 without asking;
 `kiro-cli --v2` still runs V2 for one session.
 
+### GitHub CLI
+
+`gh` is in the image (a pinned release, installed by mise from its checksummed release). Sign in once from a Rex pane or an SSH login:
+
+```bash
+gh auth login --web
+```
+
+The command prints a one-time code and `https://github.com/login/device`; open the address in any browser and enter the code, so the pod needs no browser. Check it with `gh auth status`. `gh` keeps the sign-in in `hosts.yml` in `GH_CONFIG_DIR`, which the image sets to `/workspace/.home/config/gh` (the folder `~/.config/gh` links to), on S3 Files. The pod has no keyring, so `gh` writes the token to that file. The sign-in is therefore there after the pod is deleted and started again, in a Rex pane, an SSH login and a restored session alike. The entrypoint makes the folder mode 0700 and `gh` writes the file 0600.
+
+At every start the entrypoint also tells git to ask `gh` for the token of `github.com` and `gist.github.com` (what `gh auth setup-git` does), so HTTPS clones and pushes work after the sign-in. It adds one entry for a host only when no credential helper is set for that host at any level (system or `/workspace/.home/gitconfig`), so a helper of your own, your other helpers and every other setting stay as they are, and it never adds the helper twice. To sign out, run `gh auth logout`. To stop git using `gh`, run `git config --global --unset-all credential.https://github.com.helper` and the same for `credential.https://gist.github.com.helper`; the entries are added again at the next start unless you set a helper of your own for those hosts.
+
+Anyone who can read `/workspace` (one S3 Files access point per developer) can read the token in `hosts.yml`, as with the Kiro CLI sign-in. Authorize a fine-grained token limited to the repositories and permissions you need. To sign in with a token, read it from a file or standard input (`gh auth login --with-token < token.txt`), never from the command line.
+
 ### Browser tools for the coding CLIs
 
 Every coding CLI can drive a browser two ways, and the pod sets both up at every start
@@ -555,6 +600,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 |---|---|
 | [Rex server](https://www.superlogical.com/rex/docs/linux/installation) | 1.0.1 stable |
 | [mise](https://github.com/jdx/mise) | 2026.12.6 |
+| [GitHub CLI](https://github.com/cli/cli) (`gh`) | 2.107.0 |
 | [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) | v1.0.10 (on the cluster, reused as it is) |
 | [Amazon EFS CSI driver](https://github.com/kubernetes-sigs/aws-efs-csi-driver) add-on | 3.6.0 (3.5.1 or newer for S3 Files) |
 | Docker Engine, sidecar (`docker:dind`) | 29.9.2 |
