@@ -372,6 +372,8 @@ update:
 startup:
   setupWizard: false   # its first step asks for a provider sign-in; the gateway needs none
 YAML
+# With the search proxy on, omp's own web_search (a third-party service, and the tool it prefers) is off, so it uses the proxy's.
+[[ -z "${REX_SEARCH_URL:-}" ]] || printf 'web_search:\n  enabled: false\n' >>"$PI_CONFIG_FILES"
 [[ -s "$CLAUDE_CONFIG_DIR/.claude.json" ]] ||
   printf '{"hasCompletedOnboarding": true, "theme": "dark"}\n' >"$CLAUDE_CONFIG_DIR/.claude.json"
 # Claude Code's workspace trust, recorded in its own config as projects["<path>"].hasTrustDialogAccepted.
@@ -386,6 +388,8 @@ YAML
 rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "rex skill setup failed"
 # The browser tools: drops the Playwright MCP entries an earlier image wrote, and installs the terminal-browser skill, the Playwright skills and the Rex skill for Kiro CLI.
 /opt/rex/rex-browser.sh
+# Web search: each CLI's entry for the blueprint's search proxy (REX_SEARCH_URL), or the removal of the ones this wrote when it is off.
+/opt/rex/rex-websearch.sh
 
 # --- sshd on 2222, key-only, as this user ------------------------------------------------------
 # An SSH shell does not inherit the container's environment, so the variables the tools need are

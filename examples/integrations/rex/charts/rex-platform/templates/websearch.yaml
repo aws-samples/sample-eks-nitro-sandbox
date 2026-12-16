@@ -1,0 +1,87 @@
+{{- if .Values.webSearch.enabled }}
+{{- if not (regexMatch "^[A-Za-z0-9-]+$" (toString .Values.webSearch.gatewayId)) }}
+{{- fail "webSearch.enabled needs webSearch.gatewayId, the id of the AgentCore gateway that scripts/setup.sh made" }}
+{{- end }}
+# Web search for the coding CLIs: a second agentgateway proxy, apart from the model gateway, so the role that can call
+# AgentCore cannot invoke a model and the Bedrock role is unchanged. The proxy signs with SigV4 and its Pod Identity role
+# (scripts/setup.sh makes the association, which names this Gateway's service account, before the proxy pod starts).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: {{ include "rex.search" . }}
+  labels:
+    {{- include "rex.labels" $ | nindent 4 }}
+spec:
+  # The controller's default Service type is LoadBalancer. This proxy is for the pods in the cluster.
+  service:
+    spec:
+      type: ClusterIP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ include "rex.search" . }}
+  labels:
+    {{- include "rex.labels" $ | nindent 4 }}
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: {{ include "rex.search" . }}
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: web-search
+  labels:
+    {{- include "rex.labels" $ | nindent 4 }}
+spec:
+  mcp:
+    prefixMode: Never          # the tool keeps its name, web-search___WebSearch
+    sessionRouting: Stateless  # one POST per call, no initialize handshake to keep
+    targets:
+      - name: agentcore
+        static:
+          host: {{ .Values.webSearch.gatewayId }}.gateway.bedrock-agentcore.{{ .Values.region }}.amazonaws.com
+          port: 443
+          path: /mcp
+          protocol: StreamableHTTP
+          policies:
+            tls: {}
+            auth:
+              aws:
+                serviceName: bedrock-agentcore
+                region: {{ .Values.region }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web-search
+  labels:
+    {{- include "rex.labels" $ | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ include "rex.search" . }}
+      sectionName: http
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /mcp
+      backendRefs:
+        - group: agentgateway.dev
+          kind: AgentgatewayBackend
+          name: web-search
+{{- end }}

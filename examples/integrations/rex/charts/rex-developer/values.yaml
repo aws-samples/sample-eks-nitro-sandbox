@@ -26,6 +26,11 @@ pod:
 defaultModel: sonnet
 codexModel: gpt-5.6-terra
 
+# Web search for the six coding CLIs through the platform's search proxy (rex-platform webSearch.enabled). It sets
+# REX_SEARCH_URL in the pod; the entrypoint writes each CLI's entry from it. Off: the pod writes none.
+webSearch:
+  enabled: false
+
 # Annotations added to the developer's pod, as strings. The chart sets karpenter.sh/do-not-disrupt: "true";
 # the same key here replaces it. For a pod with no network at all:
 #   podAnnotations:

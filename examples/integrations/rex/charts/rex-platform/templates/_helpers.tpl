@@ -6,3 +6,6 @@
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: rex
 {{- end -}}
+
+{{/* The search proxy's name: its Gateway, and the Deployment, Service and ServiceAccount the controller makes, all take it. */}}
+{{- define "rex.search" -}}rex-search{{- end -}}

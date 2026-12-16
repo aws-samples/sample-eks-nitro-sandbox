@@ -19,6 +19,8 @@ volume_ok || true   # a volume that is not this blueprint's stops the script her
 kc -n "$NAMESPACE" get agentgatewaymodels -l app.kubernetes.io/part-of="$SAMPLE" -o json >"$TMP_DIR/models.json" ||
   die "could not list the gateway's model names; run setup.sh first"
 models_ok "$TMP_DIR/models.json"
+[[ "$WEB_SEARCH" != on ]] || kc_present gateway.gateway.networking.k8s.io rex-search -n "$NAMESPACE" ||
+  die "WEB_SEARCH is on and the search proxy rex-search is not in $NAMESPACE; run setup.sh first, or set WEB_SEARCH=off in .env"
 write_values false
 start=$(date +%s.%N)
 # upgrade --install (the blueprint's one install form) on a release confirmed absent above, so it installs.

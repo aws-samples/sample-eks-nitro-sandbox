@@ -255,10 +255,17 @@ COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt
 COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs
 COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh rex-browser.sh /opt/rex/
+COPY --chmod=0755 rex-websearch.sh /opt/rex/
 COPY --chmod=0755 playwright-cli.sh /usr/local/bin/playwright-cli
 COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/
 COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume
 COPY --chmod=0755 agent-browser.sh /usr/local/bin/agent-browser
+# Web search (rex-websearch.sh at start): the helper for a CLI with no MCP client, and the skill that names it.
+COPY --chmod=0755 web-search.sh /usr/local/bin/web-search
+COPY websearch-skills/ /opt/rex/websearch-skills/
+# The skill's text is skill-body.md in the repository, because check-agent-files.sh keeps every SKILL.md in .agents/skills.
+RUN mv /opt/rex/websearch-skills/web-search/skill-body.md /opt/rex/websearch-skills/web-search/SKILL.md; \
+    chmod -R a+rX /opt/rex/websearch-skills; test -f /opt/rex/websearch-skills/web-search/SKILL.md
 COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
 RUN ln -s claude /opt/rex/shims/kiro-cli
 COPY --chmod=0644 gradle/ /opt/rex/gradle/
