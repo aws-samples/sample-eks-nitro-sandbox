@@ -16,11 +16,13 @@ fi
 # arguments (newline separated if they are, otherwise comma separated).
 nl='
 '
-case "${AGENT_BROWSER_ARGS:-}" in
-  "") AGENT_BROWSER_ARGS=--no-sandbox ;;
-  *--no-sandbox*) ;;
-  *"$nl"*) AGENT_BROWSER_ARGS="$AGENT_BROWSER_ARGS$nl--no-sandbox" ;;
-  *) AGENT_BROWSER_ARGS="$AGENT_BROWSER_ARGS,--no-sandbox" ;;
+case ",$(printf '%s' "${AGENT_BROWSER_ARGS:-}" | tr '\n' ',')," in   # each argument, compared whole
+  ,,) AGENT_BROWSER_ARGS=--no-sandbox ;;
+  *,--no-sandbox,*) ;;
+  *) case "$AGENT_BROWSER_ARGS" in
+       *"$nl"*) AGENT_BROWSER_ARGS="$AGENT_BROWSER_ARGS$nl--no-sandbox" ;;
+       *) AGENT_BROWSER_ARGS="$AGENT_BROWSER_ARGS,--no-sandbox" ;;
+     esac ;;
 esac
 export AGENT_BROWSER_EXECUTABLE_PATH AGENT_BROWSER_ARGS \
        AGENT_BROWSER_SKILLS_DIR="${AGENT_BROWSER_SKILLS_DIR:-/opt/agent-browser/node_modules/agent-browser/skill-data}" \
