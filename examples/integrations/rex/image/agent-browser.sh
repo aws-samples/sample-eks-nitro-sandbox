@@ -8,7 +8,10 @@ if [ -z "${AGENT_BROWSER_EXECUTABLE_PATH:-}" ]; then
   [ -x "$shell" ] || { echo "agent-browser: no Chromium headless shell under ${PLAYWRIGHT_BROWSERS_PATH:-/opt/ms-playwright}" >&2; exit 1; }
   AGENT_BROWSER_EXECUTABLE_PATH="$shell"
 fi
-export AGENT_BROWSER_EXECUTABLE_PATH \
+# Chromium's own sandbox needs unprivileged user namespaces or a setuid helper, and the pod has neither (see
+# ELECTRON_DISABLE_SANDBOX in the Dockerfile), so the browser starts with --no-sandbox, as Playwright starts it;
+# the boundary is the pod's Nitro sandbox. agent-browser adds the flag itself only where it detects a container.
+export AGENT_BROWSER_EXECUTABLE_PATH AGENT_BROWSER_ARGS="${AGENT_BROWSER_ARGS:---no-sandbox}" \
        AGENT_BROWSER_SKILLS_DIR="${AGENT_BROWSER_SKILLS_DIR:-/opt/agent-browser/node_modules/agent-browser/skill-data}" \
        AGENT_BROWSER_NO_VERSION_CHECK="${AGENT_BROWSER_NO_VERSION_CHECK:-1}"
 exec /opt/agent-browser/bin/agent-browser "$@"
