@@ -70,6 +70,13 @@ log "machine-id $(cat /etc/machine-id), host key $(ssh-keygen -lf "$LIVE/ssh/ssh
 mkdir -p "$KEEP/config/mise" 2>/dev/null || log "could not make $KEEP/config/mise: mise use -g will not persist"
 # A global config the developer broke (a TOML error, a tool that cannot resolve) must not stop the pod: mise
 # then runs without it, with a warning, and the file is left as it is for the developer to repair.
+# Rust: the image's rustup proxies (cargo, rustc, ...) are in /opt/rustup-cargo/bin, read-only, and mise finds the
+# toolchain through its cargo_home setting. The image sets MISE_CARGO_HOME=/cache/cargo, so CARGO_HOME (the crate
+# registry, which cargo add, build and install write) is a folder the developer can write, in every shim and
+# every shell. The proxies are linked into its bin folder, because mise looks for rustup there; the toolchain
+# itself stays read-only. CARGO_INSTALL_ROOT keeps `cargo install` out of this folder.
+mkdir -p "$CARGO_HOME/bin" && for p in /opt/rustup-cargo/bin/*; do ln -sfn "$p" "$CARGO_HOME/bin/${p##*/}"; done ||
+  log "could not link the rustup proxies into $CARGO_HOME/bin: cargo will not start"
 mise env -s bash >"$HOME/.rex-pod-env"
 if [[ ! -s "$HOME/.rex-pod-env" ]]; then
   log "mise printed no environment; trying without $MISE_GLOBAL_CONFIG_FILE, which is left as it is"
@@ -78,10 +85,6 @@ if [[ ! -s "$HOME/.rex-pod-env" ]]; then
 fi
 # /opt/rex/shims comes first: its claude and kiro-cli record the folder trust, then run the real one.
 echo 'export PATH="/opt/rex/shims:$PATH"' >>"$HOME/.rex-pod-env"
-# mise exports CARGO_HOME=/opt/rustup-cargo (rust.cargo_home in mise.toml, which the rustup proxies need and
-# which is read-only), so `cargo install` could not write its registry cache. The registry is a local cache:
-# put it back where the Dockerfile sets it. The proxies are found through PATH, not CARGO_HOME.
-echo 'export CARGO_HOME=/cache/cargo' >>"$HOME/.rex-pod-env"
 # What the developer installs (npm -g, pip --user, go install, cargo install) lands in ~/.local/bin,
 # on S3 Files. It comes last, so a tool the image has is not replaced by one of the same name.
 echo 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$PATH:$HOME/.local/bin" ;; esac' >>"$HOME/.rex-pod-env"

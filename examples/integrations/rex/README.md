@@ -852,7 +852,7 @@ fd = "10.5.2"
 | [`scripts/connect.sh`](scripts/connect.sh) | `kubectl port-forward` to sshd on `127.0.0.1` |
 | [`scripts/expose.sh`](scripts/expose.sh), [`scripts/unexpose.sh`](scripts/unexpose.sh), [`scripts/external-dns.sh`](scripts/external-dns.sh) | Optional: set and unset `expose` on the release, and the ExternalDNS checks |
 | [`scripts/clean.sh`](scripts/clean.sh) | Removes everything the blueprint created |
-| [`scripts/check-chart-constants.sh`](scripts/check-chart-constants.sh) | No cluster, run by hand before a change goes in: fails when the old user name is used, when the chart's home directory and the image's `HOME` differ or the rendered Sandbox does not mount it, or when the scripts, `deploy/`, `image/` or the charts spell `/home/...` a second time, when `CARGO_HOME` is not put back after `mise env`, or when `podAnnotations` and `expose.annotations` do not merge over the defaults (each with mutants) |
+| [`scripts/check-chart-constants.sh`](scripts/check-chart-constants.sh) | No cluster, run by hand before a change goes in: fails when the old user name is used, when the chart's home directory and the image's `HOME` differ or the rendered Sandbox does not mount it, or when the scripts, `deploy/`, `image/` or the charts spell `/home/...` a second time, when the `CARGO_HOME` that `mise env` exports is not a writable folder (`MISE_CARGO_HOME`, the rustup proxies linked into it), or when `podAnnotations` and `expose.annotations` do not merge over the defaults (each with mutants) |
 | [`rex-state-on-s3-files.md`](rex-state-on-s3-files.md) | Why Rex's state is copied rather than kept on S3 Files |
 
 ## Configuration

@@ -314,21 +314,33 @@ grep -q '^COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume$' "$df" 
 grep -qxF 'mkdir -p "$HOME/.kiro"; link "$LIVE/kiro-sessions" "$HOME/.kiro/sessions"' "$ep" && ! grep -q '/tmp/kiro-sessions' "$ep" ||
   fail "the entrypoint does not keep ~/.kiro/sessions in the Rex state (LIVE/kiro-sessions)"
 
-# 12. cargo install works: mise exports CARGO_HOME=/opt/rustup-cargo (read-only), so the entrypoint must put
-# CARGO_HOME=/cache/cargo back in ~/.rex-pod-env AFTER the `mise env` write, while mise.toml keeps rust.cargo_home
-# (the rustup proxies). Each condition also runs on a copy with one mistake put in, which must fail.
-cargo_ok() {  # cargo_ok <entrypoint> <mise.toml>
-  local m c
-  m="$(grep -n '^mise env -s bash >"\$HOME/.rex-pod-env"$' "$1" | cut -d: -f1)"
-  c="$(grep -n "^echo 'export CARGO_HOME=/cache/cargo' >>\"\$HOME/.rex-pod-env\"\$" "$1" | cut -d: -f1)"
-  [[ -n "$m" && -n "$c" && "$c" -gt "$m" ]] && grep -q '^rust.cargo_home = "/opt/rustup-cargo"$' "$2"
+# 12. cargo add, build and install work through the mise shims. mise exports CARGO_HOME for every shim and shell, and
+# its value is rust.cargo_home from mise.toml (/opt/rustup-cargo, read-only, used by the build) unless the Dockerfile's
+# final ENV sets MISE_CARGO_HOME, which wins. The value `mise env` exports must be a folder the developer can write
+# (under /cache), and the entrypoint must link the rustup proxies into it before the `mise env` write, because mise
+# looks for rustup there. Each condition also runs on a copy with one mistake put in, which must fail.
+cargo_ok() {  # cargo_ok <Dockerfile> <entrypoint> <mise.toml>
+  local eff m l
+  eff="$(sed -n 's/^.*MISE_CARGO_HOME=\([^ \\]*\).*$/\1/p' "$1" | tail -n1)"
+  [[ -n "$eff" ]] || eff="$(sed -n 's/^rust.cargo_home = "\(.*\)"$/\1/p' "$3")"
+  [[ "$eff" == /cache/* ]] || return 1
+  grep -q '^    CARGO_HOME=/cache/cargo \\$' "$1" || return 1
+  grep -q '^rust.cargo_home = "/opt/rustup-cargo"$' "$3" || return 1
+  m="$(grep -n '^mise env -s bash >"\$HOME/.rex-pod-env"$' "$2" | cut -d: -f1)"
+  l="$(grep -n '^mkdir -p "\$CARGO_HOME/bin" && for p in /opt/rustup-cargo/bin/\*; do ln -sfn "\$p" "\$CARGO_HOME/bin/\${p##\*/}"; done' "$2" | cut -d: -f1)"
+  [[ -n "$m" && -n "$l" && "$l" -lt "$m" ]] || return 1
+  ! grep -q "CARGO_HOME=/opt/rustup-cargo" "$2"
 }
-cargo_ok "$ep" "$DIR/image/mise.toml" || fail "the entrypoint does not set CARGO_HOME=/cache/cargo after the mise env write, or mise.toml lost rust.cargo_home"
-for e in 's#export CARGO_HOME=/cache/cargo#export CARGO_HOME=/opt/rustup-cargo#' '/export CARGO_HOME=\/cache\/cargo/d'; do
-  m="$(mutate "$ep" "$e")" || { fail "mutant $e is stale"; continue; }
-  ! cargo_ok "$m" "$DIR/image/mise.toml" || fail "cargo mutant not caught: $e"
+cargo_ok "$df" "$ep" "$DIR/image/mise.toml" || fail "CARGO_HOME as mise exports it is not writable (MISE_CARGO_HOME in the Dockerfile's final ENV), or the entrypoint does not link the rustup proxies before the mise env write, or mise.toml lost rust.cargo_home"
+for e in 's#MISE_CARGO_HOME=/cache/cargo#MISE_CARGO_HOME=/opt/rustup-cargo#' '/MISE_CARGO_HOME=/d'; do
+  m="$(mutate "$df" "$e")" || { fail "mutant $e is stale"; continue; }
+  ! cargo_ok "$m" "$ep" "$DIR/image/mise.toml" || fail "cargo mutant not caught in the Dockerfile: $e"
 done
-m="$(mutate "$DIR/image/mise.toml" '/^rust.cargo_home/d')" && { ! cargo_ok "$ep" "$m" || fail "cargo mutant not caught: rust.cargo_home removed"; }
+for e in '\#ln -sfn "\$p"#d' 's#^mkdir -p "\$CARGO_HOME/bin" \&\& for#mkdir -p "$CARGO_HOME/bin" \&\& for q#'; do
+  m="$(mutate "$ep" "$e")" || { fail "mutant $e is stale"; continue; }
+  ! cargo_ok "$df" "$m" "$DIR/image/mise.toml" || fail "cargo mutant not caught in the entrypoint: $e"
+done
+m="$(mutate "$DIR/image/mise.toml" '/^rust.cargo_home/d')" && { ! cargo_ok "$df" "$ep" "$m" || fail "cargo mutant not caught: rust.cargo_home removed"; }
 
 # 13. Annotations are values: podAnnotations and expose.annotations are merged over the chart's defaults (a key in
 # values replaces the default, the other defaults stay), nothing else appears, the schema accepts strings only,

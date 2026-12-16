@@ -283,8 +283,11 @@ ENV HOME=/home/rex
 # to keep the files too, and wait for the first install of a large runtime.
 # The developer's shims come after the image's, so a tool the image has is not replaced by one of the same
 # name (a version is chosen in the config, which the image's shims read). Set after the last `mise` step of
-# the build, which installs into /opt/mise.
+# the build, which installs into /opt/mise. MISE_CARGO_HOME moves the Rust CARGO_HOME that mise exports from the
+# image's read-only /opt/rustup-cargo (mise.toml, used by the build) to the writable cache, so cargo add, build
+# and install work through the shims; the entrypoint links the rustup proxies into it.
 ENV MISE_DATA_DIR=/cache/mise-data \
+    MISE_CARGO_HOME=/cache/cargo \
     MISE_SHARED_INSTALL_DIRS=/opt/mise/installs \
     MISE_GLOBAL_CONFIG_FILE=/workspace/.home/config/mise/config.toml \
     PATH=/opt/mise/shims:/cache/mise-data/shims:/opt/rustup-cargo/bin:/cache/go/bin:/cache/cargo/bin:/usr/local/bin:/usr/bin:/bin
