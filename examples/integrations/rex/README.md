@@ -308,7 +308,8 @@ have, the choices below go from the one that keeps the most to the one that keep
    (`MISE_SHARED_INSTALL_DIRS`), so `mise ls` shows the image's versions marked `(shared)` beside yours. A tool the
    image has is chosen by version in that config: `mise use -g go@1.26.0` makes `go` that version in every shell,
    and removing the line brings the image's back.
-4. **A system package** (`sudo apt-get update`, then `sudo apt-get install <package>`): `rex` may use `sudo`
+4. **A system package** (`sudo apt-get update`, then `sudo apt-get install <package>`; the package lists are gone with
+   the pod, so run `update` again after each resume; it took 12 s, and installing `tree` 3.5 s): `rex` may use `sudo`
    without a password, and the pod lets root write the file system. **It is temporary.** The package is on
    the pod's local disk and is gone when the pod is replaced (`stop.sh` then `start.sh`, or `suspend.sh` then
    `resume.sh`). Use it to find out whether the package does what you need, then ask the admin to add it
@@ -360,7 +361,8 @@ have, the choices below go from the one that keeps the most to the one that keep
   without being asked for a password, so approve its shell commands as you would for any command that can change the system.**
 - **What did not change.** The pod has no AWS role (no Pod Identity association, no service account token), so root
   has no AWS credentials. The volume on `/workspace` is an S3 Files access point that fixes the identity at uid and gid 1000, so
-  a file written as root there belongs to 1000 (shown in the run below). The pod's network is as before. The Docker group
+  a file written as root there belongs to 1000 (`sudo touch /workspace/rootfile` gave `rex:rex 1000:1000`, measured on the pod).
+  The pod's network is as before. The Docker group
   was already equivalent to root inside the sandbox.
 
 #### Where an install goes, and how long it lasts
