@@ -499,8 +499,10 @@ Every coding CLI can drive a browser two ways, and the pod sets both up at every
   as Playwright's does by default. With the inner sandbox off, a page that compromised the browser would
   run as the `rex` user and could read what that user can read: the workspace, the SSH keys and the
   coding CLIs' configuration. The variable is set for every process in the pod, not only the browser.
-  The pod's Nitro sandbox keeps a compromised browser off the node and away from other pods. Browse
-  only sites you trust, as you trust what the agents run.
+  The pod's Nitro sandbox keeps a compromised browser off the node, but it does not limit the pod's network,
+  so the browser can still reach whatever the pod reaches (see
+  [network policy](../../isolation/network-policy/README.md)). Browse only sites you trust, as you trust what the
+  agents run.
 
 What each CLI gets:
 
@@ -607,8 +609,9 @@ The launcher starts Chromium with `--no-sandbox`, added to any `AGENT_BROWSER_AR
 own sandbox needs unprivileged user namespaces or a setuid helper and the pod has neither. Playwright starts its
 Chromium the same way. That removes the isolation between the browser and the rest of the pod: a page that
 compromised the browser could use what your user in the pod can, including its files, its network access and
-any credentials in it. The Nitro sandbox separates the pod from the node and from other pods, not the browser
-from the rest of the pod. Open pages you do not trust in a pod that holds no credentials or files you would mind
+any credentials in it. The Nitro sandbox separates the pod from the node, not the browser from the rest of the pod, and it does not
+limit the pod's network, so the browser can reach what the pod reaches (see the
+[network policy sample](../../isolation/network-policy/README.md)). Open pages you do not trust in a pod that holds no credentials or files you would mind
 losing. agent-browser and `playwright-cli` run side by side, each with its own
 browser.
 

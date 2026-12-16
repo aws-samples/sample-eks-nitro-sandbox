@@ -698,6 +698,10 @@ ab_launcher_ok() {  # ab_launcher_ok <script>
   [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_EXECUTABLE_PATH=/mine AGENT_BROWSER_SKILLS_DIR=/sk AGENT_BROWSER_NO_VERSION_CHECK=0 AGENT_BROWSER_ARGS=--x sh "$c" 2>/dev/null)" == "/mine|/sk|0|--x,--no-sandbox|" ]] || return 1
   # the caller's own arguments keep --no-sandbox once, and a newline-separated list gets it on a line of its own
   [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS=--a,--no-sandbox sh "$c" 2>/dev/null | cut -d'|' -f4)" == --a,--no-sandbox ]] || return 1
+  # padding around a comma-separated argument is ignored; an empty value gets the flag; x--no-sandbox is another flag
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS='--a, --no-sandbox ' sh "$c" 2>/dev/null | cut -d'|' -f4)" == '--a, --no-sandbox ' ]] || return 1
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS= sh "$c" 2>/dev/null | cut -d'|' -f4)" == --no-sandbox ]] || return 1
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS=x--no-sandbox sh "$c" 2>/dev/null | cut -d'|' -f4)" == x--no-sandbox,--no-sandbox ]] || return 1
   # only the whole argument counts: --no-sandbox-foo is another flag
   [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS=--no-sandbox-foo sh "$c" 2>/dev/null | cut -d'|' -f4)" == --no-sandbox-foo,--no-sandbox ]] || return 1
   local o; o="$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_ARGS=$'--a=1,2\n--b' sh "$c" 2>/dev/null)"; o="${o#*|*|*|}"
@@ -711,7 +715,7 @@ ab_launcher_ok "$abl" || fail "agent-browser.sh does not pass the headless shell
 for e in 's/AGENT_BROWSER_EXECUTABLE_PATH="\$shell"/AGENT_BROWSER_EXECUTABLE_PATH=\/x/' 's#agent-browser/skill-data}#agent-browser/skills}#' \
     's/AGENT_BROWSER_NO_VERSION_CHECK="\${AGENT_BROWSER_NO_VERSION_CHECK:-1}"/AGENT_BROWSER_NO_VERSION_CHECK=1/' 's/^  \[ -x "\$shell" \] || //' \
     's/^if \[ -z "\${AGENT_BROWSER_EXECUTABLE_PATH:-}" \]; then/if true; then/' 's/^export AGENT_BROWSER_EXECUTABLE_PATH /export /' \
-    's/,,) AGENT_BROWSER_ARGS=--no-sandbox ;;/,,) ;;/' 's/^  \*,--no-sandbox,\*) ;;/  *--no-sandbox*) ;;/' \
+    's/ | tr -d [^)]*)/)/'     's/,,) AGENT_BROWSER_ARGS=--no-sandbox ;;/,,) ;;/' 's/^  \*,--no-sandbox,\*) ;;/  *--no-sandbox*) ;;/' \
     's/AGENT_BROWSER_ARGS,--no-sandbox"/AGENT_BROWSER_ARGS"/' 's/^       \*"\$nl"\*) .*//' 's/^export AGENT_BROWSER_EXECUTABLE_PATH AGENT_BROWSER_ARGS /export AGENT_BROWSER_EXECUTABLE_PATH /' \
     's#^exec /opt/agent-browser/bin/agent-browser#exec /opt/agent-browser/node_modules/agent-browser/bin/agent-browser.js#'; do
   m="$(mutate "$abl" "$e")" || { fail "agent-browser.sh mutant $e is stale"; continue; }
