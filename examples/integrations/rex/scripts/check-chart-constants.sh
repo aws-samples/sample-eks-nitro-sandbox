@@ -533,17 +533,18 @@ done
 pwcli_ok() {  # pwcli_ok <Dockerfile>
   grep -q '^ARG PLAYWRIGHT_CLI_VERSION=[0-9][0-9.]*$' "$1" && grep -q '^ARG PLAYWRIGHT_CLI_INTEGRITY=sha512-[A-Za-z0-9+/]\{86\}==$' "$1" &&
   grep -qF 'npm install --prefix /opt/playwright-cli --no-audit --no-fund "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}"' "$1" &&
+  grep -qF "jq -r '.packages[\"node_modules/@playwright/cli\"].integrity' /opt/playwright-cli/node_modules/.package-lock.json" "$1" &&
   grep -qF '= "$PLAYWRIGHT_CLI_INTEGRITY"' "$1" && grep -qF 'node_modules/playwright-core/package.json' "$1" &&
   grep -qF 'cp -r /opt/playwright-cli/node_modules/@playwright/cli/skills/playwright-cli /opt/rex/skills/' "$1" &&
   grep -qF 'cp -r /opt/playwright-cli/node_modules/playwright-core/lib/tools/skills/playwright-trace /opt/rex/skills/' "$1" &&
-  grep -qF 'echo "@playwright/cli ${PLAYWRIGHT_CLI_VERSION}" >/opt/rex/skills/VERSION' "$1" &&
+  grep -qF 'echo "${PLAYWRIGHT_CLI_VERSION}" >/opt/rex/skills/VERSION' "$1" &&
   grep -q '^COPY --chmod=0755 playwright-cli.sh /usr/local/bin/playwright-cli$' "$1"
 }
 pwcli_ok "$df" || fail "the image does not pin @playwright/cli with its integrity checked, or does not install its skills and launcher"
 for e in 's/^ARG PLAYWRIGHT_CLI_VERSION=.*/ARG PLAYWRIGHT_CLI_VERSION=latest/' '/^ARG PLAYWRIGHT_CLI_INTEGRITY=/d' 's/= "\$PLAYWRIGHT_CLI_INTEGRITY"/= "x"/' \
     's#node_modules/playwright-core/package.json#node_modules/x/package.json#g' '/^COPY --chmod=0755 playwright-cli.sh /d' \
     's#cp -r /opt/playwright-cli/node_modules/playwright-core/lib/tools/skills/playwright-trace /opt/rex/skills/#true#' \
-    's#>/opt/rex/skills/VERSION#>/opt/rex/skills/V#'; do
+    's#>/opt/rex/skills/VERSION#>/opt/rex/skills/V#' 's#\.packages\["node_modules/@playwright/cli"\]#.packages["node_modules/playwright-core"]#'; do
   m="$(mutate "$df" "$e")" || { fail "playwright-cli mutant $e is stale"; continue; }
   ! pwcli_ok "$m" || fail "playwright-cli mutant not caught: $e"
 done
@@ -586,23 +587,28 @@ skills_ok() {  # skills_ok <rex-browser.sh>
   # a new version refreshes it, and the developer's own folder is still theirs; a folder the developer edited after the image
   # installed it (the marker stays) is left as it is too
   echo edited >"$r/home/.kiro/skills/playwright-cli/SKILL.md"
+  mkdir "$r/home/.agents/skills/playwright-cli/mine-empty"                       # an added empty folder counts as an edit too
   echo "cli skill 2" >"$r/sk/playwright-cli/SKILL.md"; echo v2 >"$r/sk/VERSION"
   r="$r" bash -c "$run" _ "$1" || return 1
-  [[ "$(cat "$r/home/.kiro/skills/playwright-cli/SKILL.md")" == edited ]] || return 1
+  [[ "$(cat "$r/home/.kiro/skills/playwright-cli/SKILL.md")" == edited && -d "$r/home/.agents/skills/playwright-cli/mine-empty" ]] || return 1
   [[ "$(cat "$r/cl/skills/playwright-cli/SKILL.md")" == 'cli skill 2' && "$(cut -d" " -f1 "$r/cl/skills/playwright-cli/.rex-image-skill" 2>/dev/null)" == v2 ]] || return 1
   [[ "$(cat "$r/home/.agents/skills/playwright-trace/SKILL.md")" == mine ]] || return 1
   # a copy that fails leaves the folder that was there, and no half-copied one
   mkdir -p "$r/failcp"; printf '#!/bin/sh\nexit 1\n' >"$r/failcp/cp"; chmod +x "$r/failcp/cp"; echo v3 >"$r/sk/VERSION"
   r="$r" bash -c "PATH=$r/failcp:\$PATH; $run" _ "$1" || return 1
   [[ "$(cat "$r/cl/skills/playwright-cli/SKILL.md")" == 'cli skill 2' && ! -e "$r/cl/skills/.playwright-cli.rex-new" ]] || return 1
+  # a rename that fails puts the old folder back
+  mkdir -p "$r/failmv"; printf '#!/bin/sh\ncase "$*" in *.rex-new*) exit 1 ;; esac\nexec /bin/mv "$@"\n' >"$r/failmv/mv"; chmod +x "$r/failmv/mv"
+  r="$r" bash -c "PATH=$r/failmv:\$PATH; $run" _ "$1" || return 1
+  [[ "$(cat "$r/cl/skills/playwright-cli/SKILL.md")" == 'cli skill 2' && -z "$(ls -A "$r"/cl/skills | grep '^\.playwright-cli')" ]] || return 1
   # no skills in the image (an older image): nothing is made and the start still succeeds
   rm -r "$r/sk"; r="$r" bash -c "$run" _ "$1"
 }
 skills_ok "$DIR/image/rex-browser.sh" || fail "rex-browser.sh does not install the Playwright skills for the six CLIs, copies them again at the same version, or changes a developer's own skill"
 for e in 's/\[\[ "\${mark%% \*}" == "\$ver" \]\] \&\& return 0/true/' \
-    's/\[\[ "\${mark#\* }" == "\$(skill_hash "\$to")" \]\] || {.*return 0; }/true/' 's#rm -rf "\$to" \&\& mv "\$tmp" "\$to"#rm -rf "$to" \&\& mkdir -p "$to" \&\& cp -r "$from/." "$to/"#' \
-    's#"\$HOME/.kiro/skills" "\$HOME/.agents/skills"; do#"$HOME/.agents/skills"; do#' 's#for d in "\$CLAUDE_CONFIG_DIR/skills" #for d in #' 's/for s in playwright-cli playwright-trace; do/for s in playwright-cli; do/' \
-    's# \&\& echo "\$ver \$(skill_hash "\$tmp")" >"\$tmp/.rex-image-skill" \&\&# \&\&#'; do
+    's/\[\[ "\${mark#\* }" == "\$(skill_hash "\$to")" \]\] || {.*return 0; }/true/' 's#"\$HOME/.kiro/skills" "\$HOME/.agents/skills"; do#"$HOME/.agents/skills"; do#' 's#for d in "\$CLAUDE_CONFIG_DIR/skills" #for d in #' 's/for s in playwright-cli playwright-trace; do/for s in playwright-cli; do/' \
+    's# \&\& echo "\$ver \$(skill_hash "\$tmp")" >"\$tmp/.rex-image-skill"##' 's#\[\[ -e "\$bak" \]\] \&\& mv "\$bak" "\$to"; ##' \
+    's#^  (cd "\$1" \&\& { find \. -mindepth 1.*sort$#  (cd "$1" \&\& { true#'; do
   m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "skills mutant $e is stale"; continue; }
   ! skills_ok "$m" || fail "skills mutant not caught: $e"
 done

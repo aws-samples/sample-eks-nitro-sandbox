@@ -163,7 +163,7 @@ RUN npm install --prefix /opt/playwright-cli --no-audit --no-fund "@playwright/c
     mkdir -p /opt/rex/skills; \
     cp -r /opt/playwright-cli/node_modules/@playwright/cli/skills/playwright-cli /opt/rex/skills/; \
     cp -r /opt/playwright-cli/node_modules/playwright-core/lib/tools/skills/playwright-trace /opt/rex/skills/; \
-    echo "@playwright/cli ${PLAYWRIGHT_CLI_VERSION}" >/opt/rex/skills/VERSION; \
+    echo "${PLAYWRIGHT_CLI_VERSION}" >/opt/rex/skills/VERSION; \
     chmod -R a+rX /opt/playwright-cli /opt/rex/skills; \
     test -f /opt/rex/skills/playwright-cli/SKILL.md; test -f /opt/rex/skills/playwright-trace/SKILL.md
 

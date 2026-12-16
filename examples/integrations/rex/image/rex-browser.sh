@@ -73,9 +73,12 @@ fi
 # on a start with the same version, and left alone once its files differ from the hash (the developer edited
 # it). A folder with no marker is the developer's own skill of that name and is never touched.
 SK="${SK:-/opt/rex/skills}"
-skill_hash() { (cd "$1" && find . -type f ! -name .rex-image-skill -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1); }
+skill_hash() {  # every entry's type, path and link target, then the files' contents
+  (cd "$1" && { find . -mindepth 1 ! -name .rex-image-skill -printf '%y %p -> %l\n' | LC_ALL=C sort
+                find . -type f ! -name .rex-image-skill -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -d' ' -f1)
+}
 install_skill() {  # install_skill <name> <skills folder>
-  local from="$SK/$1" to="$2/$1" ver mark tmp; ver="$(cat "$SK/VERSION" 2>/dev/null)"
+  local from="$SK/$1" to="$2/$1" ver mark tmp bak; ver="$(cat "$SK/VERSION" 2>/dev/null)"
   [[ -f "$from/SKILL.md" && -n "$ver" ]] || return 0
   if [[ -e "$to" ]]; then
     mark="$(cat "$to/.rex-image-skill" 2>/dev/null)"
@@ -83,10 +86,13 @@ install_skill() {  # install_skill <name> <skills folder>
     [[ "${mark%% *}" == "$ver" ]] && return 0
     [[ "${mark#* }" == "$(skill_hash "$to")" ]] || { log "$to was changed after the image installed it; left as it is"; return 0; }
   fi
-  # Copied beside the destination and renamed over it, so a failed copy leaves the old folder, not half of a new one.
-  tmp="$2/.$1.rex-new"
-  rm -rf "$tmp"; mkdir -p "$tmp" && cp -r "$from/." "$tmp/" && echo "$ver $(skill_hash "$tmp")" >"$tmp/.rex-image-skill" &&
-    rm -rf "$to" && mv "$tmp" "$to" || { rm -rf "$tmp"; log "could not install $to"; }
+  # Copied beside the destination and renamed over it; the old folder is moved aside first and put back if the rename
+  # fails, so a failure leaves the old folder, not half of a new one or none.
+  tmp="$2/.$1.rex-new"; bak="$2/.$1.rex-old"
+  rm -rf "$tmp" "$bak"
+  mkdir -p "$tmp" && cp -r "$from/." "$tmp/" && echo "$ver $(skill_hash "$tmp")" >"$tmp/.rex-image-skill" || { rm -rf "$tmp"; log "could not install $to"; return 0; }
+  if [[ -e "$to" ]]; then mv "$to" "$bak" || { rm -rf "$tmp"; log "could not replace $to"; return 0; }; fi
+  if mv "$tmp" "$to"; then rm -rf "$bak"; else rm -rf "$tmp"; [[ -e "$bak" ]] && mv "$bak" "$to"; log "could not install $to"; fi
 }
 for d in "$CLAUDE_CONFIG_DIR/skills" "$HOME/.kiro/skills" "$HOME/.agents/skills"; do
   for s in playwright-cli playwright-trace; do install_skill "$s" "$d"; done
