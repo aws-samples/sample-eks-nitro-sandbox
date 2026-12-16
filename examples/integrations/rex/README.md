@@ -577,9 +577,10 @@ also turns off the update check. The `agent-browser` skill goes to the same thre
 skills, with the same rule about your own copy. The skill is a short stub that tells the coding CLI to run
 `agent-browser skills get core`, which prints the full guide for the installed version.
 
-Each command starts a background daemon the first time it is needed. The daemon keeps its socket in
-`~/.agent-browser`, on the pod's local disk, and closes its browser after an hour without commands. The two TCP
-ports a session opens (the browser's DevTools port and the daemon's own) listen on loopback only. agent-browser and `playwright-cli` run side by side, each with its own
+The first command starts a background daemon that keeps the browser open between commands. The CLI talks to it
+through a Unix socket in `~/.agent-browser`, which is on the pod's local disk. By agent-browser's own account,
+the daemon closes a headless browser after an hour without commands. The TCP ports a session opens listen on
+loopback only. agent-browser and `playwright-cli` run side by side, each with its own
 browser.
 
 ```text
