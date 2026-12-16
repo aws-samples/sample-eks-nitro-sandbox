@@ -634,7 +634,9 @@ ab_ok "$df" || fail "the image does not pin agent-browser and its native binary 
 for e in 's/^ARG AGENT_BROWSER_VERSION=.*/ARG AGENT_BROWSER_VERSION=latest/' '/^ARG AGENT_BROWSER_INTEGRITY_ARM64=/d' 's/ --ignore-scripts / /' \
     's/= "\$AGENT_BROWSER_INTEGRITY"/= "x"/' 's/'"'"'\.packages\[\$p\]\.integrity'"'"' "\$l")" = "\$s"/'"'"'.packages[$p].integrity'"'"' "$l")" = "$a"/' \
     's/a=x64 s=\$AGENT_BROWSER_INTEGRITY_AMD64/a=x64 s=$AGENT_BROWSER_INTEGRITY_ARM64/' '/^COPY --chmod=0755 agent-browser.sh /d' \
-    's#>/opt/rex/agent-browser-skills/VERSION#>/opt/rex/agent-browser-skills/V#' 's#cli-linux-\$a-gnu/bin/agent-browser" /opt#cli-linux-$a-musl/bin/agent-browser" /opt#'; do
+    's#>/opt/rex/agent-browser-skills/VERSION#>/opt/rex/agent-browser-skills/V#' 's#cli-linux-\$a-gnu/bin/agent-browser" /opt#cli-linux-$a-musl/bin/agent-browser" /opt#' \
+    '/^ARG AGENT_BROWSER_INTEGRITY=/d' '/^ARG AGENT_BROWSER_INTEGRITY_AMD64=/d' 's#cp -r /opt/agent-browser/node_modules/agent-browser/skills/agent-browser /opt/rex/agent-browser-skills/#true#' \
+    's#test "\$(/opt/agent-browser/bin/agent-browser --version)" = #true "x" = #'; do
   m="$(mutate "$df" "$e")" || { fail "agent-browser mutant $e is stale"; continue; }
   ! ab_ok "$m" || fail "agent-browser mutant not caught: $e"
 done
@@ -648,12 +650,15 @@ ab_launcher_ok() {  # ab_launcher_ok <script>
   [[ "$(env -u AGENT_BROWSER_EXECUTABLE_PATH -u AGENT_BROWSER_SKILLS_DIR -u AGENT_BROWSER_NO_VERSION_CHECK PLAYWRIGHT_BROWSERS_PATH="$r/b" sh "$c" open x 2>/dev/null)" == \
      "$s|/opt/agent-browser/node_modules/agent-browser/skill-data|1|open x" ]] || return 1
   [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/b" AGENT_BROWSER_EXECUTABLE_PATH=/mine AGENT_BROWSER_SKILLS_DIR=/sk AGENT_BROWSER_NO_VERSION_CHECK=0 sh "$c" 2>/dev/null)" == "/mine|/sk|0|" ]] || return 1
-  ! PLAYWRIGHT_BROWSERS_PATH="$r/none" sh "$c" >/dev/null 2>"$r/err" && grep -q 'no Chromium headless shell' "$r/err"
+  # a caller's own browser needs no headless shell in the image
+  [[ "$(PLAYWRIGHT_BROWSERS_PATH="$r/none" AGENT_BROWSER_EXECUTABLE_PATH=/mine sh "$c" 2>/dev/null | cut -d'|' -f1)" == /mine ]] || return 1
+  ! env -u AGENT_BROWSER_EXECUTABLE_PATH PLAYWRIGHT_BROWSERS_PATH="$r/none" sh "$c" >/dev/null 2>"$r/err" && grep -q 'no Chromium headless shell' "$r/err"
 }
 abl="$DIR/image/agent-browser.sh"
 ab_launcher_ok "$abl" || fail "agent-browser.sh does not pass the headless shell, the skill guides and no update check, let a caller's value win, or stop when the shell is missing"
-for e in 's/AGENT_BROWSER_EXECUTABLE_PATH:-\$shell/AGENT_BROWSER_EXECUTABLE_PATH:-\/x/' 's#agent-browser/skill-data}#agent-browser/skills}#' \
-    's/AGENT_BROWSER_NO_VERSION_CHECK="\${AGENT_BROWSER_NO_VERSION_CHECK:-1}"/AGENT_BROWSER_NO_VERSION_CHECK=1/' 's/^\[ -x "\$shell" \] || //' \
+for e in 's/AGENT_BROWSER_EXECUTABLE_PATH="\$shell"/AGENT_BROWSER_EXECUTABLE_PATH=\/x/' 's#agent-browser/skill-data}#agent-browser/skills}#' \
+    's/AGENT_BROWSER_NO_VERSION_CHECK="\${AGENT_BROWSER_NO_VERSION_CHECK:-1}"/AGENT_BROWSER_NO_VERSION_CHECK=1/' 's/^  \[ -x "\$shell" \] || //' \
+    's/^if \[ -z "\${AGENT_BROWSER_EXECUTABLE_PATH:-}" \]; then/if true; then/' 's/^export AGENT_BROWSER_EXECUTABLE_PATH \\/export \\/' \
     's#^exec /opt/agent-browser/bin/agent-browser#exec /opt/agent-browser/node_modules/agent-browser/bin/agent-browser.js#'; do
   m="$(mutate "$abl" "$e")" || { fail "agent-browser.sh mutant $e is stale"; continue; }
   ! ab_launcher_ok "$m" || fail "agent-browser.sh mutant not caught: $e"
