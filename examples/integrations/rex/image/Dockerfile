@@ -3,9 +3,10 @@
 # and mise.toml.
 #
 # Every download is pinned and checked before it is used: mise and Rex against their published
-# SHA-256, the Debian and Docker packages through apt's signature check, and the tools in mise.toml
+# SHA-256, the Ubuntu and Docker packages through apt's signature check, and the tools in mise.toml
 # by mise's own backends.
-FROM public.ecr.aws/docker/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+# Ubuntu 24.04 LTS (24.04.5 when pinned) from the ECR Public mirror, pinned by the digest of its multi-architecture index.
+FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:b95915f6d5c4980d07be5ed2f7daf886a6b4888096d408e5bd50b098f4038e60
 
 ARG TARGETARCH=amd64
 ARG MISE_VERSION=2026.12.6
@@ -51,41 +52,47 @@ ARG AGENT_BROWSER_INTEGRITY_AMD64=sha512-Qx8QtvN/t893L5IlOCPhM5N36k0687ER++Ha+z/
 ARG AGENT_BROWSER_INTEGRITY_ARM64=sha512-9vX0bkQ/HbkJ5fkt/i2Yie2wM8uKZLE2jMn8PhhQwh/J8hTdSJu6yCmmmha2KJFHbefGtAfTu/AYk+8eN4T56A==
 ARG DOCKER_VERSION=29.9.2
 ARG BUILDX_VERSION=0.39.1
-# Docker's release key (https://docs.docker.com/engine/install/debian/)
+# Docker's release key (https://docs.docker.com/engine/install/ubuntu/)
 ARG DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
 # System packages: sshd and the ssh client, git, a C toolchain for native modules and Rust crates,
-# tini as PID 1, and what the tools below need to unpack.
+# tini as PID 1, sudo for the developer (the sudoers file is below), and what the tools below need to unpack.
 RUN apt-get update; \
     apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg git openssh-server openssh-client tini procps less vim-tiny \
-      build-essential pkg-config libssl-dev unzip xz-utils zstd jq tmux locales; \
+      build-essential pkg-config libssl-dev unzip xz-utils zstd jq tmux locales sudo; \
     rm -rf /var/lib/apt/lists/*
 
 # Docker CLI and Buildx from Docker's own packages. No daemon here: it runs in the dind sidecar and is
 # reached through the Unix socket in DOCKER_HOST.
 RUN install -d -m 0755 /etc/apt/keyrings; \
-    curl -fsSL https://download.docker.com/linux/debian/gpg -o /tmp/docker.asc; \
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker.asc; \
     test "$(gpg --show-keys --with-colons /tmp/docker.asc | awk -F: '/^fpr/{print $10; exit}')" = "$DOCKER_KEY_FINGERPRINT"; \
     gpg --dearmor -o /etc/apt/keyrings/docker.gpg /tmp/docker.asc; rm /tmp/docker.asc; \
-    echo "deb [arch=$TARGETARCH signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian bookworm stable" \
+    echo "deb [arch=$TARGETARCH signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu noble stable" \
       > /etc/apt/sources.list.d/docker.list; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      "docker-ce-cli=5:${DOCKER_VERSION}-1~debian.12~bookworm" \
-      "docker-buildx-plugin=${BUILDX_VERSION}-1~debian.12~bookworm"; \
+      "docker-ce-cli=5:${DOCKER_VERSION}-1~ubuntu.24.04~noble" \
+      "docker-buildx-plugin=${BUILDX_VERSION}-1~ubuntu.24.04~noble"; \
     rm -rf /var/lib/apt/lists/*; \
     docker --version; docker buildx version
 
 # The developer: uid and gid 1000, the same identity as the S3 Files access point. Rex turns off
 # program resume when its server runs as root, so everything in the pod runs as this user. Group 2375
 # owns the Docker socket the sidecar creates.
-RUN groupadd -g 1000 rex; useradd -m -u 1000 -g 1000 -s /bin/bash rex; \
+# Ubuntu 24.04 ships a user and a group named ubuntu at 1000: whatever holds uid and gid 1000 goes first
+# (and nothing fails when nothing does), so rex owns that uid and gid.
+# sudo: rex may run any command as root without a password; what root can do in the pod is set by the
+# pod's securityContext (README, "Installing software"). `visudo -c` stops the build on a syntax error.
+RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { getent group 1000 || true; } | cut -d: -f1 | xargs -r -n1 groupdel; \
+    groupadd -g 1000 rex; useradd -m -u 1000 -g 1000 -s /bin/bash rex; \
     groupadd -g 2375 docker; usermod -aG docker rex; \
-    install -d -o 1000 -g 1000 /workspace /data /cache
+    install -d -o 1000 -g 1000 /workspace /data /cache; \
+    echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c
 
 # mise, checked against its release's SHA-256.
 RUN case "$TARGETARCH" in amd64) a=x64 s=$MISE_SHA256_AMD64 ;; arm64) a=arm64 s=$MISE_SHA256_ARM64 ;; esac; \
@@ -172,11 +179,11 @@ RUN npm install --prefix /opt/playwright-cli --no-audit --no-fund "@playwright/c
 # terminal-browser: a browser that opens in a Rex pane. It is an Electron app that carries its own
 # Chromium, and Playwright drives Chromium builds, not an Electron app, so the image keeps the headless
 # shell for Playwright and this for the pane. The release tarball is checked against its SHA-256 and
-# unpacked under /opt; the installer script is not used. libgtk-3-0 is the one system library its
+# unpacked under /opt; the installer script is not used. libgtk-3-0t64 is the one system library its
 # Electron binary needs that the image lacks (the ldd check stops the build if another is missing).
 # Telemetry is off. Crash-report upload was not tested.
 RUN case "$TARGETARCH" in amd64) a=x64 s=$TB_SHA256_AMD64 ;; arm64) a=arm64 s=$TB_SHA256_ARM64 ;; esac; \
-    apt-get update; apt-get install -y --no-install-recommends libgtk-3-0; rm -rf /var/lib/apt/lists/*; \
+    apt-get update; apt-get install -y --no-install-recommends libgtk-3-0t64; rm -rf /var/lib/apt/lists/*; \
     curl -fsSL -o /tmp/tb.tgz "https://terminal-browser.sh/install/dl/stable/v${TB_VERSION}/terminal-browser-linux-$a.tar.gz"; \
     echo "$s  /tmp/tb.tgz" | sha256sum -c -; \
     mkdir -p /opt/terminal-browser; tar -xzf /tmp/tb.tgz -C /opt/terminal-browser --strip-components 1; rm /tmp/tb.tgz; \
@@ -185,8 +192,8 @@ RUN case "$TARGETARCH" in amd64) a=x64 s=$TB_SHA256_AMD64 ;; arm64) a=arm64 s=$T
     if ldd /opt/terminal-browser/electron/pixel | grep 'not found'; then exit 1; fi; \
     test "$(terminal-browser --version)" = "terminal-browser v${TB_VERSION}"
 # Chromium's own sandbox needs unprivileged user namespaces or a root-owned setuid helper. The pod has
-# neither: the sandbox's guest kernel allows no user namespaces, and the container may not gain
-# privileges (allowPrivilegeEscalation: false), so Electron aborts at start. ELECTRON_DISABLE_SANDBOX
+# neither: the sandbox's guest kernel allows no user namespaces, and the image has no setuid sandbox
+# helper (sudo does not add one), so Electron aborts at start. ELECTRON_DISABLE_SANDBOX
 # starts it without that inner sandbox, as Playwright starts its Chromium by default; the boundary is
 # the pod's Nitro sandbox. It is in the image, not set per command, because terminal-browser starts the
 # browser in a new Rex pane, which gets the server's environment, not the caller's.
@@ -237,12 +244,16 @@ RUN out="$(HOME=/tmp REX_CONFIG=/opt/rex/init.lua rex --autostart=false config c
     ! grep -qi warning <<<"$out"
 
 # /etc/machine-id lives in the Rex state, so it moves with the developer's sessions and nothing writes
-# to /etc at start (the root file system is read-only).
+# to /etc at start (the root file system is the pod's own writable layer, but nothing at start needs it).
 RUN rm -f /etc/machine-id; ln -s /data/machine-id /etc/machine-id
 
 # Each login shell (each Rex pane, an SSH login) reads this: the tools' PATH.
 COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 
+# The apt packages the image has (the ones chosen, not their dependencies): rex-pkgs lists what a developer's
+# `sudo apt install` adds to them. Written last among the apt steps.
+RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt
+COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs
 COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh rex-browser.sh /opt/rex/
 COPY --chmod=0755 playwright-cli.sh /usr/local/bin/playwright-cli
 COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/
@@ -263,6 +274,23 @@ COPY --chmod=0644 gradle/ /opt/rex/gradle/
 # runtime state (the daemon's socket and token, logs, terminal breadcrumbs) goes to XDG_STATE_HOME on
 # local disk, because omp makes a hard link there and S3 Files does not support hard links.
 ENV HOME=/home/rex
+# What a developer installs with mise (`mise install`, `mise use -g`). The image's tools stay in /opt/mise,
+# read-only, and mise finds them through MISE_SHARED_INSTALL_DIRS. The developer's installs and shims go to
+# /cache/mise-data, local disk: on S3 Files a Go install took 420 s and a Node.js install 281 s (many small
+# files), against 1 s on local disk. The global config, the list of what they chose, is on S3 Files and
+# stays after a suspend and resume; `mise install` then fetches the tools again (9 s for three).
+# shortcut: installs are local and temporary, like apt packages; point MISE_DATA_DIR at /workspace/.home/mise
+# to keep the files too, and wait for the first install of a large runtime.
+# The developer's shims come after the image's, so a tool the image has is not replaced by one of the same
+# name (a version is chosen in the config, which the image's shims read). Set after the last `mise` step of
+# the build, which installs into /opt/mise. MISE_CARGO_HOME moves the Rust CARGO_HOME that mise exports from the
+# image's read-only /opt/rustup-cargo (mise.toml, used by the build) to the writable cache, so cargo add, build
+# and install work through the shims; the entrypoint links the rustup proxies into it.
+ENV MISE_DATA_DIR=/cache/mise-data \
+    MISE_CARGO_HOME=/cache/cargo \
+    MISE_SHARED_INSTALL_DIRS=/opt/mise/installs \
+    MISE_GLOBAL_CONFIG_FILE=/workspace/.home/config/mise/config.toml \
+    PATH=/opt/mise/shims:/cache/mise-data/shims:/opt/rustup-cargo/bin:/cache/go/bin:/cache/cargo/bin:/usr/local/bin:/usr/bin:/bin
 # A second ENV, because one ENV instruction cannot read a value it sets. The chart's home constant
 # (charts/rex-developer/templates/_helpers.tpl, "rex.home") must equal HOME above.
 ENV REX_CONFIG=/opt/rex/init.lua \

@@ -314,21 +314,36 @@ grep -q '^COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume$' "$df" 
 grep -qxF 'mkdir -p "$HOME/.kiro"; link "$LIVE/kiro-sessions" "$HOME/.kiro/sessions"' "$ep" && ! grep -q '/tmp/kiro-sessions' "$ep" ||
   fail "the entrypoint does not keep ~/.kiro/sessions in the Rex state (LIVE/kiro-sessions)"
 
-# 12. cargo install works: mise exports CARGO_HOME=/opt/rustup-cargo (read-only), so the entrypoint must put
-# CARGO_HOME=/cache/cargo back in ~/.rex-pod-env AFTER the `mise env` write, while mise.toml keeps rust.cargo_home
-# (the rustup proxies). Each condition also runs on a copy with one mistake put in, which must fail.
-cargo_ok() {  # cargo_ok <entrypoint> <mise.toml>
-  local m c
-  m="$(grep -n '^mise env -s bash >"\$HOME/.rex-pod-env"$' "$1" | cut -d: -f1)"
-  c="$(grep -n "^echo 'export CARGO_HOME=/cache/cargo' >>\"\$HOME/.rex-pod-env\"\$" "$1" | cut -d: -f1)"
-  [[ -n "$m" && -n "$c" && "$c" -gt "$m" ]] && grep -q '^rust.cargo_home = "/opt/rustup-cargo"$' "$2"
+# 12. cargo add, build and install work through the mise shims. mise exports CARGO_HOME for every shim and shell, and
+# its value is rust.cargo_home from mise.toml (/opt/rustup-cargo, read-only, used by the build) unless the Dockerfile's
+# final ENV sets MISE_CARGO_HOME, which wins. The value `mise env` exports must be a folder the developer can write
+# (under /cache), and the entrypoint must link the rustup proxies into it before the `mise env` write, because mise
+# looks for rustup there. Each condition also runs on a copy with one mistake put in, which must fail.
+cargo_ok() {  # cargo_ok <Dockerfile> <entrypoint> <mise.toml>
+  local eff m l
+  # the value on the line right after the final ENV's first line, not a comment or a RUN that mentions it
+  eff="$(grep -A1 '^ENV MISE_DATA_DIR=/cache/mise-data \\$' "$1" | sed -n 's/^    MISE_CARGO_HOME=\([^ ]*\) \\$/\1/p')"
+  [[ -n "$eff" ]] || eff="$(sed -n 's/^rust.cargo_home = "\(.*\)"$/\1/p' "$3")"
+  [[ "$eff" == /cache/* ]] || return 1
+  grep -q '^    CARGO_HOME=/cache/cargo \\$' "$1" || return 1
+  grep -q '^rust.cargo_home = "/opt/rustup-cargo"$' "$3" || return 1
+  m="$(grep -n '^mise env -s bash >"\$HOME/.rex-pod-env"$' "$2" | cut -d: -f1)"
+  l="$(grep -n '^  for p in /opt/rustup-cargo/bin/\*; do$' "$2" | cut -d: -f1)"
+  grep -q '^if \[\[ -x /opt/rustup-cargo/bin/rustup \]\] && mkdir -p "\$CARGO_HOME/bin"; then$' "$2" || return 1
+  grep -q 'ln -sfn "\$p" "\$CARGO_HOME/bin/\${p##\*/}"' "$2" || return 1
+  [[ -n "$m" && -n "$l" && "$l" -lt "$m" ]] || return 1
+  ! grep -q "CARGO_HOME=/opt/rustup-cargo" "$2"
 }
-cargo_ok "$ep" "$DIR/image/mise.toml" || fail "the entrypoint does not set CARGO_HOME=/cache/cargo after the mise env write, or mise.toml lost rust.cargo_home"
-for e in 's#export CARGO_HOME=/cache/cargo#export CARGO_HOME=/opt/rustup-cargo#' '/export CARGO_HOME=\/cache\/cargo/d'; do
-  m="$(mutate "$ep" "$e")" || { fail "mutant $e is stale"; continue; }
-  ! cargo_ok "$m" "$DIR/image/mise.toml" || fail "cargo mutant not caught: $e"
+cargo_ok "$df" "$ep" "$DIR/image/mise.toml" || fail "CARGO_HOME as mise exports it is not writable (MISE_CARGO_HOME in the Dockerfile's final ENV), or the entrypoint does not link the rustup proxies before the mise env write, or mise.toml lost rust.cargo_home"
+for e in 's#MISE_CARGO_HOME=/cache/cargo#MISE_CARGO_HOME=/opt/rustup-cargo#' '/MISE_CARGO_HOME=/d' 's/^    MISE_CARGO_HOME=/    # MISE_CARGO_HOME=/'; do
+  m="$(mutate "$df" "$e")" || { fail "mutant $e is stale"; continue; }
+  ! cargo_ok "$m" "$ep" "$DIR/image/mise.toml" || fail "cargo mutant not caught in the Dockerfile: $e"
 done
-m="$(mutate "$DIR/image/mise.toml" '/^rust.cargo_home/d')" && { ! cargo_ok "$ep" "$m" || fail "cargo mutant not caught: rust.cargo_home removed"; }
+for e in '\#ln -sfn "\$p"#d' 's#^if \[\[ -x /opt/rustup-cargo/bin/rustup \]\] \&\& #if #' 's#^  for p in /opt/rustup-cargo/bin/\*; do$#  for p in /opt/rustup-cargo/bin/x*; do#'; do
+  m="$(mutate "$ep" "$e")" || { fail "mutant $e is stale"; continue; }
+  ! cargo_ok "$df" "$m" "$DIR/image/mise.toml" || fail "cargo mutant not caught in the entrypoint: $e"
+done
+m="$(mutate "$DIR/image/mise.toml" '/^rust.cargo_home/d')" && { ! cargo_ok "$df" "$ep" "$m" || fail "cargo mutant not caught: rust.cargo_home removed"; }
 
 # 13. Annotations are values: podAnnotations and expose.annotations are merged over the chart's defaults (a key in
 # values replaces the default, the other defaults stay), nothing else appears, the schema accepts strings only,
@@ -750,6 +765,98 @@ for e in 's#SK="\${AB_SK:-/opt/rex/agent-browser-skills}" install_skill agent-br
   ! ab_skill_ok "$m" || fail "agent-browser skill mutant not caught: $e"
 done
 [[ $rc == 0 ]] && echo "OK: agent-browser pinned with both integrities checked and no install script, its launcher on the image's headless shell, its skill installed for the six CLIs without touching a developer's own"
+
+# 20. Ubuntu 24.04 and a developer who can use sudo. The base image is Ubuntu 24.04 from the ECR Public mirror, pinned by digest. Ubuntu's own
+# user at uid 1000 is removed before rex is made, the Docker repository and the GTK package are Ubuntu's (noble, libgtk-3-0t64), and
+# /etc/sudoers.d/rex gives rex passwordless sudo, syntax-checked in the build. The rex container may escalate (sudo is setuid), has a writable
+# root file system (dpkg writes /usr, /etc and /var) and holds exactly the capabilities that were measured, no others. The developer's
+# mise installs go to /cache/mise-data (local, fast) with the global config on /workspace/.home and the image's tools found through the shared install dir, and the
+# entrypoint makes the config folder before `mise env` reads it. Each condition also runs on a copy with one mistake put in, which must fail.
+ubuntu_ok() {  # ubuntu_ok <Dockerfile>
+  grep -qE '^FROM public\.ecr\.aws/ubuntu/ubuntu:24\.04@sha256:[0-9a-f]{64}$' "$1" && [[ "$(grep -c '^FROM ' "$1")" == 1 ]] &&
+  grep -qF 'https://download.docker.com/linux/ubuntu/gpg' "$1" && grep -qF 'linux/ubuntu noble stable' "$1" &&
+  [[ "$(grep -cF '~ubuntu.24.04~noble"' "$1")" == 2 ]] &&
+  grep -qF 'apt-get install -y --no-install-recommends libgtk-3-0t64;' "$1" &&
+  grep -qE 'jq tmux locales sudo; \\$' "$1" &&
+  grep -qE '^RUN \{ getent passwd 1000 \|\| true; \} \| cut -d: -f1 \| xargs -r -n1 userdel -r; \{ getent group 1000 \|\| true; \} \| cut -d: -f1 \| xargs -r -n1 groupdel; \\$' "$1" &&
+  awk '/xargs -r -n1 userdel -r/{u=NR} /groupadd -g 1000 rex/{g=NR} END{exit !(g && u < g)}' "$1" &&
+  grep -qF "echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c" "$1" &&
+  grep -qx 'RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt' "$1" && grep -qF 'COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs' "$1"
+}
+ubuntu_ok "$df" || fail "the image is not Ubuntu 24.04 pinned by digest with Ubuntu's Docker repository and GTK package, the ubuntu user removed before rex, and a checked sudoers rule for rex"
+for e in 's#^FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:#FROM public.ecr.aws/ubuntu/ubuntu:24.04\n\# @sha256:#' 's#ubuntu/ubuntu:24.04@#ubuntu/ubuntu:latest@#' 's#@sha256:[0-9a-f]\{64\}$#@sha256:abc#' \
+    's#linux/ubuntu noble stable#linux/debian bookworm stable#' 's#linux/ubuntu/gpg#linux/debian/gpg#' 's#~ubuntu.24.04~noble"; \\#~debian.12~bookworm"; \\#' 's#libgtk-3-0t64;#libgtk-3-0;#' \
+    's# locales sudo; # locales; #' 's#^RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { getent group 1000 || true; } | cut -d: -f1 | xargs -r -n1 groupdel; \\#RUN true; \\#' \
+    's#NOPASSWD: ALL#ALL#' 's#; chmod 0440 /etc/sudoers.d/rex; visudo -c#; chmod 0440 /etc/sudoers.d/rex#' 's#^FROM \(.*\)$#FROM \1\nFROM scratch#' \
+    's#^RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt#RUN true#' 's#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex#'; do
+  m="$(mutate "$df" "$e")" || { fail "ubuntu mutant $e is stale"; continue; }
+  ! ubuntu_ok "$m" || fail "ubuntu mutant not caught: $e"
+done
+# The user is removed before it is made: swap the two lines' order
+m="$scratch/ub-order"; { cat "$df"; echo "RUN getent passwd 1000 | cut -d: -f1 | xargs -r -n1 userdel -r"; } >"$m"
+! ubuntu_ok "$m" || fail "ubuntu mutant not caught: the ubuntu user is removed after rex is made"
+pod_ok() {  # pod_ok <developer chart folder>: the rex container's securityContext, as rendered
+  local out blk; out="$(helm template dev1 "$1" -f "$1/ci/lint-values.yaml" 2>&1)" || return 1
+  blk="$(awk '/^        - name: rex$/{f=1} f&&/^          securityContext:$/{g=1} g{print} g&&/^          readinessProbe:$/{exit}' <<<"$out")"
+  [[ -n "$blk" ]] && grep -qx '            runAsNonRoot: true' <<<"$blk" && grep -qx '            allowPrivilegeEscalation: true' <<<"$blk" &&
+  grep -qx '            readOnlyRootFilesystem: false' <<<"$blk" && grep -qx '              drop: \[ALL\]' <<<"$blk" &&
+  grep -qx '              add: \[SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, AUDIT_WRITE\]' <<<"$blk" &&
+  # nothing else escalates: the init container that fixes /tmp stays unprivileged and read-only, and only the dind sidecar is privileged
+  [[ "$(grep -c '^            privileged: true$' <<<"$out")" == 1 ]] && [[ "$(grep -c '^            allowPrivilegeEscalation: true$' <<<"$out")" == 1 ]] &&
+  [[ "$(grep -c '^            allowPrivilegeEscalation: false$' <<<"$out")" == 1 ]] && [[ "$(grep -c '^            readOnlyRootFilesystem: true$' <<<"$out")" == 2 ]]
+}
+pod_ok "$DIR/charts/rex-developer" || fail "the rex container is not (allowPrivilegeEscalation true, writable root, drop ALL and add only SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, AUDIT_WRITE), or another container escalates"
+for e in 's/allowPrivilegeEscalation: true/allowPrivilegeEscalation: false/' 's/readOnlyRootFilesystem: false/readOnlyRootFilesystem: true/' 's/drop: \[ALL\]$/drop: []/' \
+    's/add: \[SETUID, SETGID, /add: [SETGID, /' 's/add: \[SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, AUDIT_WRITE\]/add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, AUDIT_WRITE, SYS_ADMIN]/' \
+    's/DAC_OVERRIDE, FOWNER, AUDIT_WRITE\]/DAC_OVERRIDE, AUDIT_WRITE]/' 's/runAsNonRoot: true/runAsNonRoot: false/' \
+    '/name: tmp-sticky/,/capabilities/s/allowPrivilegeEscalation: false/allowPrivilegeEscalation: true/' '/name: tmp-sticky/,/capabilities/s/readOnlyRootFilesystem: true/readOnlyRootFilesystem: false/'; do
+  c="$scratch/podchart.$RANDOM"; cp -r "$DIR/charts/rex-developer" "$c"; sed -i "$e" "$c/templates/sandbox.yaml"
+  cmp -s "$c/templates/sandbox.yaml" "$DIR/charts/rex-developer/templates/sandbox.yaml" && { fail "pod mutant $e is stale"; continue; }
+  ! pod_ok "$c" || fail "pod mutant not caught: $e"
+done
+mise_ok() {  # mise_ok <Dockerfile> <entrypoint>
+  local env_blk; env_blk="$(awk '/^ENV MISE_DATA_DIR=\/cache\/mise-data \\$/{f=1} f{print} f&&!/\\$/{exit}' "$1")"
+  [[ "$(grep -c '^ENV MISE_DATA_DIR=/opt/mise' "$1")" == 1 ]] && [[ "$(grep -c "^ENV MISE_DATA_DIR=/cache/mise-data" "$1")" == 1 ]] &&
+  awk '/^ENV MISE_DATA_DIR=\/opt\/mise/{a=NR} /^ENV MISE_DATA_DIR=\/cache\/mise-data/{b=NR} /^USER /{u=NR} END{exit !(a && b && a < b && b < u)}' "$1" &&
+  grep -qx '    MISE_SHARED_INSTALL_DIRS=/opt/mise/installs \\' <<<"$env_blk" &&
+  grep -qx '    MISE_GLOBAL_CONFIG_FILE=/workspace/.home/config/mise/config.toml \\' <<<"$env_blk" &&
+  grep -qE '^    PATH=/opt/mise/shims:/cache/mise-data/shims:' <<<"$env_blk" &&
+  awk '/mkdir -p "\$KEEP\/config\/mise"/{m=NR} /^mise env -s bash >"\$HOME\/.rex-pod-env"$/{e=NR} END{exit !(m && e && m < e)}' "$2"
+}
+mise_ok "$df" "$ep" || fail "the developer's mise data dir, shared install dir and global config are not set after the image's mise steps, with their shims after the image's, or the entrypoint does not make the config folder before mise env"
+for e in 's#^ENV MISE_DATA_DIR=/cache/mise-data \\#ENV MISE_DATA_DIR=/opt/mise \\#' '/MISE_SHARED_INSTALL_DIRS=/d' 's#MISE_SHARED_INSTALL_DIRS=/opt/mise/installs#MISE_SHARED_INSTALL_DIRS=/opt/mise/shims#' \
+    's#MISE_GLOBAL_CONFIG_FILE=/workspace/.home/config/mise/config.toml#MISE_GLOBAL_CONFIG_FILE=/home/rex/.config/mise/config.toml#' \
+    's#PATH=/opt/mise/shims:/cache/mise-data/shims:#PATH=/cache/mise-data/shims:/opt/mise/shims:#'; do
+  m="$(mutate "$df" "$e")" || { fail "mise mutant $e is stale"; continue; }
+  ! mise_ok "$m" "$ep" || fail "mise mutant not caught: $e"
+done
+m="$(mutate "$ep" '/^mkdir -p "\$KEEP\/config\/mise"/d')" && { ! mise_ok "$df" "$m" || fail "mise mutant not caught: the config folder is not made"; } || fail "mise entrypoint mutant is stale"
+# The entrypoint carries on without a global mise config that mise cannot read, and leaves the file as it is.
+mise_fallback_ok() { grep -qF 'export MISE_GLOBAL_CONFIG_FILE="$HOME/.mise-config-ignored.toml"' "$1" && grep -qF 'if [[ ! -s "$HOME/.rex-pod-env" ]]; then' "$1" &&
+  awk '/export MISE_GLOBAL_CONFIG_FILE="\$HOME\/.mise-config-ignored.toml"/{x=NR} /^  mise env -s bash >"\$HOME\/.rex-pod-env" \|\| log /{y=NR} END{exit !(x && y == x + 1)}' "$1"; }
+mise_fallback_ok "$ep" || fail "the entrypoint does not fall back to no global mise config when mise cannot read it"
+for e in 's#export MISE_GLOBAL_CONFIG_FILE="\$HOME/.mise-config-ignored.toml"#true#' 's#^if \[\[ ! -s "\$HOME/.rex-pod-env" \]\]; then#if false; then#' '/^  mise env -s bash >"\$HOME\/.rex-pod-env" || log /d'; do
+  m="$(mutate "$ep" "$e")" || { fail "mise fallback mutant $e is stale"; continue; }
+  ! mise_fallback_ok "$m" || fail "mise fallback mutant not caught: $e"
+done
+# rex-pkgs on a scratch baseline, a stub apt-mark and a config with [tools], [env] and [settings]: it lists the package added since the
+# baseline and the [tools] lines only (an [env] value is not for the admin), and says none when there is nothing.
+pkgs_ok() {  # pkgs_ok <rex-pkgs.sh>
+  local r="$scratch/pk.$RANDOM" out; mkdir -p "$r/bin"; printf 'a\nb\n' >"$r/bin/apt-mark.out"; printf '#!/bin/sh\ncat "%s/bin/apt-mark.out"\n' "$r" >"$r/bin/apt-mark"; chmod +x "$r/bin/apt-mark"
+  printf 'a\n' >"$r/base"; printf '[tools]\nhyperfine = "1.19.0"\n\n[env]\nTOKEN_X = "s3cret"\n[settings]\nyes = true\n' >"$r/cfg"
+  out="$(PATH="$r/bin:$PATH" REX_PKGS_BASELINE="$r/base" MISE_GLOBAL_CONFIG_FILE="$r/cfg" bash "$1" 2>&1)" || return 1
+  grep -qx '  b' <<<"$out" && ! grep -qx '  a' <<<"$out" && grep -qx '  hyperfine = "1.19.0"' <<<"$out" && ! grep -qE 's3cret|TOKEN_X|yes = true' <<<"$out" || return 1
+  out="$(PATH="$r/bin:$PATH" REX_PKGS_BASELINE="$r/base" MISE_GLOBAL_CONFIG_FILE="$r/none" bash "$1" 2>&1)" || return 1
+  [[ "$(grep -c '^  none$' <<<"$out")" == 1 ]] || return 1
+  # an unreadable baseline is an error, not "none"
+  ! PATH="$r/bin:$PATH" REX_PKGS_BASELINE="$r/missing" MISE_GLOBAL_CONFIG_FILE="$r/none" bash "$1" >/dev/null 2>&1
+}
+pkgs_ok "$DIR/image/rex-pkgs.sh" || fail "rex-pkgs does not list the added apt packages and only the [tools] lines of the mise config"
+for e in 's#comm -13 "\$base"#comm -12 "$base"#' 's#t = (\$0 ~ /\^\\\[tools\\\]\[\[:space:\]\]\*\$/)#t = 1#' '/^\[\[ -r "\$base" \]\] ||/d'; do
+  m="$(mutate "$DIR/image/rex-pkgs.sh" "$e")" || { fail "rex-pkgs mutant $e is stale"; continue; }
+  ! pkgs_ok "$m" || fail "rex-pkgs mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: Ubuntu 24.04 pinned by digest with the ubuntu user removed and a checked sudoers rule for rex; the rex container escalates, has a writable root and the six measured capabilities only; the developer's mise installs go to local disk with their config on S3 Files, beside the image's read-only tools"
 
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc

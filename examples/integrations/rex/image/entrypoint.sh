@@ -66,13 +66,32 @@ log "machine-id $(cat /etc/machine-id), host key $(ssh-keygen -lf "$LIVE/ssh/ssh
 # --- the tools on PATH -------------------------------------------------------------------------
 # The real directory of each tool, ahead of the mise shims, so a program Rex resumes is the file it
 # finds on PATH. mise prints the same environment on every start of the same image.
+# The developer's global mise config (MISE_GLOBAL_CONFIG_FILE) is read here, so its folder exists first.
+mkdir -p "$KEEP/config/mise" 2>/dev/null || log "could not make $KEEP/config/mise: mise use -g will not persist"
+# A global config the developer broke (a TOML error, a tool that cannot resolve) must not stop the pod: mise
+# then runs without it, with a warning, and the file is left as it is for the developer to repair.
+# Rust: the image's rustup proxies (cargo, rustc, ...) are in /opt/rustup-cargo/bin, read-only, and mise finds the
+# toolchain through its cargo_home setting. The image sets MISE_CARGO_HOME=/cache/cargo, so CARGO_HOME (the crate
+# registry, which cargo add, build and install write) is a folder the developer can write, in every shim and
+# every shell. The proxies are linked into its bin folder, because mise looks for rustup there; the toolchain
+# itself stays read-only. CARGO_INSTALL_ROOT keeps `cargo install` out of this folder.
+# A path that is not a link (a file the developer put there) is left alone.
+if [[ -x /opt/rustup-cargo/bin/rustup ]] && mkdir -p "$CARGO_HOME/bin"; then
+  for p in /opt/rustup-cargo/bin/*; do
+    [[ -L "$CARGO_HOME/bin/${p##*/}" || ! -e "$CARGO_HOME/bin/${p##*/}" ]] && ln -sfn "$p" "$CARGO_HOME/bin/${p##*/}" ||
+      log "$CARGO_HOME/bin/${p##*/} is not a link; left as it is"
+  done
+else
+  log "could not link the rustup proxies into $CARGO_HOME/bin: cargo will not start"
+fi
 mise env -s bash >"$HOME/.rex-pod-env"
+if [[ ! -s "$HOME/.rex-pod-env" ]]; then
+  log "mise printed no environment; trying without $MISE_GLOBAL_CONFIG_FILE, which is left as it is"
+  export MISE_GLOBAL_CONFIG_FILE="$HOME/.mise-config-ignored.toml"
+  mise env -s bash >"$HOME/.rex-pod-env" || log "mise env failed again; PATH has the image's shims only"
+fi
 # /opt/rex/shims comes first: its claude and kiro-cli record the folder trust, then run the real one.
 echo 'export PATH="/opt/rex/shims:$PATH"' >>"$HOME/.rex-pod-env"
-# mise exports CARGO_HOME=/opt/rustup-cargo (rust.cargo_home in mise.toml, which the rustup proxies need and
-# which is read-only), so `cargo install` could not write its registry cache. The registry is a local cache:
-# put it back where the Dockerfile sets it. The proxies are found through PATH, not CARGO_HOME.
-echo 'export CARGO_HOME=/cache/cargo' >>"$HOME/.rex-pod-env"
 # What the developer installs (npm -g, pip --user, go install, cargo install) lands in ~/.local/bin,
 # on S3 Files. It comes last, so a tool the image has is not replaced by one of the same name.
 echo 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$PATH:$HOME/.local/bin" ;; esac' >>"$HOME/.rex-pod-env"

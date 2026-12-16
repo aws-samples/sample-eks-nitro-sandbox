@@ -40,7 +40,8 @@ fd = "10.5.2"
 
 [settings]
 # Rust: the toolchain and its rustup proxies live in the image, read-only. CARGO_HOME (the crate
-# registry and git checkouts) stays a local cache, set in the Dockerfile.
+# registry and git checkouts) stays a local cache: the Dockerfile sets MISE_CARGO_HOME=/cache/cargo after the
+# build, which overrides rust.cargo_home below for every shim and shell.
 rust.rustup_home = "/opt/rustup"
 rust.cargo_home = "/opt/rustup-cargo"
 # Go: `go install` writes to GOPATH/bin, a local cache, not into the read-only Go install.
