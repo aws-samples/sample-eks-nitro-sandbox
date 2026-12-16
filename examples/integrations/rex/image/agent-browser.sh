@@ -13,10 +13,11 @@ fi
 # That removes the isolation between the browser and the rest of the pod: a page that compromised the browser
 # could reach what the pod's user can. The Nitro sandbox is the boundary around the pod, not inside it.
 # agent-browser adds the flag itself only where it detects a container, so it is added here to the caller's own
-# arguments (newline separated if they are, otherwise comma separated).
+# arguments (newline separated if they are, otherwise comma separated: the two forms agent-browser reads; there is no
+# space or quote grammar, so a space only counts as padding around an argument).
 nl='
 '
-case ",$(printf '%s' "${AGENT_BROWSER_ARGS:-}" | tr '\n' ',')," in   # each argument, compared whole
+case ",$(printf '%s' "${AGENT_BROWSER_ARGS:-}" | tr '\n' ',' | tr -d ' \t\r')," in   # each argument, compared whole, blanks ignored
   ,,) AGENT_BROWSER_ARGS=--no-sandbox ;;
   *,--no-sandbox,*) ;;
   *) case "$AGENT_BROWSER_ARGS" in
