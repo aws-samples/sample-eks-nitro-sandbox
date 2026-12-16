@@ -75,8 +75,15 @@ mkdir -p "$KEEP/config/mise" 2>/dev/null || log "could not make $KEEP/config/mis
 # registry, which cargo add, build and install write) is a folder the developer can write, in every shim and
 # every shell. The proxies are linked into its bin folder, because mise looks for rustup there; the toolchain
 # itself stays read-only. CARGO_INSTALL_ROOT keeps `cargo install` out of this folder.
-mkdir -p "$CARGO_HOME/bin" && for p in /opt/rustup-cargo/bin/*; do ln -sfn "$p" "$CARGO_HOME/bin/${p##*/}"; done ||
+# A path that is not a link (a file the developer put there) is left alone.
+if [[ -x /opt/rustup-cargo/bin/rustup ]] && mkdir -p "$CARGO_HOME/bin"; then
+  for p in /opt/rustup-cargo/bin/*; do
+    [[ -L "$CARGO_HOME/bin/${p##*/}" || ! -e "$CARGO_HOME/bin/${p##*/}" ]] && ln -sfn "$p" "$CARGO_HOME/bin/${p##*/}" ||
+      log "$CARGO_HOME/bin/${p##*/} is not a link; left as it is"
+  done
+else
   log "could not link the rustup proxies into $CARGO_HOME/bin: cargo will not start"
+fi
 mise env -s bash >"$HOME/.rex-pod-env"
 if [[ ! -s "$HOME/.rex-pod-env" ]]; then
   log "mise printed no environment; trying without $MISE_GLOBAL_CONFIG_FILE, which is left as it is"

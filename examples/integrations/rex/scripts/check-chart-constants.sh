@@ -321,22 +321,25 @@ grep -qxF 'mkdir -p "$HOME/.kiro"; link "$LIVE/kiro-sessions" "$HOME/.kiro/sessi
 # looks for rustup there. Each condition also runs on a copy with one mistake put in, which must fail.
 cargo_ok() {  # cargo_ok <Dockerfile> <entrypoint> <mise.toml>
   local eff m l
-  eff="$(sed -n 's/^.*MISE_CARGO_HOME=\([^ \\]*\).*$/\1/p' "$1" | tail -n1)"
+  # the value on the line right after the final ENV's first line, not a comment or a RUN that mentions it
+  eff="$(grep -A1 '^ENV MISE_DATA_DIR=/cache/mise-data \\$' "$1" | sed -n 's/^    MISE_CARGO_HOME=\([^ ]*\) \\$/\1/p')"
   [[ -n "$eff" ]] || eff="$(sed -n 's/^rust.cargo_home = "\(.*\)"$/\1/p' "$3")"
   [[ "$eff" == /cache/* ]] || return 1
   grep -q '^    CARGO_HOME=/cache/cargo \\$' "$1" || return 1
   grep -q '^rust.cargo_home = "/opt/rustup-cargo"$' "$3" || return 1
   m="$(grep -n '^mise env -s bash >"\$HOME/.rex-pod-env"$' "$2" | cut -d: -f1)"
-  l="$(grep -n '^mkdir -p "\$CARGO_HOME/bin" && for p in /opt/rustup-cargo/bin/\*; do ln -sfn "\$p" "\$CARGO_HOME/bin/\${p##\*/}"; done' "$2" | cut -d: -f1)"
+  l="$(grep -n '^  for p in /opt/rustup-cargo/bin/\*; do$' "$2" | cut -d: -f1)"
+  grep -q '^if \[\[ -x /opt/rustup-cargo/bin/rustup \]\] && mkdir -p "\$CARGO_HOME/bin"; then$' "$2" || return 1
+  grep -q 'ln -sfn "\$p" "\$CARGO_HOME/bin/\${p##\*/}"' "$2" || return 1
   [[ -n "$m" && -n "$l" && "$l" -lt "$m" ]] || return 1
   ! grep -q "CARGO_HOME=/opt/rustup-cargo" "$2"
 }
 cargo_ok "$df" "$ep" "$DIR/image/mise.toml" || fail "CARGO_HOME as mise exports it is not writable (MISE_CARGO_HOME in the Dockerfile's final ENV), or the entrypoint does not link the rustup proxies before the mise env write, or mise.toml lost rust.cargo_home"
-for e in 's#MISE_CARGO_HOME=/cache/cargo#MISE_CARGO_HOME=/opt/rustup-cargo#' '/MISE_CARGO_HOME=/d'; do
+for e in 's#MISE_CARGO_HOME=/cache/cargo#MISE_CARGO_HOME=/opt/rustup-cargo#' '/MISE_CARGO_HOME=/d' 's/^    MISE_CARGO_HOME=/    # MISE_CARGO_HOME=/'; do
   m="$(mutate "$df" "$e")" || { fail "mutant $e is stale"; continue; }
   ! cargo_ok "$m" "$ep" "$DIR/image/mise.toml" || fail "cargo mutant not caught in the Dockerfile: $e"
 done
-for e in '\#ln -sfn "\$p"#d' 's#^mkdir -p "\$CARGO_HOME/bin" \&\& for#mkdir -p "$CARGO_HOME/bin" \&\& for q#'; do
+for e in '\#ln -sfn "\$p"#d' 's#^if \[\[ -x /opt/rustup-cargo/bin/rustup \]\] \&\& #if #' 's#^  for p in /opt/rustup-cargo/bin/\*; do$#  for p in /opt/rustup-cargo/bin/x*; do#'; do
   m="$(mutate "$ep" "$e")" || { fail "mutant $e is stale"; continue; }
   ! cargo_ok "$df" "$m" "$DIR/image/mise.toml" || fail "cargo mutant not caught in the entrypoint: $e"
 done
