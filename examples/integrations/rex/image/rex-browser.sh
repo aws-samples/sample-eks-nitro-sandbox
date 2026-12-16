@@ -1,57 +1,60 @@
 #!/bin/bash
 # Browser tools for the six coding CLIs (Claude Code, Codex, OpenCode, Pi, Oh My Pi, Kiro CLI), run by the
-# entrypoint at every pod start, after the CLIs' own configuration is written. Two things:
-#   1. The Playwright MCP server (/opt/rex/pw-mcp) in each CLI's own MCP configuration.
+# entrypoint at every pod start, after the CLIs' own configuration is written. Three things:
+#   1. Removes the Playwright MCP entry that an earlier image wrote (the image no longer carries the server).
 #   2. The terminal-browser skill in each CLI's skills folder, and the Rex skill for Kiro CLI.
-# Idempotent, and it never replaces what is there (the Playwright skills: see below): an MCP entry named playwright is added only when the
-# file has none, a file that is not JSON is left as it is, and a skill folder is refreshed from the
-# image's copy. Claude Code's and Oh My Pi's files and Pi's are on S3 Files (they hold the developer's
-# own settings); the others are local and written again at every start.
+#   3. The Playwright skills (playwright-cli, playwright-trace), which drive /usr/local/bin/playwright-cli.
+# Idempotent. An MCP entry is removed only when it is exactly what the earlier image wrote (same fields, command
+# /opt/rex/pw-mcp), so an entry the developer added or edited stays, and so does a file that is not JSON.
+# Claude Code's, Oh My Pi's and Pi's files are on S3 Files (they hold the developer's own settings); the others
+# are local. The skills: see below.
 set -u
-PW=/opt/rex/pw-mcp
+PW=/opt/rex/pw-mcp   # the command the earlier image gave every CLI's playwright MCP entry
 TB="${TB:-/opt/terminal-browser}"
 KEEP="${KEEP:-/workspace/.home}"
 log() { echo "[rex-browser] $*"; }
 
-# merge <file> <jq program>: the program edits the file's JSON (a missing or empty file is {}); the
-# result replaces the file through a temporary file and a rename.
-merge() {
-  local f="$1"; shift
-  mkdir -p "$(dirname "$f")" || return 0
-  [[ -s "$f" ]] || echo '{}' >"$f"
-  jq -e type "$f" >/dev/null 2>&1 || { log "$f is not JSON; left as it is"; return 0; }
+# unmerge <file> <entry as the earlier image wrote it> <jq path to the entry>: deletes that entry when the file
+# holds exactly it. A missing file, a file that is not JSON and any other entry are left as they are. The result
+# replaces the file through a temporary file and a rename, with the original's mode.
+unmerge() {
+  local f="$(readlink -f "$1" 2>/dev/null)" want="$2" path="$3"
+  [[ -s "$f" ]] && jq -e type "$f" >/dev/null 2>&1 || return 0
+  jq -e --arg cmd "$PW" "getpath($path) == $want" "$f" >/dev/null 2>&1 || return 0
   local tmp; tmp="$(mktemp "$f.XXXXXX")" || return 0
-  # The temporary file takes the original's mode, so a 0600 settings file stays 0600 after the rename.
   chmod --reference="$f" "$tmp" 2>/dev/null
-  jq --arg cmd "$PW" "$@" "$f" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
+  jq --arg cmd "$PW" "delpaths([$path])" "$f" >"$tmp" && mv "$tmp" "$f" && log "removed the Playwright MCP entry from $f" || rm -f "$tmp"
 }
 
-# --- Playwright MCP -----------------------------------------------------------------------------
+# --- the Playwright MCP entries an earlier image wrote ---------------------------------------------
 # Claude Code (user scope, in CLAUDE_CONFIG_DIR). It shares a lock with rex-trust.sh, which edits the same file.
 claude_cfg="${CLAUDE_CONFIG_DIR:?}/.claude.json"
 mkdir -p "$CLAUDE_CONFIG_DIR"
 ( flock -w 5 9 || exit 0
-  merge "$claude_cfg" '.mcpServers.playwright //= {type: "stdio", command: $cmd, args: [], env: {}}'
+  unmerge "$claude_cfg" '{type: "stdio", command: $cmd, args: [], env: {}}' '["mcpServers","playwright"]'
 ) 9>"$claude_cfg.rex-trust.lock"
-# Codex: a table in config.toml, which the entrypoint writes afresh at every start.
-codex_cfg="${HOME:?}/.codex/config.toml"
-grep -qxF '[mcp_servers.playwright]' "$codex_cfg" 2>/dev/null ||
-  printf '\n[mcp_servers.playwright]\ncommand = "%s"\nargs = []\n' "$PW" >>"$codex_cfg"
-# OpenCode: .mcp in its global config.
-merge "$HOME/.config/opencode/opencode.json" '.mcp.playwright //= {type: "local", command: [$cmd], enabled: true}'
-# Pi (~/.pi is a link to the developer's settings on S3 Files), Oh My Pi (PI_CONFIG_DIR, also on S3 Files) and Kiro CLI
-# (global scope): .mcpServers in each one's mcp.json.
-merge "$HOME/.pi/agent/mcp.json" '.mcpServers.playwright //= {command: $cmd}'
-merge "$KEEP/omp/agent/mcp.json" '.mcpServers.playwright //= {type: "stdio", command: $cmd, args: []}'
-merge "$HOME/.kiro/settings/mcp.json" '.mcpServers.playwright //= {command: $cmd, args: [], env: {}}'
-# Oh My Pi skips an MCP server named playwright while its own browser tool is on (`browser.enabled`, on by
-# default; its docs: mcp-config.md, "A browser MCP server is configured but never loads"). The pod turns
-# that tool off in omp's overlay (PI_CONFIG_FILES, which the entrypoint writes afresh at every start), so
-# omp uses the same Playwright server as the other CLIs. The developer's own config.yml is not touched.
-if [[ -n "${PI_CONFIG_FILES:-}" ]] && mkdir -p "$(dirname "$PI_CONFIG_FILES")"; then
-  grep -qx 'browser:' "$PI_CONFIG_FILES" 2>/dev/null ||
-    printf 'browser:\n  enabled: false   # omp skips the Playwright MCP server while its own browser tool is on\n' >>"$PI_CONFIG_FILES"
+# Codex: a table in config.toml, which is the developer's (the file may be a link into S3 Files). Only the exact lines
+# the earlier image appended go, and only when the file is text and the block is not inside a multi-line string.
+# shortcut: this is a text match, not a TOML parser; the quote check below covers the one way a block at the start
+# of a line can sit inside a value. Upgrade to a parser if the pod ever needs to edit other tables.
+codex_cfg="$(readlink -f "${HOME:?}/.codex/config.toml" 2>/dev/null)"
+if [[ -f "$codex_cfg" ]]; then
+  old=$'\n[mcp_servers.playwright]\ncommand = "'"$PW"$'"\nargs = []\n'
+  txt="$(cat "$codex_cfg"; echo x)"; txt="${txt%x}"
+  if [[ "$txt" == *"$old"* && "$(LC_ALL=C; echo ${#txt})" == "$(wc -c <"$codex_cfg")" ]]; then   # no NUL byte was dropped
+    before="${txt%%"$old"*}"; q1="${before//\"\"\"/}"; q2="${before//\'\'\'/}"
+    if (( ( (${#before} - ${#q1}) / 3 ) % 2 == 0 && ( (${#before} - ${#q2}) / 3 ) % 2 == 0 )); then
+      tmp="$(mktemp "$codex_cfg.XXXXXX")" && chmod --reference="$codex_cfg" "$tmp" 2>/dev/null &&
+        printf '%s' "${txt/"$old"/}" >"$tmp" && mv "$tmp" "$codex_cfg" && log "removed the Playwright MCP table from $codex_cfg" || { rm -f "$tmp"; log "could not edit $codex_cfg"; }
+    fi
+  fi
 fi
+unmerge "$HOME/.config/opencode/opencode.json" '{type: "local", command: [$cmd], enabled: true}' '["mcp","playwright"]'
+unmerge "$HOME/.pi/agent/mcp.json" '{command: $cmd}' '["mcpServers","playwright"]'
+unmerge "$KEEP/omp/agent/mcp.json" '{type: "stdio", command: $cmd, args: []}' '["mcpServers","playwright"]'
+unmerge "$HOME/.kiro/settings/mcp.json" '{command: $cmd, args: [], env: {}}' '["mcpServers","playwright"]'
+# The earlier image also turned Oh My Pi's own browser tool off in its overlay (PI_CONFIG_FILES). The
+# entrypoint writes that overlay afresh at every start, so nothing is left to undo there.
 
 # --- skills -------------------------------------------------------------------------------------
 # copy_skill <from> <to>: the folder's files over the destination's, so an upgraded image refreshes them.

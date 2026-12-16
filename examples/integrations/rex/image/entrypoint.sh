@@ -365,7 +365,7 @@ YAML
 # ~/.agents/skills, which Codex reads too. Codex's own hook is left out: Codex asks the developer to
 # approve a new hook, and its settings are local, so it would ask again in every new pod. Idempotent.
 rex skill setup --agent claude --agent opencode --agent pi >/dev/null || log "rex skill setup failed"
-# The browser tools: the Playwright MCP server for each CLI, the terminal-browser skill, and the Rex skill for Kiro CLI.
+# The browser tools: drops the Playwright MCP entries an earlier image wrote, and installs the terminal-browser skill, the Playwright skills and the Rex skill for Kiro CLI.
 /opt/rex/rex-browser.sh
 
 # --- sshd on 2222, key-only, as this user ------------------------------------------------------
