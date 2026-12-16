@@ -359,8 +359,8 @@ have, the choices below go from the one that keeps the most to the one that keep
   the image's tools, for as long as the pod lives) and read and write any file in the pod. They could already do all of that to
   the workspace, the Rex state and the coding CLIs' sessions, as the same user. **A coding CLI can run `sudo` as well,
   without being asked for a password, so approve its shell commands as you would for any command that can change the system.**
-- **What did not change.** The pod has no AWS role (no Pod Identity association, no service account token), so root
-  has no AWS credentials. The volume on `/workspace` is an S3 Files access point that fixes the identity at uid and gid 1000, so
+- **What did not change.** The pod has no Pod Identity association and no service account token, so root has no
+  role from either. Nothing here limits the network, so any other credential source the pod can reach is as open to root as to `rex`. The volume on `/workspace` is an S3 Files access point that fixes the identity at uid and gid 1000, so
   a file written as root there belongs to 1000 (`sudo touch /workspace/rootfile` gave `rex:rex 1000:1000`, measured on the pod).
   The pod's network is as before. The Docker group
   was already equivalent to root inside the sandbox.
@@ -584,7 +584,7 @@ Every coding CLI can drive a browser two ways, and the pod sets both up at every
   chart mounts a 1 GiB in-memory `/dev/shm` in place of the container's 64 MiB one; that memory counts
   against the pod's. Telemetry is off (`TERMINAL_BROWSER_NO_TELEMETRY=1`). Chromium's own sandbox needs
   unprivileged user namespaces or a root-owned setuid helper, and the pod has neither: the sandbox's
-  guest kernel allows no user namespaces, and the `rex` container may not gain privileges. The image
+  guest kernel allows no user namespaces, and the image has no setuid sandbox helper (`sudo` does not add one). The image
   sets `ELECTRON_DISABLE_SANDBOX=1`, so terminal-browser's Chromium starts without that inner sandbox,
   as Playwright's does by default. With the inner sandbox off, a page that compromised the browser would
   run as the `rex` user and could read what that user can read: the workspace, the SSH keys and the

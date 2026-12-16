@@ -68,7 +68,14 @@ log "machine-id $(cat /etc/machine-id), host key $(ssh-keygen -lf "$LIVE/ssh/ssh
 # finds on PATH. mise prints the same environment on every start of the same image.
 # The developer's global mise config (MISE_GLOBAL_CONFIG_FILE) is read here, so its folder exists first.
 mkdir -p "$KEEP/config/mise" 2>/dev/null || log "could not make $KEEP/config/mise: mise use -g will not persist"
+# A global config the developer broke (a TOML error, a tool that cannot resolve) must not stop the pod: mise
+# then runs without it, with a warning, and the file is left as it is for the developer to repair.
 mise env -s bash >"$HOME/.rex-pod-env"
+if [[ ! -s "$HOME/.rex-pod-env" ]]; then
+  log "mise printed no environment; trying without $MISE_GLOBAL_CONFIG_FILE, which is left as it is"
+  export MISE_GLOBAL_CONFIG_FILE="$HOME/.mise-config-ignored.toml"
+  mise env -s bash >"$HOME/.rex-pod-env" || log "mise env failed again; PATH has the image's shims only"
+fi
 # /opt/rex/shims comes first: its claude and kiro-cli record the folder trust, then run the real one.
 echo 'export PATH="/opt/rex/shims:$PATH"' >>"$HOME/.rex-pod-env"
 # mise exports CARGO_HOME=/opt/rustup-cargo (rust.cargo_home in mise.toml, which the rustup proxies need and

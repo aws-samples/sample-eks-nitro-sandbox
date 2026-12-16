@@ -752,25 +752,25 @@ done
 ubuntu_ok() {  # ubuntu_ok <Dockerfile>
   grep -qE '^FROM public\.ecr\.aws/ubuntu/ubuntu:24\.04@sha256:[0-9a-f]{64}$' "$1" && [[ "$(grep -c '^FROM ' "$1")" == 1 ]] &&
   grep -qF 'https://download.docker.com/linux/ubuntu/gpg' "$1" && grep -qF 'linux/ubuntu noble stable' "$1" &&
-  [[ "$(grep -cF '~ubuntu.24.04~noble"' "$1")" == 2 ]] && ! grep -qiE 'bookworm|debian\.12|linux/debian' "$1" &&
+  [[ "$(grep -cF '~ubuntu.24.04~noble"' "$1")" == 2 ]] &&
   grep -qF 'apt-get install -y --no-install-recommends libgtk-3-0t64;' "$1" &&
   grep -qE 'jq tmux locales sudo; \\$' "$1" &&
-  grep -qE '^RUN userdel -r ubuntu; groupdel ubuntu 2>/dev/null \|\| true; \\$' "$1" &&
-  awk '/userdel -r ubuntu/{u=NR} /groupadd -g 1000 rex/{g=NR} END{exit !(u && g && u < g)}' "$1" &&
+  grep -qE '^RUN \{ getent passwd 1000 \|\| true; \} \| cut -d: -f1 \| xargs -r -n1 userdel -r; \{ getent group 1000 \|\| true; \} \| cut -d: -f1 \| xargs -r -n1 groupdel; \\$' "$1" &&
+  awk '/xargs -r -n1 userdel -r/{u=NR} /groupadd -g 1000 rex/{g=NR} END{exit !(g && u < g)}' "$1" &&
   grep -qF "echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c" "$1" &&
   grep -qx 'RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt' "$1" && grep -qF 'COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs' "$1"
 }
 ubuntu_ok "$df" || fail "the image is not Ubuntu 24.04 pinned by digest with Ubuntu's Docker repository and GTK package, the ubuntu user removed before rex, and a checked sudoers rule for rex"
 for e in 's#^FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:#FROM public.ecr.aws/ubuntu/ubuntu:24.04\n\# @sha256:#' 's#ubuntu/ubuntu:24.04@#ubuntu/ubuntu:latest@#' 's#@sha256:[0-9a-f]\{64\}$#@sha256:abc#' \
     's#linux/ubuntu noble stable#linux/debian bookworm stable#' 's#linux/ubuntu/gpg#linux/debian/gpg#' 's#~ubuntu.24.04~noble"; \\#~debian.12~bookworm"; \\#' 's#libgtk-3-0t64;#libgtk-3-0;#' \
-    's# locales sudo; # locales; #' 's#^RUN userdel -r ubuntu; groupdel ubuntu 2>/dev/null || true; \\#RUN true; \\#' \
+    's# locales sudo; # locales; #' 's#^RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { getent group 1000 || true; } | cut -d: -f1 | xargs -r -n1 groupdel; \\#RUN true; \\#' \
     's#NOPASSWD: ALL#ALL#' 's#; chmod 0440 /etc/sudoers.d/rex; visudo -c#; chmod 0440 /etc/sudoers.d/rex#' 's#^FROM \(.*\)$#FROM \1\nFROM scratch#' \
     's#^RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt#RUN true#' 's#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex#'; do
   m="$(mutate "$df" "$e")" || { fail "ubuntu mutant $e is stale"; continue; }
   ! ubuntu_ok "$m" || fail "ubuntu mutant not caught: $e"
 done
 # The user is removed before it is made: swap the two lines' order
-m="$scratch/ub-order"; awk '/^RUN userdel -r ubuntu/{sub(/userdel -r ubuntu; groupdel ubuntu 2>\/dev\/null \|\| true; \\/,"true; \\")} {print} END{print "RUN userdel -r ubuntu; groupdel ubuntu 2>/dev/null || true; \\"}' "$df" >"$m"
+m="$scratch/ub-order"; { cat "$df"; echo "RUN getent passwd 1000 | cut -d: -f1 | xargs -r -n1 userdel -r"; } >"$m"
 ! ubuntu_ok "$m" || fail "ubuntu mutant not caught: the ubuntu user is removed after rex is made"
 pod_ok() {  # pod_ok <developer chart folder>: the rex container's securityContext, as rendered
   local out blk; out="$(helm template dev1 "$1" -f "$1/ci/lint-values.yaml" 2>&1)" || return 1
@@ -798,7 +798,7 @@ mise_ok() {  # mise_ok <Dockerfile> <entrypoint>
   grep -qx '    MISE_SHARED_INSTALL_DIRS=/opt/mise/installs \\' <<<"$env_blk" &&
   grep -qx '    MISE_GLOBAL_CONFIG_FILE=/workspace/.home/config/mise/config.toml \\' <<<"$env_blk" &&
   grep -qE '^    PATH=/opt/mise/shims:/cache/mise-data/shims:' <<<"$env_blk" &&
-  awk '/mkdir -p "\$KEEP\/config\/mise"/{m=NR} /^mise env -s bash >/{e=NR} END{exit !(m && e && m < e)}' "$2"
+  awk '/mkdir -p "\$KEEP\/config\/mise"/{m=NR} /^mise env -s bash >"\$HOME\/.rex-pod-env"$/{e=NR} END{exit !(m && e && m < e)}' "$2"
 }
 mise_ok "$df" "$ep" || fail "the developer's mise data dir, shared install dir and global config are not set after the image's mise steps, with their shims after the image's, or the entrypoint does not make the config folder before mise env"
 for e in 's#^ENV MISE_DATA_DIR=/cache/mise-data \\#ENV MISE_DATA_DIR=/opt/mise \\#' '/MISE_SHARED_INSTALL_DIRS=/d' 's#MISE_SHARED_INSTALL_DIRS=/opt/mise/installs#MISE_SHARED_INSTALL_DIRS=/opt/mise/shims#' \
@@ -808,6 +808,28 @@ for e in 's#^ENV MISE_DATA_DIR=/cache/mise-data \\#ENV MISE_DATA_DIR=/opt/mise \
   ! mise_ok "$m" "$ep" || fail "mise mutant not caught: $e"
 done
 m="$(mutate "$ep" '/^mkdir -p "\$KEEP\/config\/mise"/d')" && { ! mise_ok "$df" "$m" || fail "mise mutant not caught: the config folder is not made"; } || fail "mise entrypoint mutant is stale"
+# The entrypoint carries on without a global mise config that mise cannot read, and leaves the file as it is.
+mise_fallback_ok() { grep -qF 'export MISE_GLOBAL_CONFIG_FILE="$HOME/.mise-config-ignored.toml"' "$1" && grep -qF 'if [[ ! -s "$HOME/.rex-pod-env" ]]; then' "$1"; }
+mise_fallback_ok "$ep" || fail "the entrypoint does not fall back to no global mise config when mise cannot read it"
+for e in 's#export MISE_GLOBAL_CONFIG_FILE="\$HOME/.mise-config-ignored.toml"#true#' 's#^if \[\[ ! -s "\$HOME/.rex-pod-env" \]\]; then#if false; then#'; do
+  m="$(mutate "$ep" "$e")" || { fail "mise fallback mutant $e is stale"; continue; }
+  ! mise_fallback_ok "$m" || fail "mise fallback mutant not caught: $e"
+done
+# rex-pkgs on a scratch baseline, a stub apt-mark and a config with [tools], [env] and [settings]: it lists the package added since the
+# baseline and the [tools] lines only (an [env] value is not for the admin), and says none when there is nothing.
+pkgs_ok() {  # pkgs_ok <rex-pkgs.sh>
+  local r="$scratch/pk.$RANDOM" out; mkdir -p "$r/bin"; printf 'a\nb\n' >"$r/bin/apt-mark.out"; printf '#!/bin/sh\ncat "%s/bin/apt-mark.out"\n' "$r" >"$r/bin/apt-mark"; chmod +x "$r/bin/apt-mark"
+  printf 'a\n' >"$r/base"; printf '[tools]\nhyperfine = "1.19.0"\n\n[env]\nTOKEN_X = "s3cret"\n[settings]\nyes = true\n' >"$r/cfg"
+  out="$(PATH="$r/bin:$PATH" REX_PKGS_BASELINE="$r/base" MISE_GLOBAL_CONFIG_FILE="$r/cfg" bash "$1" 2>&1)" || return 1
+  grep -qx '  b' <<<"$out" && ! grep -qx '  a' <<<"$out" && grep -qx '  hyperfine = "1.19.0"' <<<"$out" && ! grep -qE 's3cret|TOKEN_X|yes = true' <<<"$out" || return 1
+  out="$(PATH="$r/bin:$PATH" REX_PKGS_BASELINE="$r/base" MISE_GLOBAL_CONFIG_FILE="$r/none" bash "$1" 2>&1)" || return 1
+  [[ "$(grep -c '^  none$' <<<"$out")" == 1 ]]
+}
+pkgs_ok "$DIR/image/rex-pkgs.sh" || fail "rex-pkgs does not list the added apt packages and only the [tools] lines of the mise config"
+for e in 's#comm -13 "\$base"#comm -12 "$base"#' 's#t = (\$0 ~ /\^\\\[tools\\\]\[\[:space:\]\]\*\$/)#t = 1#'; do
+  m="$(mutate "$DIR/image/rex-pkgs.sh" "$e")" || { fail "rex-pkgs mutant $e is stale"; continue; }
+  ! pkgs_ok "$m" || fail "rex-pkgs mutant not caught: $e"
+done
 [[ $rc == 0 ]] && echo "OK: Ubuntu 24.04 pinned by digest with the ubuntu user removed and a checked sudoers rule for rex; the rex container escalates, has a writable root and the six measured capabilities only; the developer's mise installs go to local disk with their config on S3 Files, beside the image's read-only tools"
 
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"

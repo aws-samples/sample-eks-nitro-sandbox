@@ -84,10 +84,11 @@ RUN install -d -m 0755 /etc/apt/keyrings; \
 # The developer: uid and gid 1000, the same identity as the S3 Files access point. Rex turns off
 # program resume when its server runs as root, so everything in the pod runs as this user. Group 2375
 # owns the Docker socket the sidecar creates.
-# Ubuntu 24.04 ships a user and a group named ubuntu at 1000: they go first, so rex owns that uid and gid.
+# Ubuntu 24.04 ships a user and a group named ubuntu at 1000: whatever holds uid and gid 1000 goes first
+# (and nothing fails when nothing does), so rex owns that uid and gid.
 # sudo: rex may run any command as root without a password; what root can do in the pod is set by the
 # pod's securityContext (README, "Installing software"). `visudo -c` stops the build on a syntax error.
-RUN userdel -r ubuntu; groupdel ubuntu 2>/dev/null || true; \
+RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { getent group 1000 || true; } | cut -d: -f1 | xargs -r -n1 groupdel; \
     groupadd -g 1000 rex; useradd -m -u 1000 -g 1000 -s /bin/bash rex; \
     groupadd -g 2375 docker; usermod -aG docker rex; \
     install -d -o 1000 -g 1000 /workspace /data /cache; \
@@ -191,8 +192,8 @@ RUN case "$TARGETARCH" in amd64) a=x64 s=$TB_SHA256_AMD64 ;; arm64) a=arm64 s=$T
     if ldd /opt/terminal-browser/electron/pixel | grep 'not found'; then exit 1; fi; \
     test "$(terminal-browser --version)" = "terminal-browser v${TB_VERSION}"
 # Chromium's own sandbox needs unprivileged user namespaces or a root-owned setuid helper. The pod has
-# neither: the sandbox's guest kernel allows no user namespaces, and the container may not gain
-# privileges (allowPrivilegeEscalation: false), so Electron aborts at start. ELECTRON_DISABLE_SANDBOX
+# neither: the sandbox's guest kernel allows no user namespaces, and the image has no setuid sandbox
+# helper (sudo does not add one), so Electron aborts at start. ELECTRON_DISABLE_SANDBOX
 # starts it without that inner sandbox, as Playwright starts its Chromium by default; the boundary is
 # the pod's Nitro sandbox. It is in the image, not set per command, because terminal-browser starts the
 # browser in a new Rex pane, which gets the server's environment, not the caller's.
@@ -243,7 +244,7 @@ RUN out="$(HOME=/tmp REX_CONFIG=/opt/rex/init.lua rex --autostart=false config c
     ! grep -qi warning <<<"$out"
 
 # /etc/machine-id lives in the Rex state, so it moves with the developer's sessions and nothing writes
-# to /etc at start (the root file system is read-only).
+# to /etc at start (the root file system is the pod's own writable layer, but nothing at start needs it).
 RUN rm -f /etc/machine-id; ln -s /data/machine-id /etc/machine-id
 
 # Each login shell (each Rex pane, an SSH login) reads this: the tools' PATH.
