@@ -537,6 +537,31 @@ A browser needs memory. On the default pod size ([Pod size](#pod-size)), with tw
 open, each terminal-browser added about 75 MiB, and five of them brought the pod's working set to about
 7 GiB of its 8 GiB. Playwright runs `--isolated`, so each CLI session has its own temporary profile.
 
+#### Playwright skills
+
+The image also carries the Playwright command line, `playwright-cli`
+([@playwright/cli](https://www.npmjs.com/package/@playwright/cli) 0.1.26, pinned, its npm integrity checked in
+the build, and built on the same `playwright-core` as the MCP server so one headless shell serves both). A
+small launcher, `/usr/local/bin/playwright-cli`, passes the headless shell and headless mode, as `pw-mcp` does.
+Two skills from the packages tell a coding CLI how to use it: `playwright-cli` (open a page, fill and submit a
+form, take a screenshot, `eval`, record a trace or video) and `playwright-trace` (read a trace file with
+`npx playwright trace`). The `playwright-component-testing` skill is left out: it scaffolds React and Vue story
+galleries and needs a project the pod does not have.
+
+At every start the pod puts both skills in the folders the CLIs read: `skills` in Claude Code's config folder,
+`~/.kiro/skills` for Kiro CLI, and the shared `~/.agents/skills` for Codex, OpenCode, Pi and Oh My Pi. All
+three are kept on S3 Files. A skill folder the image installed holds a `.rex-image-skill` file with the skill
+version: it is copied again only when the image carries a new version. A folder with the same name and no such
+file is yours, and the pod never changes it. To stop the pod from restoring a skill, put your own folder of that
+name in its place.
+
+```text
+$ playwright-cli --version
+0.1.26
+$ ls ~/.agents/skills
+playwright-cli  playwright-trace  rex  terminal-browser
+```
+
 ### The Sandbox lifecycle
 
 A developer's pod can be stopped, or suspended, and brought back. Both keep the workspace and
@@ -608,6 +633,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | Kiro CLI | 3.10.2 |
 | [terminal-browser](https://github.com/zenbu-labs/terminal-browser) | 0.19.0 |
 | [@playwright/mcp](https://www.npmjs.com/package/@playwright/mcp) | 0.0.87 |
+| [@playwright/cli](https://www.npmjs.com/package/@playwright/cli) | 0.1.26 |
 | [Gateway API](https://gateway-api.sigs.k8s.io/) CRDs | v1.7.0 (on the cluster, reused as it is) |
 | [agentgateway](https://agentgateway.dev/) CRDs and controller | v1.8.1 (on the cluster, reused as it is) |
 | Base image | `debian:bookworm-slim` |
@@ -655,7 +681,7 @@ fd = "10.5.2"
 | [`image/ready.sh`](image/ready.sh) | The readiness probe: Rex answers and sshd accepts connections |
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
 | [`image/opencode-resume.sh`](image/opencode-resume.sh) | Run by the OpenCode resume rule: waits until OpenCode lists a session for the folder, then runs `opencode --continue` |
-| [`image/rex-browser.sh`](image/rex-browser.sh), [`image/pw-mcp.sh`](image/pw-mcp.sh) | At pod start, add the Playwright MCP server and the terminal-browser skill to each coding CLI's configuration; `pw-mcp` is the command that starts the server |
+| [`image/rex-browser.sh`](image/rex-browser.sh), [`image/pw-mcp.sh`](image/pw-mcp.sh), [`image/playwright-cli.sh`](image/playwright-cli.sh) | At pod start, add the Playwright MCP server, the terminal-browser skill and the Playwright skills to each coding CLI's configuration; `pw-mcp` is the command that starts the server and `playwright-cli` the command the Playwright skill uses |
 | [`image/gradle/`](image/gradle/gradle.properties) | The pod's Gradle property and init script, which keep its project cache and build directories under `/cache`; the entrypoint adds them to your kept files |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |

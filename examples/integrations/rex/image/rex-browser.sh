@@ -3,7 +3,7 @@
 # entrypoint at every pod start, after the CLIs' own configuration is written. Two things:
 #   1. The Playwright MCP server (/opt/rex/pw-mcp) in each CLI's own MCP configuration.
 #   2. The terminal-browser skill in each CLI's skills folder, and the Rex skill for Kiro CLI.
-# Idempotent, and it never replaces what is there: an MCP entry named playwright is added only when the
+# Idempotent, and it never replaces what is there (the Playwright skills: see below): an MCP entry named playwright is added only when the
 # file has none, a file that is not JSON is left as it is, and a skill folder is refreshed from the
 # image's copy. Claude Code's and Oh My Pi's files and Pi's are on S3 Files (they hold the developer's
 # own settings); the others are local and written again at every start.
@@ -66,6 +66,22 @@ if [[ -d "$TB/skills/default/terminal-browser" ]]; then
   [[ -e "$HOME/.agents/skills/terminal-browser/SKILL.md" ]] ||
     copy_skill "$TB/skills/default/terminal-browser" "$HOME/.agents/skills/terminal-browser"
 fi
+# The Playwright skills (playwright-cli, playwright-trace) from the image, for all six CLIs: Claude Code reads
+# CLAUDE_CONFIG_DIR/skills, Kiro CLI ~/.kiro/skills, and Codex, OpenCode, Pi and Oh My Pi the shared
+# ~/.agents/skills. All three folders are on S3 Files. A folder the image put there carries a marker file with
+# the image's skill version: it is refreshed when the version changes and is not copied again on a start with
+# the same version. A folder with no marker is the developer's own skill of that name and is never touched.
+SK="${SK:-/opt/rex/skills}"
+install_skill() {  # install_skill <name> <skills folder>
+  local from="$SK/$1" to="$2/$1" ver; ver="$(cat "$SK/VERSION" 2>/dev/null)"
+  [[ -f "$from/SKILL.md" && -n "$ver" ]] || return 0
+  if [[ -e "$to" && ! -f "$to/.rex-image-skill" ]]; then log "$to is not the image's skill; left as it is"; return 0; fi
+  [[ "$(cat "$to/.rex-image-skill" 2>/dev/null)" == "$ver" ]] && return 0
+  rm -rf "$to" && mkdir -p "$to" && cp -r "$from/." "$to/" && echo "$ver" >"$to/.rex-image-skill" || log "could not install $to"
+}
+for d in "$CLAUDE_CONFIG_DIR/skills" "$HOME/.kiro/skills" "$HOME/.agents/skills"; do
+  for s in playwright-cli playwright-trace; do install_skill "$s" "$d"; done
+done
 # `rex skill setup` has no Kiro CLI target, so its copy of the Rex skill goes to Kiro CLI's folder. Oh My Pi
 # reads ~/.agents/skills.
 [[ -d "$HOME/.agents/skills/rex" ]] && copy_skill "$HOME/.agents/skills/rex" "$HOME/.kiro/skills/rex"

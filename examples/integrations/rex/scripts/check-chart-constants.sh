@@ -525,5 +525,77 @@ for e in 's#ln -s /cache/pipx/cache "\$KEEP/pipx/.cache"#true#' 's#^if mkdir -p 
   ! pipx_links_ok "$m" || fail "pipx links mutant not caught: $e"
 done
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local"
+# 18. Playwright skills for all six CLIs. The image pins @playwright/cli and checks its npm integrity, takes the playwright-cli and
+# playwright-trace skills from the packages, and installs the launcher /usr/local/bin/playwright-cli. rex-browser.sh puts the two
+# skills into the folders the CLIs read (Claude Code's, Kiro CLI's and the shared ~/.agents/skills) at every start: a folder the image
+# put there is marked with the skill version, is not copied again at the same version, and is refreshed at a new one; a folder with
+# no mark is the developer's own and is never touched. Each condition also runs on a copy with one mistake put in, which must fail.
+pwcli_ok() {  # pwcli_ok <Dockerfile>
+  grep -q '^ARG PLAYWRIGHT_CLI_VERSION=[0-9][0-9.]*$' "$1" && grep -q '^ARG PLAYWRIGHT_CLI_INTEGRITY=sha512-[A-Za-z0-9+/]\{86\}==$' "$1" &&
+  grep -qF 'npm install --prefix /opt/playwright-cli --no-audit --no-fund "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}"' "$1" &&
+  grep -qF '= "$PLAYWRIGHT_CLI_INTEGRITY"' "$1" && grep -qF 'node_modules/playwright-core/package.json' "$1" &&
+  grep -qF 'cp -r /opt/playwright-cli/node_modules/@playwright/cli/skills/playwright-cli /opt/rex/skills/' "$1" &&
+  grep -qF 'cp -r /opt/playwright-cli/node_modules/playwright-core/lib/tools/skills/playwright-trace /opt/rex/skills/' "$1" &&
+  grep -qF 'echo "@playwright/cli ${PLAYWRIGHT_CLI_VERSION}" >/opt/rex/skills/VERSION' "$1" &&
+  grep -q '^COPY --chmod=0755 playwright-cli.sh /usr/local/bin/playwright-cli$' "$1"
+}
+pwcli_ok "$df" || fail "the image does not pin @playwright/cli with its integrity checked, or does not install its skills and launcher"
+for e in 's/^ARG PLAYWRIGHT_CLI_VERSION=.*/ARG PLAYWRIGHT_CLI_VERSION=latest/' '/^ARG PLAYWRIGHT_CLI_INTEGRITY=/d' 's/= "\$PLAYWRIGHT_CLI_INTEGRITY"/= "x"/' \
+    's#node_modules/playwright-core/package.json#node_modules/x/package.json#g' '/^COPY --chmod=0755 playwright-cli.sh /d' \
+    's#cp -r /opt/playwright-cli/node_modules/playwright-core/lib/tools/skills/playwright-trace /opt/rex/skills/#true#' \
+    's#>/opt/rex/skills/VERSION#>/opt/rex/skills/V#'; do
+  m="$(mutate "$df" "$e")" || { fail "playwright-cli mutant $e is stale"; continue; }
+  ! pwcli_ok "$m" || fail "playwright-cli mutant not caught: $e"
+done
+# The launcher, run with a stub node and a stub headless shell: it passes the shell, the browser and headless mode, a value the caller
+# set wins, and it stops with a message when the image has no shell.
+launcher_ok() {  # launcher_ok <script>
+  local r="$scratch/pwl.$RANDOM" s; mkdir -p "$r/b/chromium_headless_shell-1/chrome-headless-shell-linux64" "$r/bin"
+  s="$r/b/chromium_headless_shell-1/chrome-headless-shell-linux64/chrome-headless-shell"; printf '#!/bin/sh\n' >"$s"; chmod +x "$s"
+  printf '#!/bin/sh\necho "$PLAYWRIGHT_MCP_BROWSER|$PLAYWRIGHT_MCP_EXECUTABLE_PATH|$PLAYWRIGHT_MCP_HEADLESS|$*"\n' >"$r/bin/node"; chmod +x "$r/bin/node"
+  [[ "$(PATH="$r/bin:$PATH" PLAYWRIGHT_BROWSERS_PATH="$r/b" sh "$1" open x 2>/dev/null)" == "chromium|$s|1|/opt/playwright-cli/node_modules/@playwright/cli/playwright-cli.js open x" ]] || return 1
+  [[ "$(PATH="$r/bin:$PATH" PLAYWRIGHT_BROWSERS_PATH="$r/b" PLAYWRIGHT_MCP_HEADLESS=0 PLAYWRIGHT_MCP_BROWSER=firefox sh "$1" 2>/dev/null | cut -d'|' -f1,3)" == "firefox|0" ]] || return 1
+  ! PATH="$r/bin:$PATH" PLAYWRIGHT_BROWSERS_PATH="$r/none" sh "$1" >/dev/null 2>"$r/err" && grep -q 'no Chromium headless shell' "$r/err"
+}
+pl="$DIR/image/playwright-cli.sh"
+launcher_ok "$pl" || fail "playwright-cli.sh does not pass the headless shell, the browser and headless mode, let a caller's value win, or stop when the shell is missing"
+for e in 's/PLAYWRIGHT_MCP_HEADLESS="\${PLAYWRIGHT_MCP_HEADLESS:-1}"/PLAYWRIGHT_MCP_HEADLESS=1/' 's/PLAYWRIGHT_MCP_BROWSER:-chromium/PLAYWRIGHT_MCP_BROWSER:-chrome/' \
+    's/PLAYWRIGHT_MCP_EXECUTABLE_PATH:-\$shell/PLAYWRIGHT_MCP_EXECUTABLE_PATH:-\/x/' 's/^\[ -x "\$shell" \] || //' 's#/opt/playwright-cli/node_modules/@playwright/cli/playwright-cli.js#/opt/playwright-mcp/cli.js#'; do
+  m="$(mutate "$pl" "$e")" || { fail "playwright-cli.sh mutant $e is stale"; continue; }
+  ! launcher_ok "$m" || fail "playwright-cli.sh mutant not caught: $e"
+done
+# rex-browser.sh on a scratch HOME with a stub image skills folder.
+skills_ok() {  # skills_ok <rex-browser.sh>
+  local r="$scratch/sk.$RANDOM" d f s; mkdir -p "$r/sk/playwright-cli" "$r/sk/playwright-trace" "$r/cl" "$r/home/.agents/skills/playwright-trace" "$r/keep" "$r/nobin"
+  echo "cli skill" >"$r/sk/playwright-cli/SKILL.md"; echo "trace skill" >"$r/sk/playwright-trace/SKILL.md"; echo v1 >"$r/sk/VERSION"
+  echo "mine" >"$r/home/.agents/skills/playwright-trace/SKILL.md"                      # the developer's own skill of the same name
+  printf '#!/bin/sh\nexit 0\n' >"$r/nobin/terminal-browser"; chmod +x "$r/nobin/terminal-browser"
+  local run='HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cl" KEEP="$r/keep" TB="$r/none" SK="$r/sk" PATH="$r/nobin:$PATH" bash "$1" >/dev/null 2>&1'
+  r="$r" bash -c "$run" _ "$1" || return 1
+  for d in "$r/cl/skills" "$r/home/.kiro/skills" "$r/home/.agents/skills"; do
+    [[ "$(cat "$d/playwright-cli/SKILL.md" 2>/dev/null)" == 'cli skill' && "$(cat "$d/playwright-cli/.rex-image-skill" 2>/dev/null)" == v1 ]] || return 1
+  done
+  for d in "$r/cl/skills" "$r/home/.kiro/skills"; do [[ "$(cat "$d/playwright-trace/SKILL.md" 2>/dev/null)" == 'trace skill' ]] || return 1; done
+  [[ "$(cat "$r/home/.agents/skills/playwright-trace/SKILL.md")" == mine && ! -e "$r/home/.agents/skills/playwright-trace/.rex-image-skill" ]] || return 1
+  # a second start at the same version copies nothing again: a file added to an installed folder is still there
+  echo extra >"$r/cl/skills/playwright-cli/extra"
+  r="$r" bash -c "$run" _ "$1" || return 1
+  [[ -e "$r/cl/skills/playwright-cli/extra" ]] || return 1
+  # a new version refreshes it, and the developer's own folder is still theirs
+  echo "cli skill 2" >"$r/sk/playwright-cli/SKILL.md"; echo v2 >"$r/sk/VERSION"
+  r="$r" bash -c "$run" _ "$1" || return 1
+  [[ "$(cat "$r/cl/skills/playwright-cli/SKILL.md")" == 'cli skill 2' && ! -e "$r/cl/skills/playwright-cli/extra" && "$(cat "$r/cl/skills/playwright-cli/.rex-image-skill" 2>/dev/null)" == v2 ]] || return 1
+  [[ "$(cat "$r/home/.agents/skills/playwright-trace/SKILL.md")" == mine ]] || return 1
+  # no skills in the image (an older image): nothing is made and the start still succeeds
+  rm -r "$r/sk"; r="$r" bash -c "$run" _ "$1"
+}
+skills_ok "$DIR/image/rex-browser.sh" || fail "rex-browser.sh does not install the Playwright skills for the six CLIs, copies them again at the same version, or changes a developer's own skill"
+for e in 's/ \&\& ! -f "\$to\/.rex-image-skill" \]\]/ ]]/' 's/^  \[\[ "\$(cat "\$to\/.rex-image-skill" 2>\/dev\/null)" == "\$ver" \]\] \&\& return 0$/  true/' \
+    's#"\$HOME/.kiro/skills" "\$HOME/.agents/skills"; do#"$HOME/.agents/skills"; do#' 's#for d in "\$CLAUDE_CONFIG_DIR/skills" #for d in #' 's/for s in playwright-cli playwright-trace; do/for s in playwright-cli; do/' \
+    's/ \&\& echo "\$ver" >"\$to\/.rex-image-skill"//'; do
+  m="$(mutate "$DIR/image/rex-browser.sh" "$e")" || { fail "skills mutant $e is stale"; continue; }
+  ! skills_ok "$m" || fail "skills mutant not caught: $e"
+done
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; browser tools wired for six CLIs; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc
