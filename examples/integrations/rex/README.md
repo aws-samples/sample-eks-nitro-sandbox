@@ -499,8 +499,10 @@ Every coding CLI can drive a browser two ways, and the pod sets both up at every
   as Playwright's does by default. With the inner sandbox off, a page that compromised the browser would
   run as the `rex` user and could read what that user can read: the workspace, the SSH keys and the
   coding CLIs' configuration. The variable is set for every process in the pod, not only the browser.
-  The pod's Nitro sandbox keeps a compromised browser off the node and away from other pods. Browse
-  only sites you trust, as you trust what the agents run.
+  The pod's Nitro sandbox keeps a compromised browser off the node, but it does not limit the pod's network,
+  so the browser can still reach whatever the pod reaches (see
+  [network policy](../../isolation/network-policy/README.md)). Browse only sites you trust, as you trust what the
+  agents run.
 
 What each CLI gets:
 
@@ -582,6 +584,46 @@ $ ls ~/.agents/skills
 playwright-cli  playwright-trace  rex  terminal-browser
 ```
 
+#### agent-browser
+
+[agent-browser](https://github.com/vercel-labs/agent-browser) is a second browser command line for the coding
+CLIs: a native binary that drives Chromium over the DevTools protocol and answers with a compact accessibility
+snapshot whose elements carry refs (`@e2`) the next command can click or fill. The image pins version 0.45.1 and
+installs it with npm's install scripts turned off, checking the npm integrity of the package and of the platform
+package that holds the binary. Turning the scripts off matters because the package's install script can download
+the binary from a GitHub release; here it comes only from the checked package.
+
+The launcher `/usr/local/bin/agent-browser` points it at the image's headless shell, the same browser
+`playwright-cli` uses, so you never run `agent-browser install` and the pod downloads no Chrome for Testing. It
+also turns off the update check. The `agent-browser` skill goes to the same three folders as the Playwright
+skills, with the same rule about your own copy. The skill is a short stub that tells the coding CLI to run
+`agent-browser skills get core`, which prints the full guide for the installed version.
+
+The first command starts a background daemon that keeps the browser open between commands. The CLI talks to it
+through a Unix socket in `~/.agent-browser`, which is on the pod's local disk. agent-browser's
+[README](https://github.com/vercel-labs/agent-browser#how-it-works) says the daemon closes a headless browser
+after an hour without commands. The TCP ports a session opens listen on
+loopback only.
+
+The launcher starts Chromium with `--no-sandbox`, added to any `AGENT_BROWSER_ARGS` you set, because Chromium's
+own sandbox needs unprivileged user namespaces or a setuid helper and the pod has neither. Playwright starts its
+Chromium the same way. That removes the isolation between the browser and the rest of the pod: a page that
+compromised the browser could use what your user in the pod can, including its files, its network access and
+any credentials in it. The Nitro sandbox separates the pod from the node, not the browser from the rest of the pod, and it does not
+limit the pod's network, so the browser can reach what the pod reaches (see the
+[network policy sample](../../isolation/network-policy/README.md)). Open pages you do not trust in a pod that holds no credentials or files you would mind
+losing. agent-browser and `playwright-cli` run side by side, each with its own
+browser.
+
+```text
+$ agent-browser open http://127.0.0.1:8301/
+✓ AB probe
+$ agent-browser snapshot -i
+- heading "Probe" [level=1, ref=e1]
+- textbox "Name" [ref=e2]
+- button "Go" [ref=e3]
+```
+
 ### The Sandbox lifecycle
 
 A developer's pod can be stopped, or suspended, and brought back. Both keep the workspace and
@@ -653,6 +695,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | Kiro CLI | 3.10.2 |
 | [terminal-browser](https://github.com/zenbu-labs/terminal-browser) | 0.19.0 |
 | [@playwright/cli](https://www.npmjs.com/package/@playwright/cli) | 0.1.26 |
+| [agent-browser](https://github.com/vercel-labs/agent-browser) | 0.45.1 |
 | [Gateway API](https://gateway-api.sigs.k8s.io/) CRDs | v1.7.0 (on the cluster, reused as it is) |
 | [agentgateway](https://agentgateway.dev/) CRDs and controller | v1.8.1 (on the cluster, reused as it is) |
 | Base image | `debian:bookworm-slim` |
@@ -701,6 +744,7 @@ fd = "10.5.2"
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
 | [`image/opencode-resume.sh`](image/opencode-resume.sh) | Run by the OpenCode resume rule: waits until OpenCode lists a session for the folder, then runs `opencode --continue` |
 | [`image/rex-browser.sh`](image/rex-browser.sh), [`image/playwright-cli.sh`](image/playwright-cli.sh) | At pod start, remove the Playwright MCP entries an earlier image wrote and add the terminal-browser and Playwright skills to each coding CLI; `playwright-cli` is the command the Playwright skill uses |
+| [`image/agent-browser.sh`](image/agent-browser.sh) | `/usr/local/bin/agent-browser`: runs the pinned agent-browser binary on the image's headless shell, with its skill guides and no update check |
 | [`image/gradle/`](image/gradle/gradle.properties) | The pod's Gradle property and init script, which keep its project cache and build directories under `/cache`; the entrypoint adds them to your kept files |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |
