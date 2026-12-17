@@ -136,6 +136,11 @@ if [[ "$WEB_SEARCH" == on ]]; then
   kc -n "$NAMESPACE" wait gateway/rex-search --for=condition=Programmed --timeout=300s >/dev/null ||
     die "gateway rex-search is not Programmed after 5 minutes: kubectl -n $NAMESPACE describe gateway rex-search"
   kc -n "$NAMESPACE" rollout status deployment/rex-search --timeout=300s >/dev/null || die "the search proxy is not ready after 5 minutes"
+  if [[ "$WS_RESTART" == 1 ]]; then
+    kc -n "$NAMESPACE" rollout restart deployment/rex-search >/dev/null && kc -n "$NAMESPACE" rollout status deployment/rex-search --timeout=300s >/dev/null ||
+      die "could not restart the search proxy, which was running before its Pod Identity association"
+    echo "  restarted the search proxy: it was running before its Pod Identity association"
+  fi
   svc_type="$(kc -n "$NAMESPACE" get service rex-search -o jsonpath='{.spec.type}')" || die "could not read the search proxy's Service"
   [[ "$svc_type" == ClusterIP ]] || die "the search proxy's Service is $svc_type, not ClusterIP; check the rex-platform chart"
   echo "  search proxy rex-search is Programmed; Service rex-search is ClusterIP"

@@ -64,7 +64,7 @@ ws_gateway_id() {
 
 # ws_up: sets WS_HELM_ARGS, the values setup.sh gives the rex-platform chart. With WEB_SEARCH=off it makes nothing.
 ws_up() {
-  WS_HELM_ARGS=()
+  WS_HELM_ARGS=() WS_RESTART=0
   if [[ "$WEB_SEARCH" != on ]]; then echo "  WEB_SEARCH=off: no web search is made; clean.sh removes an earlier one"; return 0; fi
   [[ " $WS_CONNECTOR_REGIONS " == *" $AWS_REGION "* ]] ||
     die "the Web Search connector is in $WS_CONNECTOR_REGIONS, not $AWS_REGION. Set WEB_SEARCH=off in .env to go without it"
@@ -107,6 +107,8 @@ ws_up() {
     --service-account "$WS_PROXY_SA" --query 'associations[0].associationId' --output text)" ||
     die "could not list the Pod Identity associations of $NAMESPACE/$WS_PROXY_SA"
   if [[ "$assoc" == None ]]; then
+    # A proxy pod that is already running has no credentials from an association made after it started: setup.sh restarts it.
+    WS_RESTART=0; ! kc_present deployment "$WS_PROXY_SA" -n "$NAMESPACE" || WS_RESTART=1
     for try in 1 2 3 4 5 6 7; do
       rc=0
       aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" --service-account "$WS_PROXY_SA" \

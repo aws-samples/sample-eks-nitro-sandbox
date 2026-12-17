@@ -924,6 +924,7 @@ ws_script_ok() {  # ws_script_ok <websearch.sh> <setup.sh> <clean.sh>
   awk '/ws_agentcore delete-gateway-target/{t=NR} /ws_agentcore delete-gateway --gateway-identifier/{g=NR} /aws eks delete-pod-identity-association/{a=NR} /ws_delete_role "\$WS_PROXY_ROLE"/{p=NR} /ws_delete_role "\$WS_GW_ROLE"/{r=NR} END{exit !(t && g && a && p && r && t < g && g < a && a < p && p < r)}' "$1" &&
   grep -q 'return "\$WS_BAD"' "$1" && grep -qF 'WS_CONNECTOR_REGIONS="us-west-2 eu-central-1 ap-southeast-1"' "$1" &&
   grep -qF 'ws_delete_role "$WS_GW_ROLE" gateway $keep_gw' "$1" && grep -qF 'ws_delete_role "$WS_PROXY_ROLE" invoke-gateway $keep_proxy' "$1" && grep -q 'in .env to go without it' "$1" &&
+  grep -qF 'rollout restart deployment/rex-search' "$2" && grep -qF 'WS_RESTART=1' "$1" &&
   awk '/^ws_up$/{u=NR} /hm_install "\$PLATFORM_RELEASE"/{h=NR} END{exit !(u && h && u < h)}' "$2" && grep -q 'ws_down || rc=1' "$3"
 }
 ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" || fail "websearch.sh, setup.sh or clean.sh: a web search resource is not marked ManagedBy=rex and auto-delete=no, is reused or deleted without the mark, is made after the proxy release, is deleted out of order (target, gateway, association, roles), or a skipped step does not fail the clean up"
@@ -932,7 +933,7 @@ for e in '/--tags ManagedBy/s/auto-delete=no/auto-delete=yes/' 's/require_mark "
   m="$(mutate "$wsh" "$e")" || { fail "websearch.sh mutant $e is stale"; continue; }
   ! ws_script_ok "$m" "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" || fail "websearch.sh mutant not caught: $e"
 done
-for e in 's/^ws_up$/true/' 's/^ws_up$/ws_up; true/;/hm_install "\$PLATFORM_RELEASE"/{h;d};$G'; do
+for e in '/rollout restart deployment\/rex-search/d' 's/^ws_up$/true/' 's/^ws_up$/ws_up; true/;/hm_install "\$PLATFORM_RELEASE"/{h;d};$G'; do
   m="$(mutate "$DIR/scripts/setup.sh" "$e")" || { fail "setup.sh web search mutant $e is stale"; continue; }
   ! ws_script_ok "$wsh" "$m" "$DIR/scripts/clean.sh" || fail "setup.sh web search mutant not caught: $e"
 done
