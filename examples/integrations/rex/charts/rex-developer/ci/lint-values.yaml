@@ -13,3 +13,5 @@ expose:
 s3files:
   fileSystemId: fs-0123456789abcdef0
   accessPointId: fsap-0123456789abcdef0
+disk:
+  storageClass: rex-gp3

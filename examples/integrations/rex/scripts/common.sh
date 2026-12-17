@@ -20,6 +20,7 @@ load_env() {
   [[ -z "$caller_developer" ]] || DEVELOPER="$caller_developer"
   : "${CLUSTER_NAME:=sandbox-demo}" "${AWS_REGION:=us-west-2}" "${NAMESPACE:=rex}" "${DEVELOPER:=dev1}"
   : "${DEFAULT_MODEL:=sonnet}" "${CODEX_MODEL:=gpt-5.6-terra}"
+  : "${POD_DISK:=10Gi}" "${POD_CACHE_DISK:=20Gi}" "${POD_DOCKER_DISK:=40Gi}"
   : "${POD_CPU:=2}" "${POD_MEMORY:=8Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
   : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}" "${EDNS_ROLE:=rex-external-dns-$CLUSTER_NAME}" "${WEB_SEARCH:=on}"
   [[ "$WEB_SEARCH" =~ ^(on|off)$ ]] || die "WEB_SEARCH '$WEB_SEARCH' is not on or off"
@@ -43,6 +44,11 @@ load_env() {
   [[ "$CODEX_MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "CODEX_MODEL '$CODEX_MODEL' is not a model name, such as gpt-5.6-terra"
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
   [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
+  # The same rule as the chart's schema: whole numbers of Gi or Ti.
+  local disk
+  for disk in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK; do
+    [[ "${!disk}" =~ ^[1-9][0-9]*(Gi|Ti)$ ]] || die "$disk '${!disk}' is not a size in whole Gi or Ti, such as 40Gi"
+  done
   export CLUSTER_NAME AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION" NAMESPACE DEVELOPER
   SANDBOX="rex-$DEVELOPER"; PV="rex-$NAMESPACE-$DEVELOPER"
   # The blueprint's gateway: its Gateway, and the Deployment, Service and ServiceAccount the controller
@@ -135,6 +141,39 @@ aws_exists() {
 
 # require_mark <what> <value of the ManagedBy tag>: only a resource this blueprint marked is touched.
 require_mark() { [[ "$2" == "$SAMPLE" ]] || die "$1 exists and is not marked ManagedBy=$SAMPLE; not touching it"; }
+
+# The EBS StorageClass of /cache and /var/lib/docker (a generic ephemeral volume per folder). A StorageClass is
+# chosen, never changed: STORAGE_CLASS from .env, else the one default class that fits, else the blueprint's own
+# (deploy/storage-class.yaml), created with kubectl create only when absent. "Fits": EBS CSI, gp3, encrypted,
+# reclaimPolicy Delete (the volume goes with the pod) and WaitForFirstConsumer (it is made in the pod's zone).
+EBS_PROVISIONER=ebs.csi.eks.amazonaws.com
+OWN_STORAGE_CLASS=rex-gp3
+choose_storage_class() {
+  local all fits pick n
+  all="$(kc get storageclass -o json)" || die "could not list the StorageClasses"
+  fits='select(.provisioner==$p and .reclaimPolicy=="Delete" and .volumeBindingMode=="WaitForFirstConsumer" and ((.parameters.type // "gp3")=="gp3") and (.parameters.encrypted=="true"))'
+  if [[ -n "${STORAGE_CLASS:-}" ]]; then
+    pick="$(jq -r --arg p "$EBS_PROVISIONER" --arg n "$STORAGE_CLASS" ".items[] | select(.metadata.name==\$n) | $fits | .metadata.name" <<<"$all")"
+    [[ -n "$pick" ]] || die "STORAGE_CLASS $STORAGE_CLASS is not a StorageClass that fits: provisioner $EBS_PROVISIONER, gp3, encrypted, reclaimPolicy Delete, WaitForFirstConsumer"
+  else
+    pick="$(jq -r --arg p "$EBS_PROVISIONER" ".items[] | select(.metadata.annotations[\"storageclass.kubernetes.io/is-default-class\"]==\"true\") | $fits | .metadata.name" <<<"$all")"
+    n="$(grep -c . <<<"$pick" || true)"
+    if [[ "$n" != 1 ]]; then
+      pick="$OWN_STORAGE_CLASS"
+      if [[ "$(jq -r --arg n "$pick" '.items[] | select(.metadata.name==$n) | .metadata.labels["app.kubernetes.io/managed-by"] // "NONE"' <<<"$all")" == "" ]]; then
+        kc create -f "$SAMPLE_DIR/deploy/storage-class.yaml" >/dev/null || die "could not create storageclass/$pick"
+        echo "  no single default StorageClass fits; created the blueprint's own storageclass/$pick"
+      else
+        [[ "$(jq -r --arg n "$pick" '.items[] | select(.metadata.name==$n) | .metadata.labels["app.kubernetes.io/managed-by"]' <<<"$all")" == "$SAMPLE" ]] ||
+          die "storageclass/$pick exists and is not marked app.kubernetes.io/managed-by=$SAMPLE; not using it. Set STORAGE_CLASS in .env"
+        echo "  reusing the blueprint's own storageclass/$pick"
+      fi
+    else
+      echo "  using the cluster's default storageclass/$pick (it fits); creating no class"
+    fi
+  fi
+  state_put STORAGE_CLASS "$pick"
+}
 
 # Render a file from deploy/ with the run's values (the IAM documents, the namespace, the optional NLB).
 render() {
@@ -303,7 +342,8 @@ release_present() {
 # values for start, suspend, resume, expose and unexpose. Public keys come from SSH_PUBLIC_KEY_FILE, one per line.
 # expose.sh records the exposed domain and source ranges in the state file; unexpose.sh empties them.
 write_values() {
-  local img ap dom rng
+  local img ap dom rng sc
+  sc="$(state_get STORAGE_CLASS)"; [[ -n "$sc" ]] || die "no StorageClass recorded; run setup.sh first"
   img="${IMAGE:-$(state_get IMAGE)}"; [[ -n "$img" ]] || die "no image recorded; run setup.sh first"
   # The expose values come from the state file. When it has no record of them at all for this developer
   # (another checkout, or a deleted state file) and the release exists, the release's own values are
@@ -327,13 +367,14 @@ write_values() {
   [[ -s "$SSH_PUBLIC_KEY_FILE" ]] || die "no SSH public key at $SSH_PUBLIC_KEY_FILE; set SSH_PUBLIC_KEY_FILE in .env"
   VALUES_FILE="$TMP_DIR/values-$DEVELOPER.json"
   jq -n --arg name "$DEVELOPER" --arg image "$img" --arg fs "$(state_get S3F_FS_ID)" --arg ap "$ap" \
-    --arg cpu "$POD_CPU" --arg mem "$POD_MEMORY" --arg dm "$DEFAULT_MODEL" --arg cm "$CODEX_MODEL" \
+    --arg cpu "$POD_CPU" --arg mem "$POD_MEMORY" --arg dsk "$POD_DISK" --arg cdsk "$POD_CACHE_DISK" --arg ddsk "$POD_DOCKER_DISK" --arg sc "$sc" --arg dm "$DEFAULT_MODEL" --arg cm "$CODEX_MODEL" \
     --arg dom "$dom" --arg rng "$rng" --argjson ws "$([[ "$WEB_SEARCH" == on ]] && echo true || echo false)" \
     --argjson susp "$1" --rawfile keys "$SSH_PUBLIC_KEY_FILE" '
     {name: $name, image: $image, suspended: $susp, defaultModel: $dm, codexModel: $cm, webSearch: {enabled: $ws},
      expose: (if $dom == "" then {enabled: false} else {enabled: true, domain: $dom, sourceRanges: ($rng | split(","))} end),
      sshKeys: ($keys | split("\n") | map(select(length > 0))),
-     s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem}}' >"$VALUES_FILE"
+     s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem},
+     disk: {size: $dsk, cache: $cdsk, docker: $ddsk, storageClass: $sc}}' >"$VALUES_FILE"
   # EXTRA_VALUES_FILE (optional, in .env): your own Helm values file, such as podAnnotations or
   # expose.annotations. It comes BEFORE the generated file, so it cannot change anything the scripts manage
   # (name, suspended, image, keys, storage, expose.enabled/domain/sourceRanges); a relative path is from this folder.
