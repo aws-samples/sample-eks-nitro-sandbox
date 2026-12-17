@@ -166,6 +166,8 @@ choose_storage_class() {
       else
         [[ "$(jq -r --arg n "$pick" '.items[] | select(.metadata.name==$n) | .metadata.labels["app.kubernetes.io/managed-by"]' <<<"$all")" == "$SAMPLE" ]] ||
           die "storageclass/$pick exists and is not marked app.kubernetes.io/managed-by=$SAMPLE; not using it. Set STORAGE_CLASS in .env"
+        [[ -n "$(jq -r --arg p "$EBS_PROVISIONER" --arg n "$pick" ".items[] | select(.metadata.name==\$n) | $fits | .metadata.name" <<<"$all")" ]] ||
+          die "storageclass/$pick is marked as the blueprint's but no longer fits (EBS CSI, gp3, encrypted, reclaimPolicy Delete, WaitForFirstConsumer); it is never changed here. Delete it, or set STORAGE_CLASS in .env"
         echo "  reusing the blueprint's own storageclass/$pick"
       fi
     else

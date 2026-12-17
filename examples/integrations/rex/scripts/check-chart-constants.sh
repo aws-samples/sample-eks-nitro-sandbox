@@ -1080,7 +1080,8 @@ if command -v helm >/dev/null; then
       'templates/sandbox.yaml|s/storageClassName: {{ .Values.disk.storageClass | quote }}/storageClassName: ""/' \
       'values.yaml|s/^  size: 10Gi$/  size: 5Gi/' 'values.yaml|s/^  cache: 20Gi$/  cache: 10Gi/' 'values.yaml|s/^  docker: 40Gi$/  docker: 30Gi/' \
       'values.schema.json|s/\^\[1-9\]\[0-9\]\*(Gi|Ti)\$/^[0-9]+(Gi|G|Ti)$/' 'values.schema.json|/"disk": {/,/"properties"/s/"additionalProperties": false/"additionalProperties": true/' \
-      'templates/_helpers.tpl|s/{{- if not .Values.disk.storageClass -}}/{{- if false -}}/'; do
+      'values.schema.json|s/"required": \["storageClass"\],//' \
+      'values.schema.json|s/\^\[a-z0-9\](\[a-z0-9.-\]{0,251}\[a-z0-9\])?\$/^[A-Za-z0-9_]*$/'; do
     m="$(chart_copy "${e%%|*}" "${e#*|}")" || { fail "disk mutant $e is stale"; continue; }
     ! disk_chart_ok "$m" || fail "disk mutant not caught: $e"
   done
@@ -1138,7 +1139,7 @@ sc_run() {  # sc_run <common.sh> <jq edit of the fitting class> [extra items jso
     choose_storage_class >/dev/null 2>"$scratch/sc.err" || exit 1
     echo "$(state_get STORAGE_CLASS) $(grep -c created "$scratch/sc.created" || true)" )
 }
-sc_own='{"metadata":{"name":"rex-gp3","labels":{"app.kubernetes.io/managed-by":"rex"}},"provisioner":"ebs.csi.eks.amazonaws.com"}'
+sc_own='{"metadata":{"name":"rex-gp3","labels":{"app.kubernetes.io/managed-by":"rex"}},"provisioner":"ebs.csi.eks.amazonaws.com","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer","parameters":{"type":"gp3","encrypted":"true"}}'
 sc_ok() {  # sc_ok <common.sh>
   [[ "$(sc_run "$1" '.')" == "auto-ebs-sc 0" ]] || return 1
   for edit in '.reclaimPolicy="Retain"' '.volumeBindingMode="Immediate"' '.parameters.type="io2"' '.parameters.encrypted="false"' 'del(.parameters.encrypted)' \
@@ -1149,6 +1150,8 @@ sc_ok() {  # sc_ok <common.sh>
   [[ "$(sc_run "$1" '.' "$(jq -c '.metadata.name="other-sc"' <<<"$sc_fit")")" == "rex-gp3 1" ]] || return 1   # two fitting defaults: not guessed
   [[ "$(sc_run "$1" '.reclaimPolicy="Retain"' "$sc_own")" == "rex-gp3 0" ]] || return 1                    # own class present and marked: reused
   sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.metadata.labels={}' <<<"$sc_own")" >/dev/null && return 1   # present, not ours: stop
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.reclaimPolicy="Retain"' <<<"$sc_own")" >/dev/null && return 1   # ours but drifted: stop, never changed
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.parameters.encrypted="false"' <<<"$sc_own")" >/dev/null && return 1
   sc_run "$1" '.' '' my-class >/dev/null && return 1                                                      # named by the reader, absent
   [[ "$(sc_run "$1" 'del(.metadata.annotations)' '' auto-ebs-sc)" == "auto-ebs-sc 0" ]] || return 1       # named by the reader, fits
   sc_run "$1" '.reclaimPolicy="Retain"' '' auto-ebs-sc >/dev/null && return 1                                # named by the reader, does not fit
@@ -1156,16 +1159,30 @@ sc_ok() {  # sc_ok <common.sh>
 }
 sc_ok "$DIR/scripts/common.sh" || fail "common.sh does not choose the StorageClass as documented (the one fitting default, else its own class, created once and only when marked)"
 for e in 's/ and .reclaimPolicy=="Delete"//' 's/ and .volumeBindingMode=="WaitForFirstConsumer"//' 's/ and (.parameters.encrypted=="true")//;s/\.volumeBindingMode=="WaitForFirstConsumer")/.volumeBindingMode=="WaitForFirstConsumer")/' \
-    's/ and ((.parameters.type \/\/ "gp3")=="gp3")//' 's/\[\[ "\$n" != 1 \]\]/[[ "$n" -lt 1 ]]/' 's/ == "\$SAMPLE" \]\] ||$/ != "" ]] ||/' 's/kc create -f/kc get -f/'; do
+    's/ and ((.parameters.type \/\/ "gp3")=="gp3")//' 's/\[\[ "\$n" != 1 \]\]/[[ "$n" -lt 1 ]]/' 's/ == "\$SAMPLE" \]\] ||$/ != "" ]] ||/' 's/kc create -f/kc get -f/' 's/^          die "storageclass\/$pick is marked.*$/          true/'; do
   m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "StorageClass mutant $e is stale"; continue; }
   ! sc_ok "$m" || fail "StorageClass mutant not caught: $e"
 done
-# the scripts that use it: setup chooses it, clean removes only a marked own class, the class is not a default and carries tags
-grep -q '^choose_storage_class$' "$DIR/scripts/setup.sh" || fail "setup.sh does not choose the StorageClass"
-grep -q 'app.kubernetes.io/is-default-class' "$DIR/deploy/storage-class.yaml" && fail "the blueprint's own StorageClass must not be a default class"
-grep -q 'managed-by: rex' "$DIR/deploy/storage-class.yaml" && grep -q 'tagSpecification_1: "ManagedBy=rex"' "$DIR/deploy/storage-class.yaml" && grep -q 'tagSpecification_2: "auto-delete=no"' "$DIR/deploy/storage-class.yaml" ||
-  fail "the blueprint's own StorageClass lacks its label or the tags of its EBS volumes"
-grep -q '"\$sc_mark" == "\$SAMPLE"' "$DIR/scripts/clean.sh" || fail "clean.sh does not check the label before deleting the blueprint's own StorageClass"
+# the scripts that use it: setup chooses it, clean removes only a marked own class and says so when it cannot read it, the class is not a
+# default and carries the label and the tags of its volumes
+sc_files_ok() {  # sc_files_ok <setup.sh> <clean.sh> <storage-class.yaml>
+  grep -q '^choose_storage_class$' "$1" || return 1
+  ! grep -q 'is-default-class' "$3" || return 1
+  grep -q 'managed-by: rex' "$3" && grep -q 'tagSpecification_1: "ManagedBy=rex"' "$3" && grep -q 'tagSpecification_2: "auto-delete=no"' "$3" || return 1
+  grep -q 'elif \[\[ "\$sc_mark" == "\$SAMPLE" \]\]; then kc delete storageclass "\$OWN_STORAGE_CLASS"' "$2" || return 1
+  grep -q 'could not read it)"; rc=1; sc_mark=SKIP' "$2" || return 1
+  grep -q 'elif \[\[ "\$sc_mark" != SKIP \]\]; then skip "storageclass \$OWN_STORAGE_CLASS is not marked' "$2"
+}
+sc_files_ok "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" "$DIR/deploy/storage-class.yaml" || fail "setup.sh, clean.sh or deploy/storage-class.yaml do not choose, mark and remove the blueprint's StorageClass as documented"
+m="$(mutate "$DIR/scripts/setup.sh" '/^choose_storage_class$/d')" && { ! sc_files_ok "$m" "$DIR/scripts/clean.sh" "$DIR/deploy/storage-class.yaml" || fail "setup.sh StorageClass mutant not caught"; }
+for e in 's/\[\[ "\$sc_mark" == "\$SAMPLE" \]\]; then kc delete/[[ -n "$sc_mark" ]]; then kc delete/' 's/ sc_mark=SKIP; }/ }/' 's/elif \[\[ "\$sc_mark" != SKIP \]\]; then skip/elif false; then skip/'; do
+  m="$(mutate "$DIR/scripts/clean.sh" "$e")" || { fail "clean.sh StorageClass mutant $e is stale"; continue; }
+  ! sc_files_ok "$DIR/scripts/setup.sh" "$m" "$DIR/deploy/storage-class.yaml" || fail "clean.sh StorageClass mutant not caught: $e"
+done
+for e in '/tagSpecification_2/d' '/tagSpecification_1/d' '/managed-by: rex/d' 's/^provisioner:/  annotations: {storageclass.kubernetes.io\/is-default-class: "true"}\nprovisioner:/'; do
+  m="$(mutate "$DIR/deploy/storage-class.yaml" "$e")" || { fail "storage-class.yaml mutant $e is stale"; continue; }
+  ! sc_files_ok "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" "$m" || fail "storage-class.yaml mutant not caught: $e"
+done
 [[ $rc == 0 ]] && echo "OK: pod disks: guest disk sized by ephemeral-storage, /cache and /var/lib/docker on volumes of their own, sizes validated as whole Gi or Ti, defaults agree, StorageClass chosen and never changed"
 
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
