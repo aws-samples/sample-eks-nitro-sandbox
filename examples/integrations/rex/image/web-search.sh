@@ -6,11 +6,13 @@
 q="${1:-}"; n="${2:-5}"
 [ -n "$q" ] || { echo 'usage: web-search "<query>" [max results]' >&2; exit 2; }
 [ -n "${REX_SEARCH_URL:-}" ] || { echo "web-search: REX_SEARCH_URL is not set; the blueprint was set up with WEB_SEARCH=off" >&2; exit 1; }
-case "$n" in ''|*[!0-9]*) echo "web-search: max results must be a number" >&2; exit 2 ;; esac
+case "$n" in ''|*[!0-9]*) echo "web-search: max results must be a number from 1 to 25" >&2; exit 2 ;; esac
+[ "$n" -ge 1 ] && [ "$n" -le 25 ] || { echo "web-search: max results must be a number from 1 to 25" >&2; exit 2; }
+[ "${#q}" -le 200 ] || { echo "web-search: the query is longer than 200 characters" >&2; exit 2; }
 body="$(jq -nc --arg q "$q" --argjson n "$n" \
   '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "web-search___WebSearch", arguments: {query: $q, maxResults: $n}}}')" || exit 1
 out="$(curl -sS -m 60 -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
-  -X POST --data "$body" "$REX_SEARCH_URL")" || { echo "web-search: the search proxy did not answer" >&2; exit 1; }
+  -X POST --data "$body" -- "$REX_SEARCH_URL")" || { echo "web-search: the search proxy did not answer" >&2; exit 1; }
 # The proxy answers as a server-sent event ("data: {json}") or as plain JSON.
 printf '%s\n' "$out" | sed -n 's/^data: //p;t;/^{/p' | jq -r '
   if .error then "web-search: \(.error.message)" | halt_error(1)

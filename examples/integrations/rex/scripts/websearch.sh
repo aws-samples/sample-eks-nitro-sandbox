@@ -90,6 +90,10 @@ ws_up() {
   fi
   ws_wait "gateway $id" READY ws_agentcore get-gateway --gateway-identifier "$id" --query status --output text
   WS_GATEWAY_ARN="$(ws_agentcore get-gateway --gateway-identifier "$id" --query gatewayArn --output text)"
+  # The trust policy named every gateway of the account while the role was made first; now it names this one only.
+  sed "s|gateway/\*|gateway/$id|" "$TMP_DIR/websearch-gateway-trust.json" >"$TMP_DIR/websearch-gateway-trust-exact.json" &&
+    aws iam update-assume-role-policy --role-name "$WS_GW_ROLE" --policy-document "file://$TMP_DIR/websearch-gateway-trust-exact.json" ||
+    die "could not limit the trust policy of role $WS_GW_ROLE to gateway $id"
   target="$(ws_agentcore list-gateway-targets --gateway-identifier "$id" --query "items[?name=='web-search'].targetId | [0]" --output text)" ||
     die "could not list the targets of gateway $id"
   if [[ "$target" == None ]]; then
@@ -180,7 +184,11 @@ ws_down() {
     read -r arn_role mark <<<"$found"
     if [[ "$arn_role" == "arn:aws:iam::$ACCOUNT_ID:role/$WS_PROXY_ROLE" && "$mark" == "$SAMPLE" ]]; then
       aws eks delete-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$a" >/dev/null &&
-        echo "  deleted Pod Identity association $a" || { ws_skip "association $a"; keep_proxy=1; }
+        echo "  deleted Pod Identity association $a" || { ws_skip "association $a"; keep_proxy=1; continue; }
+      # The role goes only once the association is confirmed gone.
+      for _ in $(seq 1 15); do aws_exists ResourceNotFoundException eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$a" >/dev/null || break; sleep 2; done
+      ! aws_exists ResourceNotFoundException eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" --association-id "$a" >/dev/null ||
+        { ws_skip "association $a is still being deleted"; keep_proxy=1; }
     else
       ws_skip "association $a points at $arn_role with ManagedBy=$mark, not this blueprint's; left as it is"; keep_proxy=1
     fi

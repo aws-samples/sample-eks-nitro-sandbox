@@ -923,12 +923,12 @@ ws_script_ok() {  # ws_script_ok <websearch.sh> <setup.sh> <clean.sh>
   grep -q 'require_mark "role \$role"' "$1" && grep -q 'require_mark "AgentCore gateway \$id"' "$1" && grep -q 'require_mark "Pod Identity association \$assoc"' "$1" &&
   awk '/ws_agentcore delete-gateway-target/{t=NR} /ws_agentcore delete-gateway --gateway-identifier/{g=NR} /aws eks delete-pod-identity-association/{a=NR} /ws_delete_role "\$WS_PROXY_ROLE"/{p=NR} /ws_delete_role "\$WS_GW_ROLE"/{r=NR} END{exit !(t && g && a && p && r && t < g && g < a && a < p && p < r)}' "$1" &&
   grep -q 'return "\$WS_BAD"' "$1" && grep -qF 'WS_CONNECTOR_REGIONS="us-west-2 eu-central-1 ap-southeast-1"' "$1" &&
-  grep -qF 'ws_delete_role "$WS_GW_ROLE" gateway $keep_gw' "$1" && grep -qF 'ws_delete_role "$WS_PROXY_ROLE" invoke-gateway $keep_proxy' "$1" && grep -q 'in .env to go without it' "$1" &&
+  grep -qF 'ws_delete_role "$WS_GW_ROLE" gateway $keep_gw' "$1" && grep -qF 'sed "s|gateway/\*|gateway/$id|"' "$1" && grep -qF 'is still being deleted"; keep_proxy=1' "$1" && grep -qF 'ws_delete_role "$WS_PROXY_ROLE" invoke-gateway $keep_proxy' "$1" && grep -q 'in .env to go without it' "$1" &&
   grep -qF 'rollout restart deployment/rex-search' "$2" && grep -qF 'WS_RESTART=1' "$1" &&
   awk '/^ws_up$/{u=NR} /hm_install "\$PLATFORM_RELEASE"/{h=NR} END{exit !(u && h && u < h)}' "$2" && grep -q 'ws_down || rc=1' "$3"
 }
 ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" || fail "websearch.sh, setup.sh or clean.sh: a web search resource is not marked ManagedBy=rex and auto-delete=no, is reused or deleted without the mark, is made after the proxy release, is deleted out of order (target, gateway, association, roles), or a skipped step does not fail the clean up"
-for e in '/--tags ManagedBy/s/auto-delete=no/auto-delete=yes/' 's/require_mark "AgentCore gateway \$id" "\$mark"/true/' 's/require_mark "role \$role"/true "role"/' 's/^  ws_delete_role "\$WS_GW_ROLE" gateway \$keep_gw/  ws_delete_role "$WS_GW_ROLE" gateway 0/' 's/return "\$WS_BAD"/return 0/' \
+for e in '/^  sed "s|gateway\//d' '/is still being deleted"; keep_proxy=1/s/keep_proxy=1/true/' '/--tags ManagedBy/s/auto-delete=no/auto-delete=yes/' 's/require_mark "AgentCore gateway \$id" "\$mark"/true/' 's/require_mark "role \$role"/true "role"/' 's/^  ws_delete_role "\$WS_GW_ROLE" gateway \$keep_gw/  ws_delete_role "$WS_GW_ROLE" gateway 0/' 's/return "\$WS_BAD"/return 0/' \
     's/^WS_CONNECTOR_REGIONS=.*/WS_CONNECTOR_REGIONS="$AWS_REGION"/'; do
   m="$(mutate "$wsh" "$e")" || { fail "websearch.sh mutant $e is stale"; continue; }
   ! ws_script_ok "$m" "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" || fail "websearch.sh mutant not caught: $e"
@@ -989,6 +989,9 @@ ws_entries_ok() {  # ws_entries_ok <rex-websearch.sh>
   ws_run "$1" "$u" || return 1; [[ "$(cat "$wsr/home/.codex/config.toml")" == $'model = "m"\n# >>> rex-pod-websearch: x' ]] || return 1
   printf 'model = "m"\n# <<< rex-pod-websearch <<<\n' >"$wsr/home/.codex/config.toml"
   ws_run "$1" "$u" || return 1; [[ "$(cat "$wsr/home/.codex/config.toml")" == $'model = "m"\n# <<< rex-pod-websearch <<<' ]] || return 1
+  # a Codex file with a multi-line string is left as it is, even when the string holds a marker-like line
+  printf 'note = """\n# >>> rex-pod-websearch: x\n# <<< rex-pod-websearch <<<\n"""\n' >"$wsr/home/.codex/config.toml"; local ml; ml="$(cat "$wsr/home/.codex/config.toml")"
+  ws_run "$1" "$u" || return 1; [[ "$(cat "$wsr/home/.codex/config.toml")" == "$ml" ]] || return 1
   # a value that is not a rex-search address writes nothing
   wsr="$scratch/wsx.$RANDOM"; mkdir -p "$wsr/cl"; echo '{}' >"$wsr/cl/.claude.json"
   ws_run "$1" "$other"; [[ "$(cat "$wsr/cl/.claude.json")" == '{}' && ! -e "$wsr/cl/settings.json" ]]
@@ -1025,10 +1028,13 @@ ws_helper_ok() {  # ws_helper_ok <web-search.sh>
   printf 'data: {"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"denied"}]}}\n' >"$r/reply"
   out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 2>&1)" && return 1; grep -q 'web-search: denied' <<<"$out" || return 1
   out="$(env -u REX_SEARCH_URL PATH="$r/bin:$PATH" sh "$1" q 2>&1)" && return 1; grep -q 'REX_SEARCH_URL is not set' <<<"$out" || return 1
-  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 'x;y' 2>&1)" && return 1; grep -q 'must be a number' <<<"$out"
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 'x;y' 2>&1)" && return 1; grep -q 'must be a number' <<<"$out" || return 1
+  for n in 0 26; do out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q "$n" 2>&1)" && return 1; grep -q 'from 1 to 25' <<<"$out" || return 1; done
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" "$(printf 'x%.0s' $(seq 1 201))" 2>&1)" && return 1; grep -q 'longer than 200' <<<"$out" || return 1
+  grep -q -- '-- http://s/mcp' "$r/args"
 }
 ws_helper_ok "$DIR/image/web-search.sh" || fail "web-search.sh does not post one tools/call for web-search___WebSearch to REX_SEARCH_URL, print the results, stop on an error, or stop with no URL"
-for e in 's/web-search___WebSearch/web-search/' 's/maxResults: \$n/maxResults: 5/' 's/\[ -n "\${REX_SEARCH_URL:-}" \] || //' 's/elif .result.isError then.*$/elif false then "x" | halt_error(1)/' "s/\\\\[0:300\\]/.[0:3]/" 's/\*\[!0-9\]\*) echo "web-search: max results must be a number" >&2; exit 2 ;;/*) ;;/'; do
+for e in 's/web-search___WebSearch/web-search/' 's/maxResults: \$n/maxResults: 5/' 's/\[ -n "\${REX_SEARCH_URL:-}" \] || //' 's/elif .result.isError then.*$/elif false then "x" | halt_error(1)/' "s/\\\\[0:300\\]/.[0:3]/" '/^\[ "\$n" -ge 1 \]/d' '/^\[ "\${#q}" -le 200 \]/d' 's/--data "\$body" -- "\$REX_SEARCH_URL"/--data "$body" "$REX_SEARCH_URL"/'; do
   m="$(mutate "$DIR/image/web-search.sh" "$e")" || { fail "web-search.sh mutant $e is stale"; continue; }
   ! ws_helper_ok "$m" || fail "web-search.sh mutant not caught: $e"
 done

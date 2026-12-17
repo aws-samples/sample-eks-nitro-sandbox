@@ -106,13 +106,13 @@ if [[ -f "$codex_cfg" ]]; then
         want="$rest$sep# >>> rex-pod-websearch: web search through the blueprint's search proxy; written again at every start, edit outside these lines >>>"$'\n'"[mcp_servers.websearch]"$'\n'"url = \"$URL\""$'\n'"# <<< rex-pod-websearch <<<"$'\n'
       fi
     fi
-    # A file with a NUL byte (bash would drop it), or with an unclosed multi-line string, is left as it is.
+    # A file with a NUL byte (bash would drop it), or with a multi-line string (a marker-like line inside one is not ours), is left as it is.
     if [[ "$want" != "$cur" ]]; then
-      if [[ "$(LC_ALL=C; echo ${#cur})" == "$(wc -c <"$codex_cfg")" && $(( $(grep -o '"""' <<<"$rest" | wc -l) % 2 )) == 0 && $(( $(grep -o "'''" <<<"$rest" | wc -l) % 2 )) == 0 ]]; then
+      if [[ "$(LC_ALL=C; echo ${#cur})" == "$(wc -c <"$codex_cfg")" && "$cur" != *'"""'* && "$cur" != *"'''"* ]]; then
         tmp="$(mktemp "$codex_cfg.XXXXXX")" && chmod --reference="$codex_cfg" "$tmp" 2>/dev/null &&
           printf '%s' "$want" >"$tmp" && mv "$tmp" "$codex_cfg" && log "updated the web search table in $codex_cfg" || { rm -f "${tmp:-}"; log "could not edit $codex_cfg"; }
       else
-        log "$codex_cfg has a NUL byte or an unclosed multi-line string; left as it is"
+        log "$codex_cfg has a NUL byte or a multi-line string; left as it is"
       fi
     fi
   else
