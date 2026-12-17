@@ -197,7 +197,7 @@ Docker's volume holds images and the build cache, the large one.
 
 **Building this blueprint's image in the pod.** A `docker build` of the whole image (every tool in `mise.toml`) in a developer's terminal, with the
 `dind` sidecar, finishes at the default sizes. Its disk use on `/var/lib/docker` rose steadily to 18.8 GB (17.9 GiB) at the end,
-with the 11.2 GB image unpacked and the same layers in the build cache, so the default 40Gi leaves about 2.2 times that. The build took about 18 minutes
+with `docker system df` showing the image at 11.2 GB and the build cache at 11.2 GB (they share their layers), so the default 40Gi leaves about 2.2 times that. The build took about 18 minutes
 from an empty cache. A build after a change adds its new layers to the first build's image and cache, so
 prune first (`docker builder prune -af`). With a `POD_DOCKER_DISK` under about 20Gi a build of the whole image does not fit: build it on your
 own machine with `./scripts/build-image.sh`, which is the normal way, and use the pod for small images.
@@ -215,6 +215,40 @@ docker system df                       # Docker's images and build cache
 `/var/lib/docker` is inside the `dind` container, so `docker system df` is the view from the terminal. At 90%:
 `docker builder prune -af` and `docker image prune -a` for Docker, `mise prune` and `uv cache clean` for `/cache`.
 The guest's own disk (`/tmp`, the home folder) is cleared by deleting what the developer put there.
+
+### AWS and EKS tools
+
+The same file pins 21 tools for Kubernetes, GitOps, AWS, Terraform and CloudFormation, so a developer can use them without
+installing anything (x86_64 only for now): `kubectl`, `helm`, `kustomize`, `kubectx`, `kubens`, `kubelogin` (the
+[int128/kubelogin](https://github.com/int128/kubelogin) OIDC plugin, not the Azure one), `k9s`, `kubebuilder`, `argocd`, `flux`, `eksctl`,
+`aws-iam-authenticator`, the AWS CLI v2 (`aws --version` prints `aws-cli/2`; the `awscli` package on PyPI is the old v1 line) and the AWS SAM CLI (`sam`),
+`terraform`, `tflint`, `terraform-docs`, `pre-commit`, `cfn-lint`, `cfn` (the CloudFormation CLI) and `checkov`. The apt package
+`bind9-dnsutils` adds `dig` and `nslookup`.
+
+- **How they are pinned and checked.** Eighteen are native binaries or Python launchers that mise installs from a release at an exact version
+  (mise's `aqua` backend checks the checksum where the registry has one). Three come from PyPI, through mise's `pypi:` backend, the image's Python and `uv`:
+  `cfn-lint`, `cloudformation-cli` and `checkov`. They are pinned to an exact version, and nothing checks their package hashes: `checkov` has no Linux
+  x86-64 asset in the `aqua` registry, `cfn-lint` has only a PyPI backend, and `cloudformation-cli` is not in the mise registry. The image build stops
+  when `mise ls --missing` lists anything, prints the `kubectl`, `helm` and `terraform` versions, and stops if `aws` is not v2.
+- **No `tfenv`.** mise pins `terraform`, and `tfenv` would put a second `terraform` wrapper on `PATH`.
+- **`cfn` writes `rpdk.log`** into the folder you run it from, so run it from a folder you do not mind. On Python 3.15 it also prints `SyntaxWarning` lines on stderr.
+- **`kubectl`** supports a cluster within one minor version of its own. Change the pin in `mise.toml` for an older cluster.
+
+Where each tool keeps its state, measured on the running pod (each tool run in a new Rex session, then the files it wrote listed), and what comes back
+after `suspend.sh` and `resume.sh` or `stop.sh` and `start.sh`, which both replace the pod:
+
+| Tool | State | Where | After a new pod |
+|---|---|---|---|
+| `kubectl`, `kubectx`, `kubens`, `k9s`, `kubelogin` | kubeconfig | `~/.kube/config` | Gone: `~/.kube` is on the pod's local disk |
+| `aws`, `sam`, `eksctl` | profiles and the SSO cache | `~/.aws/` | Gone, for the same reason |
+| `helm` | repositories, registry login | `~/.config/helm/`, `~/.local/share/helm/` | Gone |
+| `helm` | chart and index cache | `/cache/xdg/helm/` (`XDG_CACHE_HOME`) | Gone (local disk) |
+| `terraform` | providers | `.terraform/` in the project folder; no plugin cache folder is set | Stays when the project is under `/workspace` |
+| `pre-commit` | hook environments | `/cache/xdg/pre-commit/` | Gone (local disk): the first run in a new pod fetches the hooks again |
+| `pip`, `uv` | wheels the PyPI tools' installs use | `/cache/pip`, `/cache/uv` | Gone |
+
+What stays is what [What persists and what does not](#what-persists-and-what-does-not) lists, and everything under `/workspace`. To keep a
+kubeconfig or an AWS profile across a suspend, put it under `/workspace` and point `KUBECONFIG` (or the AWS CLI's config-file setting) at it; nothing in the image does that.
 
 ### Rex state on local disk, saved at shutdown
 
@@ -519,7 +553,7 @@ GPT models the table maps to. A model that is not in the table is not in the pol
 association, and the pod does not mount a service account token
 (`automountServiceAccountToken: false`), so it has no `/var/run/secrets` and none of the
 `AWS_CONTAINER_*` variables through which EKS Pod Identity hands a role's credentials to a pod.
-The image has no `aws` command. `setup.sh` stops if `rex` has an association that is not the
+The image has the `aws` command, and the pod gives it no credentials. `setup.sh` stops if `rex` has an association that is not the
 blueprint's.
 
 Claude Code, OpenCode, Pi and Oh My Pi send a placeholder key (`ANTHROPIC_AUTH_TOKEN=not-a-key`
@@ -936,7 +970,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | [agentgateway](https://agentgateway.dev/) CRDs and controller | v1.8.1 (on the cluster, reused as it is) |
 | Base image | `ubuntu:24.04` (24.04.5), pinned by digest, from the ECR Public mirror |
 
-The languages, build tools and coding CLIs are in [`image/mise.toml`](image/mise.toml); here is its `[tools]` table:
+The languages, build tools and coding CLIs are in [`image/mise.toml`](image/mise.toml); here is an excerpt of its `[tools]` table (the full file also pins `gh`):
 
 ```toml
 [tools]
@@ -966,6 +1000,30 @@ pi = "1.9.0"
 # Search tools the coding CLIs call
 ripgrep = "16.0.0"
 fd = "10.5.2"
+
+# AWS and EKS IaC tools: Kubernetes, GitOps, AWS, Terraform and CloudFormation (x86_64 only, for now)
+kubectl = "1.38.0"
+helm = "4.3.3"
+kustomize = "5.8.3"
+kubectx = "0.11.0"
+kubens = "0.11.0"
+kubelogin = "1.36.5"   # int128/kubelogin, the OIDC plugin (kubectl oidc-login)
+k9s = "0.60.0"
+kubebuilder = "4.16.0"
+argocd = "3.6.7"
+flux2 = "2.10.2"
+eksctl = "0.234.0"
+aws-iam-authenticator = "0.7.25"
+"aqua:aws/aws-cli" = "2.44.3"   # AWS CLI v2; the PyPI awscli package is the old v1 line
+"aqua:aws/aws-sam-cli" = "1.175.0"
+terraform = "1.17.3"   # tfenv is not installed: mise pins terraform
+tflint = "0.66.0"
+terraform-docs = "0.25.1"
+pre-commit = "4.7.0"   # a Python launcher
+# PyPI tools at an exact version, installed on the image's Python
+"pypi:cfn-lint" = "1.63.0"
+"pypi:cloudformation-cli" = "0.2.41"
+"pypi:checkov" = "3.4.15"
 ```
 
 ## Files
@@ -973,7 +1031,7 @@ fd = "10.5.2"
 | File | What it is |
 |---|---|
 | [`image/Dockerfile`](image/Dockerfile) | The developer's image: mise and every tool in `mise.toml`, Rex, sshd, Kiro CLI, the Docker CLI |
-| [`image/mise.toml`](image/mise.toml) | The mise version file: languages, build tools, Claude Code, Codex, OpenCode, Pi, Oh My Pi, Playwright |
+| [`image/mise.toml`](image/mise.toml) | The mise version file: languages, build tools, Claude Code, Codex, OpenCode, Pi, Oh My Pi, Playwright, the AWS and EKS tools |
 | [`image/init.lua`](image/init.lua) | Rex's resume rules, which bring each coding CLI back after a stop and start |
 | [`image/entrypoint.sh`](image/entrypoint.sh) | Restores the Rex state, points each CLI at the gateway, starts sshd and Rex, and saves the state on SIGTERM |
 | [`image/rex-pkgs.sh`](image/rex-pkgs.sh) | `/usr/local/bin/rex-pkgs`: lists the apt packages and mise tools a developer added, to hand to the admin |

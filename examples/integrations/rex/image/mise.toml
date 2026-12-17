@@ -38,6 +38,33 @@ gh = "2.107.0"
 ripgrep = "16.0.0"
 fd = "10.5.2"
 
+# AWS and EKS IaC tools: Kubernetes, GitOps, AWS, Terraform and CloudFormation (x86_64 only, for now)
+# Native binaries (checked by mise's aqua backend or the release's own checksums)
+kubectl = "1.38.0"
+helm = "4.3.3"
+kustomize = "5.8.3"
+kubectx = "0.11.0"
+kubens = "0.11.0"
+kubelogin = "1.36.5"   # int128/kubelogin, the OIDC plugin (kubectl oidc-login)
+k9s = "0.60.0"
+kubebuilder = "4.16.0"
+argocd = "3.6.7"
+flux2 = "2.10.2"
+eksctl = "0.234.0"
+aws-iam-authenticator = "0.7.25"
+"aqua:aws/aws-cli" = "2.44.3"   # AWS CLI v2; the PyPI awscli package is the old v1 line
+"aqua:aws/aws-sam-cli" = "1.175.0"
+terraform = "1.17.3"   # tfenv is not installed: mise pins terraform
+tflint = "0.66.0"
+terraform-docs = "0.25.1"
+pre-commit = "4.7.0"   # a Python launcher
+# Python tools from PyPI at an exact version (uv installs them on the image's Python; the version is pinned here, the
+# package's hashes are not checked by mise). checkov has no Linux x86-64 asset in aqua, cfn-lint only a PyPI backend,
+# and cloudformation-cli (the cfn command) is not in the mise registry.
+"pypi:cfn-lint" = "1.63.0"
+"pypi:cloudformation-cli" = "0.2.41"
+"pypi:checkov" = "3.4.15"
+
 [settings]
 # Rust: the toolchain and its rustup proxies live in the image, read-only. CARGO_HOME (the crate
 # registry and git checkouts) stays a local cache: the Dockerfile sets MISE_CARGO_HOME=/cache/cargo after the
