@@ -487,7 +487,7 @@ GPT models the table maps to. A model that is not in the table is not in the pol
 association, and the pod does not mount a service account token
 (`automountServiceAccountToken: false`), so it has no `/var/run/secrets` and none of the
 `AWS_CONTAINER_*` variables through which EKS Pod Identity hands a role's credentials to a pod.
-The image has no `aws` command. `setup.sh` stops if `rex` has an association that is not the
+The image has the `aws` command, and the pod gives it no credentials. `setup.sh` stops if `rex` has an association that is not the
 blueprint's.
 
 Claude Code, OpenCode, Pi and Oh My Pi send a placeholder key (`ANTHROPIC_AUTH_TOKEN=not-a-key`
@@ -904,7 +904,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | [agentgateway](https://agentgateway.dev/) CRDs and controller | v1.8.1 (on the cluster, reused as it is) |
 | Base image | `ubuntu:24.04` (24.04.5), pinned by digest, from the ECR Public mirror |
 
-The languages, build tools and coding CLIs are in [`image/mise.toml`](image/mise.toml); here is its `[tools]` table:
+The languages, build tools and coding CLIs are in [`image/mise.toml`](image/mise.toml); here is an excerpt of its `[tools]` table (the full file also pins `gh`):
 
 ```toml
 [tools]

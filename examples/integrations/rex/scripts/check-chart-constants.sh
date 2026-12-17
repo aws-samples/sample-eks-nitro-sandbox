@@ -1051,7 +1051,7 @@ done
 iac_keys=(kubectl helm kustomize kubectx kubens kubelogin k9s kubebuilder argocd flux2 eksctl aws-iam-authenticator '"aqua:aws/aws-cli"' '"aqua:aws/aws-sam-cli"' terraform tflint terraform-docs pre-commit '"pypi:cfn-lint"' '"pypi:cloudformation-cli"' '"pypi:checkov"')
 iac_ok() {  # iac_ok <Dockerfile> <mise.toml>
   local k
-  for k in "${iac_keys[@]}"; do grep -qE "^$k = \"[0-9]+\.[0-9]+\.[0-9]+\"" "$2" || return 1; done
+  for k in "${iac_keys[@]}"; do grep -qE "^$k = \"[0-9]+\.[0-9]+\.[0-9]+\"( |$)" "$2" || return 1; done
   [[ "$(grep -cE '^(kubectl|helm|kustomize|kubectx|kubens|kubelogin|k9s|kubebuilder|argocd|flux2|eksctl|aws-iam-authenticator|terraform|tflint|terraform-docs|pre-commit|"aqua:aws/aws-cli"|"aqua:aws/aws-sam-cli"|"pypi:cfn-lint"|"pypi:cloudformation-cli"|"pypi:checkov") = ' "$2")" == 21 ]] &&
   ! sed 's/#.*//' "$2" | grep -qi 'tfenv\|awscli' &&
   grep -qE ' sudo bind9-dnsutils; \\$' "$1" &&
@@ -1063,6 +1063,7 @@ for k in "${iac_keys[@]}"; do
   m="$(mutate "$ml" "s#^$k = \"[0-9.]*\"#$k = \"latest\"#")" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: $k not pinned"; }
 done
 m="$(mutate "$ml" 's/^"aqua:aws\/aws-cli"/"pypi:awscli"/')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: AWS CLI from PyPI"; }
+m="$(mutate "$ml" 's#^kubectl = "\([0-9.]*\)"#kubectl = "\1latest"#')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: a suffix after the version"; }
 m="$(mutate "$ml" 's/^terraform = /tfenv = /')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: tfenv instead of terraform"; }
 for e in 's# sudo bind9-dnsutils; # sudo; #' "s#aws --version | grep -q '^aws-cli/2'#aws --version#" 's#kubectl version --client; ##'; do
   m="$(mutate "$df" "$e")" || { fail "iac mutant $e is stale"; continue; }
