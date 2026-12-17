@@ -14,7 +14,9 @@ body="$(jq -nc --arg q "$q" --argjson n "$n" \
 out="$(curl -sS -m 60 -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
   -X POST --data "$body" -- "$REX_SEARCH_URL")" || { echo "web-search: the search proxy did not answer" >&2; exit 1; }
 # The proxy answers as a server-sent event ("data: {json}") or as plain JSON.
-printf '%s\n' "$out" | sed -n 's/^data: //p;t;/^{/p' | jq -r '
+json="$(printf '%s\n' "$out" | sed -n 's/^data: *//p;t;/^{/p')"
+[ -n "$json" ] || { echo "web-search: the search proxy sent no result" >&2; exit 1; }
+printf '%s\n' "$json" | jq -r '
   if .error then "web-search: \(.error.message)" | halt_error(1)
   elif .result.isError then "web-search: \(.result.content[0].text)" | halt_error(1)
   else (.result.content[0].text | fromjson | .results[]? | "- \(.title)\n  \(.url)\n  \((.text // "") | gsub("\\s+"; " ") | .[0:300])") end'

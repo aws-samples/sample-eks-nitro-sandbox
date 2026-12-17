@@ -69,10 +69,13 @@ ws_up() {
   [[ " $WS_CONNECTOR_REGIONS " == *" $AWS_REGION "* ]] ||
     die "the Web Search connector is in $WS_CONNECTOR_REGIONS, not $AWS_REGION. Set WEB_SEARCH=off in .env to go without it"
   local id arn target rc try
+  # An existing gateway is found first, so a reused role keeps the trust policy that names that gateway only. A new role
+  # names every gateway of the account until the gateway exists and its id is known.
+  id="$(ws_gateway_id)"
   render "$SAMPLE_DIR/deploy/websearch-gateway-trust.json" >"$TMP_DIR/websearch-gateway-trust.json"
+  [[ "$id" == None ]] || sed -i "s|gateway/\*|gateway/$id|" "$TMP_DIR/websearch-gateway-trust.json"
   render "$SAMPLE_DIR/deploy/websearch-gateway-policy.json" >"$TMP_DIR/websearch-gateway-policy.json"
   ws_role "$WS_GW_ROLE" "$TMP_DIR/websearch-gateway-trust.json" gateway "$TMP_DIR/websearch-gateway-policy.json"
-  id="$(ws_gateway_id)"
   if [[ "$id" == None ]]; then
     # A new role can take a few seconds to be usable by the AgentCore service; a refusal is tried again.
     for try in 1 2 3 4 5; do
@@ -91,7 +94,7 @@ ws_up() {
   ws_wait "gateway $id" READY ws_agentcore get-gateway --gateway-identifier "$id" --query status --output text
   WS_GATEWAY_ARN="$(ws_agentcore get-gateway --gateway-identifier "$id" --query gatewayArn --output text)"
   # The trust policy named every gateway of the account while the role was made first; now it names this one only.
-  sed "s|gateway/\*|gateway/$id|" "$TMP_DIR/websearch-gateway-trust.json" >"$TMP_DIR/websearch-gateway-trust-exact.json" &&
+  render "$SAMPLE_DIR/deploy/websearch-gateway-trust.json" | sed "s|gateway/\*|gateway/$id|" >"$TMP_DIR/websearch-gateway-trust-exact.json" &&
     aws iam update-assume-role-policy --role-name "$WS_GW_ROLE" --policy-document "file://$TMP_DIR/websearch-gateway-trust-exact.json" ||
     die "could not limit the trust policy of role $WS_GW_ROLE to gateway $id"
   target="$(ws_agentcore list-gateway-targets --gateway-identifier "$id" --query "items[?name=='web-search'].targetId | [0]" --output text)" ||
