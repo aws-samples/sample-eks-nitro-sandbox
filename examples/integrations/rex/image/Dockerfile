@@ -59,11 +59,11 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
 # System packages: sshd and the ssh client, git, a C toolchain for native modules and Rust crates,
-# tini as PID 1, sudo for the developer (the sudoers file is below), and what the tools below need to unpack.
+# tini as PID 1, sudo for the developer (the sudoers file is below), dig and nslookup (bind9-dnsutils), and what the tools below need to unpack.
 RUN apt-get update; \
     apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg git openssh-server openssh-client tini procps less vim-tiny \
-      build-essential pkg-config libssl-dev unzip xz-utils zstd jq tmux locales sudo; \
+      build-essential pkg-config libssl-dev unzip xz-utils zstd jq tmux locales sudo bind9-dnsutils; \
     rm -rf /var/lib/apt/lists/*
 
 # Docker CLI and Buildx from Docker's own packages. No daemon here: it runs in the dind sidecar and is
@@ -136,6 +136,7 @@ RUN mkdir -p /cache; \
     echo "$s  $(mise which omp)" | sha256sum -c -; omp --version; \
     case "$TARGETARCH" in amd64) s=$BUN_SHA256_AMD64 ;; arm64) s=$BUN_SHA256_ARM64 ;; esac; \
     echo "$s  $(mise which bun)" | sha256sum -c -; bun --version; pnpm --version; yarn --version; gh --version; \
+    kubectl version --client; helm version --short; terraform version; aws --version | grep -q '^aws-cli/2'; \
     # omp reports its resume command with the path it finds itself at on PATH. /opt/rex/shims comes
     # first on PATH, so the path is this link, whatever the version: init.lua's rule names it.
     mkdir -p /opt/rex/shims; ln -s "$(mise which omp)" /opt/rex/shims/omp; \

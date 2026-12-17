@@ -777,7 +777,7 @@ ubuntu_ok() {  # ubuntu_ok <Dockerfile>
   grep -qF 'https://download.docker.com/linux/ubuntu/gpg' "$1" && grep -qF 'linux/ubuntu noble stable' "$1" &&
   [[ "$(grep -cF '~ubuntu.24.04~noble"' "$1")" == 2 ]] &&
   grep -qF 'apt-get install -y --no-install-recommends libgtk-3-0t64;' "$1" &&
-  grep -qE 'jq tmux locales sudo; \\$' "$1" &&
+  grep -qE 'jq tmux locales sudo bind9-dnsutils; \\$' "$1" &&
   grep -qE '^RUN \{ getent passwd 1000 \|\| true; \} \| cut -d: -f1 \| xargs -r -n1 userdel -r; \{ getent group 1000 \|\| true; \} \| cut -d: -f1 \| xargs -r -n1 groupdel; \\$' "$1" &&
   awk '/xargs -r -n1 userdel -r/{u=NR} /groupadd -g 1000 rex/{g=NR} END{exit !(g && u < g)}' "$1" &&
   grep -qF "echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c" "$1" &&
@@ -786,7 +786,7 @@ ubuntu_ok() {  # ubuntu_ok <Dockerfile>
 ubuntu_ok "$df" || fail "the image is not Ubuntu 24.04 pinned by digest with Ubuntu's Docker repository and GTK package, the ubuntu user removed before rex, and a checked sudoers rule for rex"
 for e in 's#^FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:#FROM public.ecr.aws/ubuntu/ubuntu:24.04\n\# @sha256:#' 's#ubuntu/ubuntu:24.04@#ubuntu/ubuntu:latest@#' 's#@sha256:[0-9a-f]\{64\}$#@sha256:abc#' \
     's#linux/ubuntu noble stable#linux/debian bookworm stable#' 's#linux/ubuntu/gpg#linux/debian/gpg#' 's#~ubuntu.24.04~noble"; \\#~debian.12~bookworm"; \\#' 's#libgtk-3-0t64;#libgtk-3-0;#' \
-    's# locales sudo; # locales; #' 's#^RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { getent group 1000 || true; } | cut -d: -f1 | xargs -r -n1 groupdel; \\#RUN true; \\#' \
+    's# locales sudo bind9-dnsutils; # locales; #' 's#^RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { getent group 1000 || true; } | cut -d: -f1 | xargs -r -n1 groupdel; \\#RUN true; \\#' \
     's#NOPASSWD: ALL#ALL#' 's#; chmod 0440 /etc/sudoers.d/rex; visudo -c#; chmod 0440 /etc/sudoers.d/rex#' 's#^FROM \(.*\)$#FROM \1\nFROM scratch#' \
     's#^RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt#RUN true#' 's#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex#'; do
   m="$(mutate "$df" "$e")" || { fail "ubuntu mutant $e is stale"; continue; }
@@ -1043,6 +1043,33 @@ for e in 's/web-search___WebSearch/web-search/' 's/maxResults: \$n/maxResults: 5
   ! ws_helper_ok "$m" || fail "web-search.sh mutant not caught: $e"
 done
 [[ $rc == 0 ]] && echo "OK: web search: the search proxy and its IAM documents, the scripts' marks and order, the entries written, kept and removed, the skill and the helper"
+
+# 17. The AWS and EKS IaC tools: the 21 entries in mise.toml are each pinned to one version (aws-cli from the aqua backend, the
+# v2 line, not the PyPI v1 package; the three Python tools from PyPI), tfenv is not installed (mise pins terraform), dig and
+# nslookup come from bind9-dnsutils, and the image build prints the versions of kubectl, helm and terraform and stops when
+# the AWS CLI is not v2. Each condition also runs on a copy with one mistake put in, which must fail.
+iac_keys=(kubectl helm kustomize kubectx kubens kubelogin k9s kubebuilder argocd flux2 eksctl aws-iam-authenticator '"aqua:aws/aws-cli"' '"aqua:aws/aws-sam-cli"' terraform tflint terraform-docs pre-commit '"pypi:cfn-lint"' '"pypi:cloudformation-cli"' '"pypi:checkov"')
+iac_ok() {  # iac_ok <Dockerfile> <mise.toml>
+  local k
+  for k in "${iac_keys[@]}"; do grep -qE "^$k = \"[0-9]+\.[0-9]+\.[0-9]+\"( |$)" "$2" || return 1; done
+  [[ "$(grep -cE '^(kubectl|helm|kustomize|kubectx|kubens|kubelogin|k9s|kubebuilder|argocd|flux2|eksctl|aws-iam-authenticator|terraform|tflint|terraform-docs|pre-commit|"aqua:aws/aws-cli"|"aqua:aws/aws-sam-cli"|"pypi:cfn-lint"|"pypi:cloudformation-cli"|"pypi:checkov") = ' "$2")" == 21 ]] &&
+  ! sed 's/#.*//' "$2" | grep -qi 'tfenv\|awscli' &&
+  grep -qE ' sudo bind9-dnsutils; \\$' "$1" &&
+  grep -qF "aws --version | grep -q '^aws-cli/2'" "$1" && grep -qF 'kubectl version --client; helm version --short; terraform version;' "$1"
+}
+iac_ok "$df" "$ml" || fail "mise.toml does not pin the 21 AWS and EKS IaC tools (one version each, AWS CLI v2 from aqua), or the Dockerfile lacks bind9-dnsutils or the AWS CLI v2 check"
+for k in "${iac_keys[@]}"; do
+  m="$(mutate "$ml" "\\#^$k = #d")" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: $k removed from mise.toml"; }
+  m="$(mutate "$ml" "s#^$k = \"[0-9.]*\"#$k = \"latest\"#")" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: $k not pinned"; }
+done
+m="$(mutate "$ml" 's/^"aqua:aws\/aws-cli"/"pypi:awscli"/')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: AWS CLI from PyPI"; }
+m="$(mutate "$ml" 's#^kubectl = "\([0-9.]*\)"#kubectl = "\1latest"#')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: a suffix after the version"; }
+m="$(mutate "$ml" 's/^terraform = /tfenv = /')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: tfenv instead of terraform"; }
+for e in 's# sudo bind9-dnsutils; # sudo; #' "s#aws --version | grep -q '^aws-cli/2'#aws --version#" 's#kubectl version --client; ##'; do
+  m="$(mutate "$df" "$e")" || { fail "iac mutant $e is stale"; continue; }
+  ! iac_ok "$m" "$ml" || fail "iac mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: AWS and EKS IaC tools: 21 pinned mise entries, AWS CLI v2, no tfenv, dig and nslookup from bind9-dnsutils"
 
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc
