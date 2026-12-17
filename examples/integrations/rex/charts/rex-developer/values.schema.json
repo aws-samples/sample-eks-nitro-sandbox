@@ -132,6 +132,15 @@
     "suspended": {
       "type": "boolean"
     },
+    "webSearch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
     "podAnnotations": {
       "type": "object",
       "additionalProperties": {

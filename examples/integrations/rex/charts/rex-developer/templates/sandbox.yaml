@@ -81,6 +81,11 @@ spec:
             - {name: ANTHROPIC_BASE_URL, value: "http://rex-gateway.{{ .Release.Namespace }}.svc.cluster.local"}  # Claude Code, Anthropic Messages API
             - {name: ANTHROPIC_MODEL, value: {{ .Values.defaultModel | quote }}}   # the session's starting model
             - {name: CODEX_MODEL, value: {{ .Values.codexModel | quote }}}         # Codex, OpenAI Responses API
+            {{- if .Values.webSearch.enabled }}
+            # Web search for the six CLIs: the blueprint's search proxy (rex-search, a ClusterIP Service), which holds the
+            # AWS role. image/rex-websearch.sh writes each CLI's entry for it at start.
+            - {name: REX_SEARCH_URL, value: "http://rex-search.{{ .Release.Namespace }}.svc.cluster.local/mcp"}
+            {{- end }}
           ports:
             - {name: ssh, containerPort: 2222}
           # The developer runs as uid 1000 and may use sudo (image/Dockerfile, /etc/sudoers.d/rex) so that

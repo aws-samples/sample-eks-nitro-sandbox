@@ -858,5 +858,191 @@ for e in 's#comm -13 "\$base"#comm -12 "$base"#' 's#t = (\$0 ~ /\^\\\[tools\\\]\
 done
 [[ $rc == 0 ]] && echo "OK: Ubuntu 24.04 pinned by digest with the ubuntu user removed and a checked sudoers rule for rex; the rex container escalates, has a writable root and the six measured capabilities only; the developer's mise installs go to local disk with their config on S3 Files, beside the image's read-only tools"
 
+# 21. Web search for the six CLIs through the blueprint's search proxy. The platform chart makes Gateway rex-search (its own proxy, a
+# ClusterIP Service, listener for HTTPRoute only) with a backend that signs for AgentCore, only when webSearch.enabled; the developer chart
+# sets REX_SEARCH_URL only then. rex-websearch.sh writes each CLI's entry on a scratch HOME: Claude Code, OpenCode, Oh My Pi and Kiro CLI a
+# JSON entry, Codex a marked TOML table, Pi a skill; a second start changes nothing, a developer's own entry, edited skill or file that is not
+# JSON stays, and web search off removes only what the script wrote. The two IAM documents name only the actions the page shows.
+ws_chart_ok() {  # ws_chart_ok <platform chart folder>
+  local on off
+  on="$(helm template p "$1" --set webSearch.enabled=true --set webSearch.gatewayId=rex-web-search-abc 2>&1)" || return 1
+  off="$(helm template p "$1" 2>&1)" || return 1
+  ! grep -q 'rex-search' <<<"$off" && ! grep -q 'AgentgatewayBackend' <<<"$off" &&
+  grep -q '^  name: rex-search$' <<<"$on" && [[ "$(grep -c '^kind: Gateway$' <<<"$on")" == 2 ]] &&
+  [[ "$(awk '/^kind: AgentgatewayParameters$/{f=1} f&&/name: rex-search/{g=1} g&&/type: ClusterIP/{print "x"; exit}' <<<"$on")" == x ]] &&
+  grep -q 'host: rex-web-search-abc.gateway.bedrock-agentcore.us-west-2.amazonaws.com' <<<"$on" &&
+  grep -q 'prefixMode: Never' <<<"$on" && grep -q 'sessionRouting: Stateless' <<<"$on" && grep -q 'serviceName: bedrock-agentcore' <<<"$on" &&
+  grep -q 'path: /mcp' <<<"$on" && grep -q 'value: /mcp' <<<"$on" && grep -q 'kind: HTTPRoute' <<<"$on" &&
+  ! grep -qE 'type: (LoadBalancer|NodePort)|kind: Ingress' <<<"$on" &&
+  ! helm template p "$1" --set webSearch.enabled=true >/dev/null 2>&1
+}
+ws_chart_ok "$DIR/charts/rex-platform" || fail "the rex-platform chart does not make the search proxy (ClusterIP, HTTPRoute listener, stateless MCP backend with SigV4 for bedrock-agentcore) only when webSearch.enabled, or accepts it without a gateway id"
+for e in 's/type: ClusterIP/type: LoadBalancer/' 's/prefixMode: Never/prefixMode: Always/' 's/sessionRouting: Stateless/sessionRouting: Stateful/' 's/serviceName: bedrock-agentcore/serviceName: bedrock/' \
+    's/^{{- if .Values.webSearch.enabled }}$/{{- if true }}/' 's/^{{- if not (regexMatch .*$/{{- if false }}/' 's/value: \/mcp/value: \/other/' 's/kind: HTTPRoute$/kind: GRPCRoute/'; do
+  c="$scratch/wschart.$RANDOM"; cp -r "$DIR/charts/rex-platform" "$c"; sed -i "$e" "$c/templates/websearch.yaml"
+  cmp -s "$c/templates/websearch.yaml" "$DIR/charts/rex-platform/templates/websearch.yaml" && { fail "web search chart mutant $e is stale"; continue; }
+  ! ws_chart_ok "$c" || fail "web search chart mutant not caught: $e"
+done
+ws_dev_ok() {  # ws_dev_ok <developer chart folder>
+  local on off
+  on="$(helm template dev1 "$1" -f "$1/ci/lint-values.yaml" --set webSearch.enabled=true 2>&1)" || return 1
+  off="$(helm template dev1 "$1" -f "$1/ci/lint-values.yaml" 2>&1)" || return 1
+  grep -qF 'name: REX_SEARCH_URL, value: "http://rex-search.default.svc.cluster.local/mcp"' <<<"$on" && ! grep -q 'REX_SEARCH_URL' <<<"$off" &&
+  ! helm template dev1 "$1" -f "$1/ci/lint-values.yaml" --set webSearch.enabled=yes >/dev/null 2>&1
+}
+ws_dev_ok "$DIR/charts/rex-developer" || fail "the developer chart does not set REX_SEARCH_URL (the rex-search Service) only when webSearch.enabled"
+for e in 's/{{- if .Values.webSearch.enabled }}/{{- if true }}/' 's/rex-search\./rex-gateway./'; do
+  c="$scratch/wsdev.$RANDOM"; cp -r "$DIR/charts/rex-developer" "$c"; sed -i "$e" "$c/templates/sandbox.yaml"
+  cmp -s "$c/templates/sandbox.yaml" "$DIR/charts/rex-developer/templates/sandbox.yaml" && { fail "web search developer chart mutant $e is stale"; continue; }
+  ! ws_dev_ok "$c" || fail "web search developer chart mutant not caught: $e"
+done
+# The IAM documents: the proxy's role may invoke one gateway and nothing else; the gateway's role, its own account's gateways and the one search tool.
+ws_iam_ok() {  # ws_iam_ok <proxy policy> <gateway policy> <gateway trust>
+  [[ "$(jq -c '[.Statement[] | [.Action, .Resource]]' "$1")" == '[["bedrock-agentcore:InvokeGateway","<WS_GATEWAY_ARN>"]]' ]] &&
+  [[ "$(jq -c '[.Statement[] | [.Action, .Resource]]' "$2")" == '[["bedrock-agentcore:InvokeGateway","arn:aws:bedrock-agentcore:<AWS_REGION>:<ACCOUNT_ID>:gateway/*"],["bedrock-agentcore:InvokeWebSearch","arn:aws:bedrock-agentcore:<AWS_REGION>:aws:tool/web-search.v1"]]' ]] &&
+  [[ "$(jq -c '.Statement[0] | [.Principal.Service, .Condition.StringEquals["aws:SourceAccount"], .Condition.ArnLike["aws:SourceArn"]]' "$3")" == '["bedrock-agentcore.amazonaws.com","<ACCOUNT_ID>","arn:aws:bedrock-agentcore:<AWS_REGION>:<ACCOUNT_ID>:gateway/*"]' ]]
+}
+ws_iam_ok "$DIR/deploy/websearch-proxy-policy.json" "$DIR/deploy/websearch-gateway-policy.json" "$DIR/deploy/websearch-gateway-trust.json" ||
+  fail "the web search IAM documents are not: proxy role InvokeGateway on the one gateway; gateway role InvokeGateway on the account's gateways and InvokeWebSearch on the tool; trust limited to this account's gateways"
+for e in 's/"bedrock-agentcore:InvokeGateway"/["bedrock-agentcore:InvokeGateway", "bedrock-agentcore:*"]/' 's/<WS_GATEWAY_ARN>/*/'; do
+  m="$(mutate "$DIR/deploy/websearch-proxy-policy.json" "$e")" || { fail "web search policy mutant $e is stale"; continue; }
+  ! ws_iam_ok "$m" "$DIR/deploy/websearch-gateway-policy.json" "$DIR/deploy/websearch-gateway-trust.json" || fail "web search policy mutant not caught: $e"
+done
+for e in 's/"bedrock-agentcore:InvokeWebSearch"/["bedrock-agentcore:InvokeWebSearch", "bedrock-agentcore:*"]/' 's/tool\/web-search.v1/tool\/*/' 's/gateway\/\*/*/'; do
+  m="$(mutate "$DIR/deploy/websearch-gateway-policy.json" "$e")" || { fail "web search gateway policy mutant $e is stale"; continue; }
+  ! ws_iam_ok "$DIR/deploy/websearch-proxy-policy.json" "$m" "$DIR/deploy/websearch-gateway-trust.json" || fail "web search gateway policy mutant not caught: $e"
+done
+for e in 's/"aws:SourceAccount": "<ACCOUNT_ID>"/"aws:SourceAccount": "x"/' 's/"ArnLike": {"aws:SourceArn": "[^"]*"}/"ArnLike": {}/'; do
+  m="$(mutate "$DIR/deploy/websearch-gateway-trust.json" "$e")" || { fail "web search trust mutant $e is stale"; continue; }
+  ! ws_iam_ok "$DIR/deploy/websearch-proxy-policy.json" "$DIR/deploy/websearch-gateway-policy.json" "$m" || fail "web search trust mutant not caught: $e"
+done
+# The scripts: every AWS resource is marked, the target goes before the gateway and the association before the roles, and a skipped step fails the clean up.
+wsh="$DIR/scripts/websearch.sh"
+ws_script_ok() {  # ws_script_ok <websearch.sh> <setup.sh> <clean.sh>
+  [[ "$(grep -c 'ManagedBy=\(\$SAMPLE\|"\$SAMPLE"\),auto-delete=no\|Key=ManagedBy,Value="\$SAMPLE" Key=auto-delete,Value=no' "$1")" == 3 ]] &&
+  grep -q 'require_mark "role \$role"' "$1" && grep -q 'require_mark "AgentCore gateway \$id"' "$1" && grep -q 'require_mark "Pod Identity association \$assoc"' "$1" &&
+  awk '/ws_agentcore delete-gateway-target/{t=NR} /ws_agentcore delete-gateway --gateway-identifier/{g=NR} /aws eks delete-pod-identity-association/{a=NR} /ws_delete_role "\$WS_PROXY_ROLE"/{p=NR} /ws_delete_role "\$WS_GW_ROLE"/{r=NR} END{exit !(t && g && a && p && r && t < g && g < a && a < p && p < r)}' "$1" &&
+  grep -q 'return "\$WS_BAD"' "$1" && grep -qF 'WS_CONNECTOR_REGIONS="us-west-2 eu-central-1 ap-southeast-1"' "$1" &&
+  grep -qF 'ws_delete_role "$WS_GW_ROLE" gateway $keep_gw' "$1" && grep -qF '| sed "s|gateway/\*|gateway/$id|" >"$TMP_DIR/websearch-gateway-trust-exact' "$1" && grep -qF '[[ "$id" == None ]] || sed -i "s|gateway/\*|gateway/$id|"' "$1" && grep -qF 'is still being deleted"; keep_proxy=1' "$1" && grep -qF 'ws_delete_role "$WS_PROXY_ROLE" invoke-gateway $keep_proxy' "$1" && grep -q 'in .env to go without it' "$1" &&
+  grep -qF 'rollout restart deployment/rex-search' "$2" && grep -qF 'WS_RESTART=1' "$1" &&
+  awk '/^ws_up$/{u=NR} /hm_install "\$PLATFORM_RELEASE"/{h=NR} END{exit !(u && h && u < h)}' "$2" && grep -q 'ws_down || rc=1' "$3"
+}
+ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" || fail "websearch.sh, setup.sh or clean.sh: a web search resource is not marked ManagedBy=rex and auto-delete=no, is reused or deleted without the mark, is made after the proxy release, is deleted out of order (target, gateway, association, roles), or a skipped step does not fail the clean up"
+for e in 's#| sed "s|gateway/[^|]*|gateway/$id|" >"$TMP_DIR/websearch-gateway-trust-exact#| cat >"$TMP_DIR/websearch-gateway-trust-exact#' '/^  \[\[ "\$id" == None \]\] || sed -i/d' '/is still being deleted"; keep_proxy=1/s/keep_proxy=1/true/' '/--tags ManagedBy/s/auto-delete=no/auto-delete=yes/' 's/require_mark "AgentCore gateway \$id" "\$mark"/true/' 's/require_mark "role \$role"/true "role"/' 's/^  ws_delete_role "\$WS_GW_ROLE" gateway \$keep_gw/  ws_delete_role "$WS_GW_ROLE" gateway 0/' 's/return "\$WS_BAD"/return 0/' \
+    's/^WS_CONNECTOR_REGIONS=.*/WS_CONNECTOR_REGIONS="$AWS_REGION"/'; do
+  m="$(mutate "$wsh" "$e")" || { fail "websearch.sh mutant $e is stale"; continue; }
+  ! ws_script_ok "$m" "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" || fail "websearch.sh mutant not caught: $e"
+done
+for e in '/rollout restart deployment\/rex-search/d' 's/^ws_up$/true/' 's/^ws_up$/ws_up; true/;/hm_install "\$PLATFORM_RELEASE"/{h;d};$G'; do
+  m="$(mutate "$DIR/scripts/setup.sh" "$e")" || { fail "setup.sh web search mutant $e is stale"; continue; }
+  ! ws_script_ok "$wsh" "$m" "$DIR/scripts/clean.sh" || fail "setup.sh web search mutant not caught: $e"
+done
+m="$(mutate "$DIR/scripts/clean.sh" 's/^ws_down || rc=1/ws_down/')" && { ! ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$m" || fail "clean.sh web search mutant not caught: the result of ws_down is dropped"; } || fail "clean.sh web search mutant is stale"
+# rex-websearch.sh on a scratch HOME.
+wsk="$scratch/wsk"; mkdir -p "$wsk/web-search"   # the image's skills folder: the Dockerfile renames skill-body.md to SKILL.md
+cp "$DIR/image/websearch-skills/web-search/skill-body.md" "$wsk/web-search/SKILL.md"; cp "$DIR/image/websearch-skills/VERSION" "$wsk/VERSION"
+ws_run() {  # ws_run <script> <REX_SEARCH_URL>
+  ( cd "$scratch" && HOME="$wsr/home" CLAUDE_CONFIG_DIR="$wsr/cl" KEEP="$wsr/keep" SK="$wsk" REX_SEARCH_URL="$2" bash "$1" >/dev/null 2>&1 )
+}
+ws_sum() { find "$wsr" -type f -not -name '*.lock' -printf '%P %m\n' | sort | xargs -I{} sh -c 'echo "{}"; cat "$1/$(echo "{}" | cut -d" " -f1)"' _ "$wsr" 2>/dev/null | sha256sum; }
+ws_entries_ok() {  # ws_entries_ok <rex-websearch.sh>
+  local u=http://rex-search.rex.svc.cluster.local/mcp other=http://example.com/mcp
+  wsr="$scratch/wsr.$RANDOM"; mkdir -p "$wsr/home/.codex" "$wsr/home/.config/opencode" "$wsr/cl" "$wsr/keep/omp/agent"
+  echo '{"hasCompletedOnboarding": true}' >"$wsr/cl/.claude.json"; echo '{"model": "x"}' >"$wsr/home/.config/opencode/opencode.json"
+  printf 'model = "m"\n[tools]\nweb_search = false\n' >"$wsr/home/.codex/config.toml"
+  ws_run "$1" "$u" || return 1
+  [[ "$(jq -c '.mcpServers.websearch' "$wsr/cl/.claude.json")" == "{\"type\":\"http\",\"url\":\"$u\"}" && "$(jq -c .permissions.deny "$wsr/cl/settings.json")" == '["WebSearch"]' &&
+     "$(jq -c '[.mcp.websearch, .websearch, .model]' "$wsr/home/.config/opencode/opencode.json")" == "[{\"type\":\"remote\",\"url\":\"$u\",\"enabled\":true},false,\"x\"]" &&
+     "$(jq -c '.mcpServers.websearch' "$wsr/keep/omp/agent/mcp.json")" == "{\"type\":\"http\",\"url\":\"$u\"}" &&
+     ! -e "$wsr/home/.kiro/settings/mcp.json" &&
+     "$(grep -c '^\[mcp_servers.websearch\]$' "$wsr/home/.codex/config.toml")" == 1 ]] && grep -qx "url = \"$u\"" "$wsr/home/.codex/config.toml" && [[
+     "$(head -3 "$wsr/home/.codex/config.toml")" == $'model = "m"\n[tools]\nweb_search = false' && -z "$(sed -n 4p "$wsr/home/.codex/config.toml")" && "$(sed -n 5p "$wsr/home/.codex/config.toml")" == '# >>> rex-pod-websearch:'* &&
+     "$(cut -d' ' -f1 "$wsr/home/.pi/agent/skills/web-search/.rex-image-skill")" == "$(cat "$DIR/image/websearch-skills/VERSION")" ]] || return 1
+  local s1; s1="$(ws_sum)"; ws_run "$1" "$u" || return 1; [[ "$(ws_sum)" == "$s1" ]] || return 1       # a second start changes nothing
+  ws_run "$1" "${u/rex/dev2}" || return 1; ws_run "$1" "${u/rex./rex-b.}"                               # another namespace replaces our entries only
+  [[ "$(jq -r '.mcpServers.websearch.url' "$wsr/cl/.claude.json")" == "http://rex-search.rex-b.svc.cluster.local/mcp" && "$(grep -c '^url = ' "$wsr/home/.codex/config.toml")" == 1 ]] || return 1
+  ws_run "$1" "$u" || return 1
+  # off: our entries go, the developer's other settings stay
+  ws_run "$1" "" || return 1
+  [[ "$(jq -c '.mcpServers' "$wsr/cl/.claude.json")" == '{}' && "$(jq -c 'has("mcp") and (.mcp | has("websearch"))' "$wsr/home/.config/opencode/opencode.json")" == false &&
+     "$(jq -c '.mcpServers' "$wsr/keep/omp/agent/mcp.json")" == '{}' ]] && ! grep -q 'mcp_servers' "$wsr/home/.codex/config.toml" && [[ ! -e "$wsr/home/.pi/agent/skills/web-search" ]] || return 1
+  # the developer's own entries, a skill with no marker and an edited skill, a file that is not JSON, and their own Codex table: all stay, on and off
+  wsr="$scratch/wsd.$RANDOM"; mkdir -p "$wsr/home/.codex" "$wsr/home/.config/opencode" "$wsr/home/.pi/agent/skills/web-search" "$wsr/cl" "$wsr/keep/omp/agent"
+  echo "{\"mcpServers\": {\"websearch\": {\"type\": \"http\", \"url\": \"$other\"}}}" >"$wsr/cl/.claude.json"
+  echo "{\"mcp\": {\"websearch\": {\"type\": \"remote\", \"url\": \"$other\"}}, \"websearch\": true}" >"$wsr/home/.config/opencode/opencode.json"
+  echo 'not json' >"$wsr/keep/omp/agent/mcp.json"
+  printf '[mcp_servers.websearch]\nurl = "%s"\n' "$other" >"$wsr/home/.codex/config.toml"; echo mine >"$wsr/home/.pi/agent/skills/web-search/SKILL.md"
+  ws_run "$1" "$u" || return 1
+  [[ "$(jq -r '.mcpServers.websearch.url' "$wsr/cl/.claude.json")" == "$other" && "$(jq -r '.mcp.websearch.url, .websearch' "$wsr/home/.config/opencode/opencode.json" | tr '\n' ' ')" == "$other true " &&
+     "$(cat "$wsr/keep/omp/agent/mcp.json")" == 'not json' &&
+     "$(cat "$wsr/home/.codex/config.toml")" == "$(printf '[mcp_servers.websearch]\nurl = "%s"' "$other")" && "$(cat "$wsr/home/.pi/agent/skills/web-search/SKILL.md")" == mine ]] || return 1
+  ws_run "$1" "" || return 1
+  [[ "$(jq -r '.mcpServers.websearch.url' "$wsr/cl/.claude.json")" == "$other" && "$(cat "$wsr/keep/omp/agent/mcp.json")" == 'not json' &&
+     "$(cat "$wsr/home/.pi/agent/skills/web-search/SKILL.md")" == mine ]] || return 1
+  # an installed skill the developer then edited stays, on and off
+  rm -r "$wsr/home/.pi/agent/skills/web-search"; ws_run "$1" "$u" || return 1; echo edited >>"$wsr/home/.pi/agent/skills/web-search/SKILL.md"
+  local ed; ed="$(cat "$wsr/home/.pi/agent/skills/web-search/SKILL.md")"; ws_run "$1" "" || return 1
+  [[ "$(cat "$wsr/home/.pi/agent/skills/web-search/SKILL.md")" == "$ed" ]] || return 1
+  # a Codex file with one marker line and no other is left as it is
+  wsr="$scratch/wsm.$RANDOM"; mkdir -p "$wsr/home/.codex" "$wsr/cl"; echo '{}' >"$wsr/cl/.claude.json"
+  printf 'model = "m"\n# >>> rex-pod-websearch: x\n' >"$wsr/home/.codex/config.toml"
+  ws_run "$1" "$u" || return 1; [[ "$(cat "$wsr/home/.codex/config.toml")" == $'model = "m"\n# >>> rex-pod-websearch: x' ]] || return 1
+  printf 'model = "m"\n# <<< rex-pod-websearch <<<\n' >"$wsr/home/.codex/config.toml"
+  ws_run "$1" "$u" || return 1; [[ "$(cat "$wsr/home/.codex/config.toml")" == $'model = "m"\n# <<< rex-pod-websearch <<<' ]] || return 1
+  # a Codex file with a multi-line string is left as it is, even when the string holds a marker-like line
+  printf 'note = """\n# >>> rex-pod-websearch: x\n# <<< rex-pod-websearch <<<\n"""\n' >"$wsr/home/.codex/config.toml"; local ml; ml="$(cat "$wsr/home/.codex/config.toml")"
+  ws_run "$1" "$u" || return 1; [[ "$(cat "$wsr/home/.codex/config.toml")" == "$ml" ]] || return 1
+  # a value that is not a rex-search address writes nothing
+  wsr="$scratch/wsx.$RANDOM"; mkdir -p "$wsr/cl"; echo '{}' >"$wsr/cl/.claude.json"
+  ws_run "$1" "$other"; [[ "$(cat "$wsr/cl/.claude.json")" == '{}' && ! -e "$wsr/cl/settings.json" ]]
+}
+ws_entries_ok "$DIR/image/rex-websearch.sh" || fail "rex-websearch.sh does not write the six CLIs' web search entries, changes something on a second start, changes a developer's own entry, skill or file, or does not remove only its own when web search is off"
+for e in 's/elif \$cur == null or \$ours then setpath(\$p; \$w)/elif true then setpath($p; $w)/' 's/| if \$w == null then (if \$ours then delpaths(\[\$p\]) else . end)/| if $w == null then delpaths([$p])/' \
+    's/^\[\[ -z "\$URL" || "\$URL" =~ \$OURS \]\] || /true || /' "s/^OURS='.*/OURS='.'/" 's/jq .\.websearch = false. "\$oc_real"/jq . "$oc_real"/' \
+    's/ and (has("websearch") | not)//' 's/\[\[ -n "\$mark" \&\& "\${mark#\* }" == "\$(skill_hash "\$to")" \]\] \&\& rm -rf/[[ -n "$mark" ]] \&\& rm -rf/' \
+   's/if grep -q .\^\[\[:space:\]\]\*\\\[mcp_servers\\\.websearch\[\]\.\]. <<<"\$rest"; then/if false; then/' \
+    's#\*\$.\\n\\n.) sep= ;;#*) sep= ;;#' 's#"\$s" == "\$e" \&\& "\$s" -le 1#"$s" -le 1#' '/^  entry "\$cl\/.claude.json" /d'; do
+  m="$(mutate "$DIR/image/rex-websearch.sh" "$e")" || { fail "rex-websearch.sh mutant $e is stale"; continue; }
+  ! ws_entries_ok "$m" || fail "rex-websearch.sh mutant not caught: $e"
+done
+# The wiring: the image carries the script, the helper and the skill; the entrypoint runs the script after the CLIs' own configuration and the browser tools.
+ws_wire_ok() {  # ws_wire_ok <Dockerfile> <entrypoint>
+  grep -q '^COPY --chmod=0755 rex-websearch.sh /opt/rex/$' "$1" && grep -q '^COPY --chmod=0755 web-search.sh /usr/local/bin/web-search$' "$1" &&
+  grep -q '^COPY websearch-skills/ /opt/rex/websearch-skills/$' "$1" && grep -q 'mv /opt/rex/websearch-skills/web-search/skill-body.md /opt/rex/websearch-skills/web-search/SKILL.md' "$1" && grep -qF "printf 'web_search:\\n  enabled: false\\n' >>\"\$PI_CONFIG_FILES\"" "$2" &&
+  awk '/^\/opt\/rex\/rex-browser.sh$/{b=NR} /^\/opt\/rex\/rex-websearch.sh$/{w=NR} /^\/usr\/sbin\/sshd /{s=NR} END{exit !(b && w && s && b < w && w < s)}' "$2"
+}
+ws_wire_ok "$df" "$ep" || fail "the image does not carry rex-websearch.sh, web-search and the web-search skill, or the entrypoint does not run rex-websearch.sh after rex-browser.sh and before sshd"
+for e in '/^COPY --chmod=0755 rex-websearch.sh/d' '/^COPY --chmod=0755 web-search.sh/d' '/^COPY websearch-skills\//d' 's#web-search/skill-body.md /opt#web-search/skill.md /opt#'; do
+  m="$(mutate "$df" "$e")" || { fail "web search image mutant $e is stale"; continue; }
+  ! ws_wire_ok "$m" "$ep" || fail "web search image mutant not caught: $e"
+done
+m="$(mutate "$ep" "/^\[\[ -z \"\${REX_SEARCH_URL:-}\" \]\] || printf 'web_search/d")" && { ! ws_wire_ok "$df" "$m" || fail "web search entrypoint mutant not caught: omp's own search stays on"; } || fail "web search omp mutant is stale"
+m="$(mutate "$ep" '/^\/opt\/rex\/rex-websearch.sh$/d')" && { ! ws_wire_ok "$df" "$m" || fail "web search entrypoint mutant not caught: the script is not run"; } || fail "web search entrypoint mutant is stale"
+# web-search with a stub curl: one tools/call to REX_SEARCH_URL, results as text, an error is an error, and no URL is a clear stop.
+ws_helper_ok() {  # ws_helper_ok <web-search.sh>
+  local r="$scratch/wsh.$RANDOM" out; mkdir -p "$r/bin"
+  printf '#!/bin/sh\ncat "%s/reply"\necho "$*" >"%s/args"\n' "$r" "$r" >"$r/bin/curl"; chmod +x "$r/bin/curl"
+  printf 'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"results\\":[{\\"title\\":\\"T1\\",\\"url\\":\\"https://x.test/1\\",\\"text\\":\\"a\\\\nb\\"}]}"}]}}\n' >"$r/reply"
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" "q one" 3 2>&1)" || return 1
+  [[ "$out" == $'- T1\n  https://x.test/1\n  a b' ]] && grep -q 'web-search___WebSearch' "$r/args" && grep -q '"maxResults":3' "$r/args" && grep -q 'http://s/mcp' "$r/args" || return 1
+  printf 'data: {"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"denied"}]}}\n' >"$r/reply"
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 2>&1)" && return 1; grep -q 'web-search: denied' <<<"$out" || return 1
+  out="$(env -u REX_SEARCH_URL PATH="$r/bin:$PATH" sh "$1" q 2>&1)" && return 1; grep -q 'REX_SEARCH_URL is not set' <<<"$out" || return 1
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 'x;y' 2>&1)" && return 1; grep -q 'must be a number' <<<"$out" || return 1
+  for n in 0 26; do out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q "$n" 2>&1)" && return 1; grep -q 'from 1 to 25' <<<"$out" || return 1; done
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" "$(printf 'x%.0s' $(seq 1 201))" 2>&1)" && return 1; grep -q 'longer than 200' <<<"$out" || return 1
+  grep -q -- '-- http://s/mcp' "$r/args" || return 1
+  # a "data:" line with no space after the colon is read; an empty reply is an error, not zero results
+  printf 'data:{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"results\\":[{\\"title\\":\\"T2\\",\\"url\\":\\"u\\"}]}"}]}}\n' >"$r/reply"
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 2>&1)" || return 1; grep -q '^- T2$' <<<"$out" || return 1
+  : >"$r/reply"; out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 2>&1)" && return 1; grep -q 'sent no result' <<<"$out"
+}
+ws_helper_ok "$DIR/image/web-search.sh" || fail "web-search.sh does not post one tools/call for web-search___WebSearch to REX_SEARCH_URL, print the results, stop on an error, or stop with no URL"
+for e in 's/web-search___WebSearch/web-search/' 's/maxResults: \$n/maxResults: 5/' 's/\[ -n "\${REX_SEARCH_URL:-}" \] || //' 's/elif .result.isError then.*$/elif false then "x" | halt_error(1)/' "s/\\\\[0:300\\]/.[0:3]/" '/^\[ "\$n" -ge 1 \]/d' 's#data: \*//p#data: //p#' '/^\[ -n "\$json" \]/d' '/^\[ "\${#q}" -le 200 \]/d' 's/--data "\$body" -- "\$REX_SEARCH_URL"/--data "$body" "$REX_SEARCH_URL"/'; do
+  m="$(mutate "$DIR/image/web-search.sh" "$e")" || { fail "web-search.sh mutant $e is stale"; continue; }
+  ! ws_helper_ok "$m" || fail "web-search.sh mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: web search: the search proxy and its IAM documents, the scripts' marks and order, the entries written, kept and removed, the skill and the helper"
+
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc

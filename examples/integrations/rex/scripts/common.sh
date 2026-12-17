@@ -21,7 +21,8 @@ load_env() {
   : "${CLUSTER_NAME:=sandbox-demo}" "${AWS_REGION:=us-west-2}" "${NAMESPACE:=rex}" "${DEVELOPER:=dev1}"
   : "${DEFAULT_MODEL:=sonnet}" "${CODEX_MODEL:=gpt-5.6-terra}"
   : "${POD_CPU:=2}" "${POD_MEMORY:=8Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
-  : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}" "${EDNS_ROLE:=rex-external-dns-$CLUSTER_NAME}"
+  : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}" "${EDNS_ROLE:=rex-external-dns-$CLUSTER_NAME}" "${WEB_SEARCH:=on}"
+  [[ "$WEB_SEARCH" =~ ^(on|off)$ ]] || die "WEB_SEARCH '$WEB_SEARCH' is not on or off"
   [[ -z "${MODEL_ID:-}" ]] ||
     die "MODEL_ID is no longer used: the gateway maps model names (charts/rex-platform/values.yaml); set DEFAULT_MODEL to opus, sonnet or haiku"
   # The same rule as the developer chart's schema, so a bad name stops before anything is created.
@@ -139,7 +140,7 @@ require_mark() { [[ "$2" == "$SAMPLE" ]] || die "$1 exists and is not marked Man
 render() {
   sed -e "s|<NAMESPACE>|$NAMESPACE|g" -e "s|<AWS_REGION>|$AWS_REGION|g" -e "s|<DEVELOPER>|$DEVELOPER|g" \
       -e "s|<ACCOUNT_ID>|${ACCOUNT_ID:-}|g" -e "s|<DEFAULT_MODEL>|$DEFAULT_MODEL|g" -e "s|<CODEX_MODEL>|$CODEX_MODEL|g" \
-      -e "s|<GATEWAY_URL>|$GATEWAY_URL|g" \
+      -e "s|<GATEWAY_URL>|$GATEWAY_URL|g" -e "s|<WS_GATEWAY_ARN>|${WS_GATEWAY_ARN:-}|g" \
       -e "s|<CPU>|$POD_CPU|g" -e "s|<MEMORY>|$POD_MEMORY|g" -e "s|<IMAGE>|${IMAGE:-}|g" \
       -e "s|<S3F_FS_ID>|${S3F_FS_ID:-}|g" -e "s|<S3F_AP_ID>|${S3F_AP_ID:-}|g" "$1"
 }
@@ -327,9 +328,9 @@ write_values() {
   VALUES_FILE="$TMP_DIR/values-$DEVELOPER.json"
   jq -n --arg name "$DEVELOPER" --arg image "$img" --arg fs "$(state_get S3F_FS_ID)" --arg ap "$ap" \
     --arg cpu "$POD_CPU" --arg mem "$POD_MEMORY" --arg dm "$DEFAULT_MODEL" --arg cm "$CODEX_MODEL" \
-    --arg dom "$dom" --arg rng "$rng" \
+    --arg dom "$dom" --arg rng "$rng" --argjson ws "$([[ "$WEB_SEARCH" == on ]] && echo true || echo false)" \
     --argjson susp "$1" --rawfile keys "$SSH_PUBLIC_KEY_FILE" '
-    {name: $name, image: $image, suspended: $susp, defaultModel: $dm, codexModel: $cm,
+    {name: $name, image: $image, suspended: $susp, defaultModel: $dm, codexModel: $cm, webSearch: {enabled: $ws},
      expose: (if $dom == "" then {enabled: false} else {enabled: true, domain: $dom, sourceRanges: ($rng | split(","))} end),
      sshKeys: ($keys | split("\n") | map(select(length > 0))),
      s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem}}' >"$VALUES_FILE"
