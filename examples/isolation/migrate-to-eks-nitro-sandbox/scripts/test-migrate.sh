@@ -21,20 +21,25 @@ case "$*" in
   *"eks describe-nodegroup"*)
     if [ -n "${STUB_NODEGROUP_ERROR:-}" ]; then echo "$STUB_NODEGROUP_ERROR" >&2; exit 254; fi
     echo "$STUB_NODEGROUP_TAG" ;;
-  *"eks wait"*) exit "${STUB_WAIT_RC:-0}" ;;
+  *"eks wait"*)
+    if [ "${STUB_WAIT_RC:-0}" -ne 0 ]; then echo "wait failed" >&2; fi
+    exit "${STUB_WAIT_RC:-0}" ;;
 esac
 exit 0
 STUB
 
 cat >"$work/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
+echo "$*" >>"$STUB_LOG"
 case "$*" in
   *"config view"*) echo "$STUB_CONTEXT_SERVER" ;;
   *"get namespace"*)
     if [ -n "${STUB_NAMESPACE_FAIL:-}" ]; then echo "forbidden" >&2; exit 1; fi
     printf '%s' "$STUB_NAMESPACE_MARK" ;;
   *"get deployment tool-runner"*) printf 'gvisor' ;;
-  *"get nodes"*) echo "node/stub-node" ;;
+  *"get nodes"*)
+    if [ -n "${STUB_NODES_FAIL:-}" ]; then echo "connection refused" >&2; exit 1; fi
+    echo "node/stub-node" ;;
 esac
 exit 0
 STUB
@@ -51,7 +56,8 @@ check() {
   local name="$1" want_rc="$2" want_text="$3"
   shift 3
   local out rc=0
-  out="$(env PATH="$work/bin:$PATH" \
+  : >"$work/calls.log"
+  out="$(env PATH="$work/bin:$PATH" STUB_LOG="$work/calls.log" \
     STUB_API_ENDPOINT="https://api.example" STUB_CONTEXT_SERVER="https://api.example" \
     STUB_NAMESPACE_MARK="$mark" STUB_NODEGROUP_TAG="$mark" \
     "$@" "$here/migrate.sh" --cluster test --region us-west-2 ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1)" || rc=$?
@@ -82,9 +88,37 @@ check "node group tag: missing group is skipped" 0 "does not exist in cluster 't
 check "node group tag: other error is rejected" 1 "could not describe node group" \
   STUB_NODEGROUP_ERROR="An error occurred (AccessDeniedException) when calling DescribeNodegroup"
 
+# A dry run must change nothing: no cordon, and every patch and drain carries --dry-run=server.
+check "dry run: runs" 0 "done"
+bad="$(grep -E '(^| )(patch|drain|cordon) ' "$work/calls.log" | grep -v -e '--dry-run=server' || true)"
+cases=$((cases + 1))
+if [ -z "$bad" ] && grep -q ' patch ' "$work/calls.log" && grep -q '^drain ' "$work/calls.log" \
+  && ! grep -qE '(^| )cordon ' "$work/calls.log"; then
+  echo "ok   dry run: patch and drain carry --dry-run=server, no cordon"
+else
+  echo "FAIL dry run: a mutating kubectl call ran for real, or the calls were not made"
+  echo "$bad"
+  failures=$((failures + 1))
+fi
+cases=$((cases + 1))
+if grep -q -e '--force' "$work/calls.log"; then
+  echo "FAIL drain: --force was used"
+  failures=$((failures + 1))
+else
+  echo "ok   drain: --force is not used"
+fi
+check "node list: failed read is rejected" 1 "could not list the nodes of group" STUB_NODES_FAIL=1
+
 EXTRA_ARGS=(--node-group kata-qemu)
 check "wait: finished wait is accepted" 0 "done"
-check "wait: failed wait is rejected" 255 "3/3 cordon" STUB_WAIT_RC=255
+cases=$((cases + 1))
+if grep -q '^cordon ' "$work/calls.log" && grep -q 'rollout status' "$work/calls.log"; then
+  echo "ok   real run: waits for the rollout, then cordons"
+else
+  echo "FAIL real run: rollout status or cordon is missing"
+  failures=$((failures + 1))
+fi
+check "wait: failed wait is rejected" 255 "wait failed" STUB_WAIT_RC=255
 
 echo "$((cases - failures)) of $cases cases passed"
 [ "$failures" -eq 0 ]

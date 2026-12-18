@@ -777,8 +777,10 @@ sets. The sample adds no exception for the findings. Name the folders `app` and 
 `scripts/test-migrate.sh` runs the real `migrate.sh` with a stub `aws` and a stub `kubectl` first on
 `PATH`. It needs no cluster and no AWS account. For each check it runs one input that the check must
 accept and one that it must reject. The checks are the `kubectl` context, the namespace label, the node group
-tag and the wait for the deleted node group. The rejected inputs are another endpoint, a wrong label, a
-failed read, a wrong tag, a missing group, another error and a failed wait. Each stub fails only the call that its check makes, so the
+tag, the node list, the wait for the rollout and the wait for the deleted node group. The test also records
+every `kubectl` call. It checks that a dry run sends no `cordon` and that every `patch` and `drain` in it carries
+`--dry-run=server`, that `drain` never uses `--force`, and that a real run waits for the rollout. The rejected inputs are another endpoint, a wrong label, a
+failed read, a wrong tag, a missing group, another error, a failed node list and a failed wait. Each stub fails only the call that its check makes, so the
 script reaches that check. The test exits non-zero if one case fails:
 
 ```bash

@@ -126,7 +126,10 @@ for node_group in "${node_groups[@]}"; do
     echo "node group '$node_group' does not have the tag ManagedBy=$mark; stopping" >&2
     exit 1
   fi
-  nodes="$(kubectl get nodes -l "eks.amazonaws.com/nodegroup=$node_group" -o name)"
+  nodes="$(kubectl get nodes -l "eks.amazonaws.com/nodegroup=$node_group" -o name)" || {
+    echo "could not list the nodes of group '$node_group'; stopping" >&2
+    exit 1
+  }
   if [ -z "$nodes" ]; then
     echo "no node of group '$node_group' is in the cluster; nothing to cordon or drain"
   fi
