@@ -922,7 +922,7 @@ done
 # The scripts: every AWS resource is marked, the target goes before the gateway and the association before the roles, and a skipped step fails the clean up.
 wsh="$DIR/scripts/websearch.sh"
 ws_script_ok() {  # ws_script_ok <websearch.sh> <setup.sh> <clean.sh>
-  [[ "$(grep -c 'ManagedBy=\(\$SAMPLE\|"\$SAMPLE"\),auto-delete=no\|Key=ManagedBy,Value="\$SAMPLE" Key=auto-delete,Value=no' "$1")" == 3 ]] &&
+  [[ "$(grep -c -e '--tags "\$TAGS_MAP"' -e '--tags "\${TAGS_IAM\[@\]}"' "$1")" == 3 ]] &&
   grep -q 'require_mark "role \$role"' "$1" && grep -q 'require_mark "AgentCore gateway \$id"' "$1" && grep -q 'require_mark "Pod Identity association \$assoc"' "$1" &&
   awk '/ws_agentcore delete-gateway-target/{t=NR} /ws_agentcore delete-gateway --gateway-identifier/{g=NR} /aws eks delete-pod-identity-association/{a=NR} /ws_delete_role "\$WS_PROXY_ROLE"/{p=NR} /ws_delete_role "\$WS_GW_ROLE"/{r=NR} END{exit !(t && g && a && p && r && t < g && g < a && a < p && p < r)}' "$1" &&
   grep -q 'return "\$WS_BAD"' "$1" && grep -qF 'WS_CONNECTOR_REGIONS="us-west-2 eu-central-1 ap-southeast-1"' "$1" &&
@@ -931,7 +931,7 @@ ws_script_ok() {  # ws_script_ok <websearch.sh> <setup.sh> <clean.sh>
   awk '/^ws_up$/{u=NR} /hm_install "\$PLATFORM_RELEASE"/{h=NR} END{exit !(u && h && u < h)}' "$2" && grep -q 'ws_down || rc=1' "$3"
 }
 ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" || fail "websearch.sh, setup.sh or clean.sh: a web search resource is not marked ManagedBy=rex and auto-delete=no, is reused or deleted without the mark, is made after the proxy release, is deleted out of order (target, gateway, association, roles), or a skipped step does not fail the clean up"
-for e in 's#| sed "s|gateway/[^|]*|gateway/$id|" >"$TMP_DIR/websearch-gateway-trust-exact#| cat >"$TMP_DIR/websearch-gateway-trust-exact#' '/^  \[\[ "\$id" == None \]\] || sed -i/d' '/is still being deleted"; keep_proxy=1/s/keep_proxy=1/true/' '/--tags ManagedBy/s/auto-delete=no/auto-delete=yes/' 's/require_mark "AgentCore gateway \$id" "\$mark"/true/' 's/require_mark "role \$role"/true "role"/' 's/^  ws_delete_role "\$WS_GW_ROLE" gateway \$keep_gw/  ws_delete_role "$WS_GW_ROLE" gateway 0/' 's/return "\$WS_BAD"/return 0/' \
+for e in 's#| sed "s|gateway/[^|]*|gateway/$id|" >"$TMP_DIR/websearch-gateway-trust-exact#| cat >"$TMP_DIR/websearch-gateway-trust-exact#' '/^  \[\[ "\$id" == None \]\] || sed -i/d' '/is still being deleted"; keep_proxy=1/s/keep_proxy=1/true/' '/--tags "\$TAGS_MAP"/s/"\$TAGS_MAP"/ManagedBy=rex,auto-delete=no/' '/--tags "\${TAGS_IAM\[@\]}"/s/"\${TAGS_IAM\[@\]}"/Key=ManagedBy,Value=rex Key=auto-delete,Value=no/' 's/require_mark "AgentCore gateway \$id" "\$mark"/true/' 's/require_mark "role \$role"/true "role"/' 's/^  ws_delete_role "\$WS_GW_ROLE" gateway \$keep_gw/  ws_delete_role "$WS_GW_ROLE" gateway 0/' 's/return "\$WS_BAD"/return 0/' \
     's/^WS_CONNECTOR_REGIONS=.*/WS_CONNECTOR_REGIONS="$AWS_REGION"/'; do
   m="$(mutate "$wsh" "$e")" || { fail "websearch.sh mutant $e is stale"; continue; }
   ! ws_script_ok "$m" "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" || fail "websearch.sh mutant not caught: $e"
@@ -1131,18 +1131,21 @@ for e in 's/\^\[1-9\]\[0-9\]\*(Gi|Ti)\$/^[0-9]+(Gi|Ti|GB)$/' 's/for disk in POD_
 done
 # The StorageClass choice, with kc stubbed: one fitting default is used and nothing is created; otherwise the blueprint's own class,
 # created once when absent, reused when it carries its label, refused when it does not; STORAGE_CLASS must fit.
-sc_fit='{"metadata":{"name":"auto-ebs-sc","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"ebs.csi.eks.amazonaws.com","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer","parameters":{"type":"gp3","encrypted":"true"}}'
+sc_fit='{"metadata":{"name":"auto-ebs-sc","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"ebs.csi.eks.amazonaws.com","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer","parameters":{"type":"gp3","encrypted":"true","tagSpecification_1":"ManagedBy=rex","tagSpecification_2":"auto-delete=no"}}'
+sc_extra=auto-delete=no
 sc_run() {  # sc_run <common.sh> <jq edit of the fitting class> [extra items json] [STORAGE_CLASS]: prints "<chosen> <creates>"; fails when it stopped
   local cs items
   cs="$(place_common "$1")"
   items="[$(jq -c "$2" <<<"$sc_fit")${3:+,$3}]"
   printf '{"items":%s}\n' "$items" >"$scratch/sc.json"; : >"$scratch/sc.created"
-  ( source "$cs"; STATE_FILE="$scratch/sc.state"; : >"$STATE_FILE"; STORAGE_CLASS="${4:-}"
-    kc() { if [[ "$1 $2 $3" == "get storageclass -o" ]]; then cat "$scratch/sc.json"; elif [[ "$1" == create ]]; then echo created >>"$scratch/sc.created"; else return 1; fi; }
+  rm -f "$scratch/sc.manifest"
+  ( source "$cs"; STATE_FILE="$scratch/sc.state"; : >"$STATE_FILE"; STORAGE_CLASS="${4:-}"; KUBE_CONTEXT=stub
+    EXTRA_TAGS="$sc_extra"; build_tags; SAMPLE_DIR="$DIR"   # the tags of the run; sc_extra is set by the caller
+    kc() { if [[ "$1 $2 $3" == "get storageclass -o" ]]; then cat "$scratch/sc.json"; elif [[ "$1" == create ]]; then echo created >>"$scratch/sc.created"; cat >"$scratch/sc.manifest"; else return 1; fi; }
     choose_storage_class >/dev/null 2>"$scratch/sc.err" || exit 1
     echo "$(state_get STORAGE_CLASS) $(grep -c created "$scratch/sc.created" || true)" )
 }
-sc_own='{"metadata":{"name":"rex-gp3","labels":{"app.kubernetes.io/managed-by":"rex"}},"provisioner":"ebs.csi.eks.amazonaws.com","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer","parameters":{"type":"gp3","encrypted":"true"}}'
+sc_own='{"metadata":{"name":"rex-gp3","labels":{"app.kubernetes.io/managed-by":"rex"}},"provisioner":"ebs.csi.eks.amazonaws.com","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer","parameters":{"type":"gp3","encrypted":"true","tagSpecification_1":"ManagedBy=rex","tagSpecification_2":"auto-delete=no"}}'
 sc_ok() {  # sc_ok <common.sh>
   [[ "$(sc_run "$1" '.')" == "auto-ebs-sc 0" ]] || return 1
   for edit in '.reclaimPolicy="Retain"' '.volumeBindingMode="Immediate"' '.parameters.type="io2"' '.parameters.encrypted="false"' 'del(.parameters.encrypted)' \
@@ -1158,11 +1161,41 @@ sc_ok() {  # sc_ok <common.sh>
   sc_run "$1" '.' '' my-class >/dev/null && return 1                                                      # named by the reader, absent
   [[ "$(sc_run "$1" 'del(.metadata.annotations)' '' auto-ebs-sc)" == "auto-ebs-sc 0" ]] || return 1       # named by the reader, fits
   sc_run "$1" '.reclaimPolicy="Retain"' '' auto-ebs-sc >/dev/null && return 1                                # named by the reader, does not fit
+  # The tags: a class counts as a fit only when it carries ManagedBy=rex and every EXTRA_TAGS pair (more is fine for a default class).
+  for edit in 'del(.parameters.tagSpecification_2)' 'del(.parameters.tagSpecification_1)' '.parameters.tagSpecification_2="auto-delete=yes"' \
+      '.parameters.tagSpecification_1="ManagedBy=other"'; do
+    [[ "$(sc_run "$1" "$edit")" == "rex-gp3 1" ]] || return 1               # a default class without the tags: the blueprint's own class
+  done
+  [[ "$(sc_run "$1" '.parameters.tagSpecification_3="x=y"')" == "auto-ebs-sc 0" ]] || return 1                  # more tags than needed still fits
+  # the blueprint's own class must carry exactly the tags: fewer or more is refused, and the message says how to go on
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.parameters.tagSpecification_3="x=y"' <<<"$sc_own")" >/dev/null && return 1
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c 'del(.parameters.tagSpecification_2)' <<<"$sc_own")" >/dev/null && return 1
+  grep -qF 'delete storageclass rex-gp3' "$scratch/sc.err" || return 1
+  # named by the reader and lacking a tag: refused, and the message says which
+  sc_run "$1" 'del(.parameters.tagSpecification_2)' '' auto-ebs-sc >/dev/null && return 1
+  grep -qF 'auto-delete=no' "$scratch/sc.err" || return 1
+  [[ "$(sc_run "$1" '.' '' auto-ebs-sc)" == "auto-ebs-sc 0" ]] || return 1
+  # The created class carries ManagedBy=rex as tagSpecification_1 and each pair after it, in order.
+  [[ "$(sc_run "$1" 'del(.metadata.annotations)')" == "rex-gp3 1" ]] || return 1
+  grep -qF 'tagSpecification_1: "ManagedBy=rex"' "$scratch/sc.manifest" && grep -qF 'tagSpecification_2: "auto-delete=no"' "$scratch/sc.manifest" &&
+    ! grep -q 'tagSpecification_3\|EXTRA_TAG_SPECS' "$scratch/sc.manifest" || return 1
+  sc_extra="owner=team-a,cost-center=42"
+  [[ "$(sc_run "$1" '.')" == "rex-gp3 1" ]] || { sc_extra=auto-delete=no; return 1; }                           # the default class lacks them
+  grep -qF 'tagSpecification_2: "owner=team-a"' "$scratch/sc.manifest" && grep -qF 'tagSpecification_3: "cost-center=42"' "$scratch/sc.manifest" &&
+    ! grep -q 'auto-delete' "$scratch/sc.manifest" || { sc_extra=auto-delete=no; return 1; }
+  [[ "$(sc_run "$1" '.parameters.tagSpecification_2="owner=team-a" | .parameters.tagSpecification_3="cost-center=42"')" == "auto-ebs-sc 0" ]] || { sc_extra=auto-delete=no; return 1; }
+  sc_extra=""                                                                                                   # no extra tags: ManagedBy=rex alone
+  [[ "$(sc_run "$1" 'del(.parameters.tagSpecification_2)')" == "auto-ebs-sc 0" ]] || { sc_extra=auto-delete=no; return 1; }
+  [[ "$(sc_run "$1" 'del(.metadata.annotations)')" == "rex-gp3 1" ]] && ! grep -q 'tagSpecification_2' "$scratch/sc.manifest" || { sc_extra=auto-delete=no; return 1; }
+  sc_extra=auto-delete=no
   return 0
 }
 sc_ok "$DIR/scripts/common.sh" || fail "common.sh does not choose the StorageClass as documented (the one fitting default, else its own class, created once and only when marked)"
 for e in 's/ and .reclaimPolicy=="Delete"//' 's/ and .volumeBindingMode=="WaitForFirstConsumer"//' 's/ and (.parameters.encrypted=="true")//;s/\.volumeBindingMode=="WaitForFirstConsumer")/.volumeBindingMode=="WaitForFirstConsumer")/' \
-    's/ and ((.parameters.type \/\/ "gp3")=="gp3")//' 's/\[\[ "\$n" != 1 \]\]/[[ "$n" -lt 1 ]]/' 's/ == "\$SAMPLE" \]\] ||$/ != "" ]] ||/' 's/kc create -f/kc get -f/' 's/^          die "storageclass\/$pick is marked.*$/          true/'; do
+    's/ and ((.parameters.type \/\/ "gp3")=="gp3")//' 's/\[\[ "\$n" != 1 \]\]/[[ "$n" -lt 1 ]]/' 's/ == "\$SAMPLE" \]\] ||$/ != "" ]] ||/' 's/kc create -f/kc get -f/' 's/^          die "storageclass\/$pick is marked.*$/          true/' \
+    's/all(\$req\[\]; \. as \$r | any(\$t\[\]; \. == \$r))/true/' 's/ and (if \$exact then (\$t | sort) == (\$req | sort) else true end)//' \
+    's/\[\[ -z "\$missing" \]\] || die/true || die/' 's/for p in "\${TAG_PAIRS\[@\]:1}"/for p in/' 's/local line i=2 p/local line i=3 p/' \
+    's/\^tagSpecification_\[0-9\]+\$/^tagSpecification_1$/'; do
   m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "StorageClass mutant $e is stale"; continue; }
   ! sc_ok "$m" || fail "StorageClass mutant not caught: $e"
 done
@@ -1171,7 +1204,7 @@ done
 sc_files_ok() {  # sc_files_ok <setup.sh> <clean.sh> <storage-class.yaml>
   grep -q '^choose_storage_class$' "$1" || return 1
   ! grep -q 'is-default-class' "$3" || return 1
-  grep -q 'managed-by: rex' "$3" && grep -q 'tagSpecification_1: "ManagedBy=rex"' "$3" && grep -q 'tagSpecification_2: "auto-delete=no"' "$3" || return 1
+  grep -q 'managed-by: rex' "$3" && grep -q 'tagSpecification_1: "ManagedBy=rex"' "$3" && grep -q '# <EXTRA_TAG_SPECS>' "$3" && ! grep -q 'auto-delete' "$3" || return 1
   grep -q 'elif \[\[ "\$sc_mark" == "\$SAMPLE" \]\]; then kc delete storageclass "\$OWN_STORAGE_CLASS"' "$2" || return 1
   grep -q 'could not read it)"; rc=1; sc_mark=SKIP' "$2" || return 1
   grep -q 'elif \[\[ "\$sc_mark" != SKIP \]\]; then skip "storageclass \$OWN_STORAGE_CLASS is not marked' "$2"
@@ -1182,7 +1215,7 @@ for e in 's/\[\[ "\$sc_mark" == "\$SAMPLE" \]\]; then kc delete/[[ -n "$sc_mark"
   m="$(mutate "$DIR/scripts/clean.sh" "$e")" || { fail "clean.sh StorageClass mutant $e is stale"; continue; }
   ! sc_files_ok "$DIR/scripts/setup.sh" "$m" "$DIR/deploy/storage-class.yaml" || fail "clean.sh StorageClass mutant not caught: $e"
 done
-for e in '/tagSpecification_2/d' '/tagSpecification_1/d' '/managed-by: rex/d' 's/^provisioner:/  annotations: {storageclass.kubernetes.io\/is-default-class: "true"}\nprovisioner:/'; do
+for e in '/EXTRA_TAG_SPECS/d' 's/EXTRA_TAG_SPECS/EXTRA/' '/tagSpecification_1/d' '$a  tagSpecification_2: "auto-delete=no"' '/managed-by: rex/d' 's/^provisioner:/  annotations: {storageclass.kubernetes.io\/is-default-class: "true"}\nprovisioner:/'; do
   m="$(mutate "$DIR/deploy/storage-class.yaml" "$e")" || { fail "storage-class.yaml mutant $e is stale"; continue; }
   ! sc_files_ok "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" "$m" || fail "storage-class.yaml mutant not caught: $e"
 done
@@ -1386,6 +1419,83 @@ for e in 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 's/\^\[1-9\]\[0-
   ! shm_env_ok "$m" || fail "shm env mutant not caught: $e"
 done
 [[ $rc == 0 ]] && echo "OK: /dev/shm: 2Gi by default from pod.shm (POD_SHM), whole Mi or Gi, at most half of POD_MEMORY, defaults agree"
+
+
+# 27. EXTRA_TAGS. Every AWS resource the blueprint makes carries ManagedBy=rex and the pairs of EXTRA_TAGS (auto-delete=no when it is unset,
+# none when it is empty, the reader's own otherwise). The default is the maintainers' account rule, never a requirement. A malformed pair, a key
+# that starts with aws: or eks:, ManagedBy, or a repeated key stops load_env. No script writes a tag of its own; each takes it from the one list.
+unset EXTRA_TAGS; sc_n=0
+tags_run() {  # tags_run <common.sh> <EXTRA_TAGS, or "unset">: prints the forms, or fails when load_env stopped
+  local cs; cs="$(place_common "$1")"
+  ( source "$cs"; if [[ "$2" == unset ]]; then unset EXTRA_TAGS; else EXTRA_TAGS="$2"; fi
+    load_env >/dev/null 2>&1 || exit 1
+    echo "$TAGS_MAP|$TAGS_BUCKET|$TAGS_EXTRA|${TAGS_IAM[*]}|${TAGS_S3F[*]}|$TAGS_EC2" ) 2>/dev/null
+}
+tags_ok() {  # tags_ok <common.sh>
+  local bad
+  [[ "$(tags_run "$1" unset)" == 'ManagedBy=rex,auto-delete=no|{Key=ManagedBy,Value=rex},{Key=auto-delete,Value=no}|auto-delete=no|Key=ManagedBy,Value=rex Key=auto-delete,Value=no|key=ManagedBy,value=rex key=auto-delete,value=no|{Key=ManagedBy,Value=rex},{Key=auto-delete,Value=no}' ]] || return 1
+  [[ "$(tags_run "$1" "")" == 'ManagedBy=rex|{Key=ManagedBy,Value=rex}||Key=ManagedBy,Value=rex|key=ManagedBy,value=rex|{Key=ManagedBy,Value=rex}' ]] || return 1
+  [[ "$(tags_run "$1" "owner=team-a,cost-center=42")" == 'ManagedBy=rex,owner=team-a,cost-center=42|{Key=ManagedBy,Value=rex},{Key=owner,Value=team-a},{Key=cost-center,Value=42}|owner=team-a,cost-center=42|Key=ManagedBy,Value=rex Key=owner,Value=team-a Key=cost-center,Value=42|key=ManagedBy,value=rex key=owner,value=team-a key=cost-center,value=42|{Key=ManagedBy,Value=rex},{Key=owner,Value=team-a},{Key=cost-center,Value=42}' ]] || return 1
+  tags_run "$1" "x:y/z@q+r.s_t-u=v:1" >/dev/null || return 1
+  for bad in "aws:x=1" "AWS:x=1" "eks:x=1" "Eks:x=1" "ManagedBy=x" "a=1,a=2" "a" "=1" "a=" "a b=1" "a=1,,b=2" ",a=1" "a=1," "a=b c" "a=1;b=2" 'a=$(x)'; do
+    ! tags_run "$1" "$bad" >/dev/null || return 1
+  done
+}
+tags_ok "$DIR/scripts/common.sh" || fail "common.sh does not default EXTRA_TAGS to auto-delete=no, keep it empty when it is set empty, build the tag forms from it, or refuse a malformed pair, an aws: or eks: key, ManagedBy and a repeated key"
+for e in 's/^EXTRA_TAGS_DEFAULT=auto-delete=no/EXTRA_TAGS_DEFAULT=/' 's/: "\${EXTRA_TAGS=\$EXTRA_TAGS_DEFAULT}"/: "${EXTRA_TAGS:=$EXTRA_TAGS_DEFAULT}"/' \
+    's/\[\[ "\$lower" != aws:\* && "\$lower" != eks:\* \]\] || die/true || die/' 's/\[\[ "\$lower" != aws:\* && "\$lower" != eks:\* \]\]/[[ "$lower" != aws:* ]]/' \
+    's/\[\[ "\$k" != "ManagedBy" \]\] || die/true || die/' 's/\[\[ "\$seen" != \*" \$k "\* \]\] || die/true || die/' \
+    's/"\$EXTRA_TAGS" != ,\* && "\$EXTRA_TAGS" != \*, && "\$EXTRA_TAGS" != \*,,\*/1/' 's/{1,128})=/{0,128})=/' 's/{1,256})\$ \]\]/{0,256})$ ]]/' 's/lower="\$(printf .%s. "\$k" | tr .\[:upper:\]. .\[:lower:\].)"/lower="$k"/' \
+    's/TAGS_MAP+=",\$k=\$v"/TAGS_MAP+=",$k"/' 's/TAGS_BUCKET+=",{Key=\$k,Value=\$v}"/TAGS_BUCKET+=",{Key=$k}"/' 's/^  build_tags$//' 's/TAGS_EXTRA+="\${TAGS_EXTRA:+,}\$k=\$v"/TAGS_EXTRA+="$k=$v"/'; do
+  m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "EXTRA_TAGS mutant $e is stale"; continue; }
+  ! tags_ok "$m" || fail "EXTRA_TAGS mutant not caught: $e"
+done
+# The scripts take every tag from that list: none writes auto-delete itself, and each resource's call uses its form.
+tags_tree() {  # tags_tree [<file in scripts/> <sed expression>]: a copy of scripts/ with one mistake put in; prints its path
+  local c="$scratch/tt$((++sc_n))"; mkdir -p "$c"; cp -r "$DIR/scripts" "$c/"
+  if [[ $# -gt 0 ]]; then sed "$2" "$c/scripts/$1" >"$c/scripts/$1.m"; cmp -s "$c/scripts/$1" "$c/scripts/$1.m" && { echo "mutant did not change $1" >&2; return 1; }; mv "$c/scripts/$1.m" "$c/scripts/$1"; fi
+  echo "$c/scripts"
+}
+tags_used_ok() {  # tags_used_ok <scripts folder>
+  local s="$1"
+  ! grep -hv '^ *#' "$s"/setup.sh "$s"/websearch.sh "$s"/build-image.sh "$s"/s3files.sh "$s"/expose.sh "$s"/clean.sh | grep -q 'auto-delete' || return 1
+  n() { grep -hv '^ *#' "$s/$1" | grep -cF -- "$2" || true; }
+  [[ "$(n setup.sh '--tags "${TAGS_IAM[@]}"')" == 1 && "$(n setup.sh '--tags "$TAGS_MAP"')" == 1 ]] || return 1
+  [[ "$(n websearch.sh '--tags "${TAGS_IAM[@]}"')" == 1 && "$(n websearch.sh '--tags "$TAGS_MAP"')" == 2 ]] || return 1
+  [[ "$(n build-image.sh '--tags "${TAGS_IAM[@]}"')" == 1 ]] || return 1
+  [[ "$(n s3files.sh '--tags "${TAGS_IAM[@]}"')" == 1 && "$(n s3files.sh '"${TAGS_S3F[@]}"')" == 2 && "$(n s3files.sh '[$TAGS_BUCKET]')" == 1 && "$(n s3files.sh ',$TAGS_EC2]')" == 1 ]] || return 1
+  grep -qF -- '--arg tags "$TAGS_EXTRA"' "$s/common.sh" && grep -qF 'sourceRanges: ($rng | split(",")), tags: $tags}' "$s/common.sh"
+}
+tags_t="$(tags_tree)" && { tags_used_ok "$tags_t" || fail "a script writes a tag of its own, or a resource does not take its tags from EXTRA_TAGS (setup.sh, websearch.sh, build-image.sh, s3files.sh, the load balancer's values)"; }
+for e in 'setup.sh|s/--tags "\${TAGS_IAM\[@\]}"/--tags Key=ManagedBy,Value=rex/' 'setup.sh|s/--tags "\$TAGS_MAP"/--tags ManagedBy=rex,auto-delete=no/' 'websearch.sh|s/--tags "\$TAGS_MAP"/--tags ManagedBy=rex/' \
+    'websearch.sh|s/--tags "\${TAGS_IAM\[@\]}"/--tags Key=ManagedBy,Value=rex/' 'build-image.sh|s/--tags "\${TAGS_IAM\[@\]}"/--tags Key=ManagedBy,Value=rex/' 's3files.sh|s/--tags "\${TAGS_IAM\[@\]}"/--tags Key=ManagedBy,Value=rex/' \
+    's3files.sh|s/\[\$TAGS_BUCKET\]/[{Key=ManagedBy,Value=rex}]/' 's3files.sh|s/,\$TAGS_EC2\]/,{Key=ManagedBy,Value=rex}]/' 's3files.sh|s/"key=Name,value=\$name" "\${TAGS_S3F\[@\]}"/"key=Name,value=$name" key=ManagedBy,value=rex/' \
+    's3files.sh|s/--tags "\${TAGS_S3F\[@\]}"/--tags key=ManagedBy,value=rex/' 'common.sh|s/--arg tags "\$TAGS_EXTRA"/--arg tags ""/' 'common.sh|s/, tags: \$tags}/}/' 'clean.sh|s/^rc=0$/rc=0; echo auto-delete=no/'; do
+  m="$(tags_tree "${e%%|*}" "${e#*|}")" || { fail "tag-use mutant $e is stale"; continue; }
+  ! tags_used_ok "$m" || fail "tag-use mutant not caught: $e"
+done
+# The optional load balancer: its tags annotation is ManagedBy=rex plus expose.tags, and a reserved or malformed tag is refused by the schema.
+nlb_ok() {  # nlb_ok <chart folder>
+  local c="$1" lv="$1/ci/lint-values.yaml" f out t
+  f="$(mktemp "$scratch/nlb.XXXXXX")"
+  jq -n '{expose: {tags: ""}}' >"$f"; out="$(helm template dev1 "$c" -f "$lv" -f "$f" 2>&1)" || return 1
+  grep -qF 'aws-load-balancer-additional-resource-tags: ManagedBy=rex' <<<"$out" && ! grep -q 'additional-resource-tags: ManagedBy=rex,' <<<"$out" || return 1
+  jq -n '{expose: {tags: "auto-delete=no,owner=team-a"}}' >"$f"; out="$(helm template dev1 "$c" -f "$lv" -f "$f" 2>&1)" || return 1
+  grep -qF 'additional-resource-tags: ManagedBy=rex,auto-delete=no,owner=team-a' <<<"$out" || return 1
+  for t in "aws:x=1" "a=1,Eks:b=2" "a" "a=1," "a b=1" "=1" "a="; do
+    jq -n --arg t "$t" '{expose: {tags: $t}}' >"$f"; ! helm template dev1 "$c" -f "$lv" -f "$f" >/dev/null 2>&1 || return 1
+  done
+}
+if command -v helm >/dev/null; then
+  nlb_ok "$DIR/charts/rex-developer" || fail "the load balancer's tags annotation is not ManagedBy=rex plus expose.tags, or the schema accepts a reserved or malformed tag"
+  for e in 'templates/ssh-nlb.yaml|s/"ManagedBy=rex%s"/"ManagedBy=rex"/' 'templates/ssh-nlb.yaml|s/"ManagedBy=rex%s"/"ManagedBy=rex,auto-delete=no%s"/' 'templates/ssh-nlb.yaml|s/(printf ",%s" .Values.expose.tags)/(printf "%s" .Values.expose.tags)/' \
+      'values.schema.json|s/(\[Aa\]\[Ww\]\[Ss\]|\[Ee\]\[Kk\]\[Ss\])/([Aa][Ww][Ss])/' 'values.schema.json|s/(\^|,)(\[Aa\]/(^)([Aa]/' 'values.schema.json|s/\^\$|\^(\[A-Za-z0-9_.:\/@+-\]{1,128}=/^$|^([A-Za-z0-9_.:\/@+-]{0,128}=/' \
+      'values.schema.json|s/\]{1,256})(,/]{0,256})(,/'; do
+    m="$(chart_copy "${e%%|*}" "${e#*|}")" || { fail "load balancer tags mutant $e is stale"; continue; }
+    ! nlb_ok "$m" || fail "load balancer tags mutant not caught: $e"
+  done
+fi
+[[ $rc == 0 ]] && echo "OK: EXTRA_TAGS defaults to auto-delete=no, can be replaced or emptied, is validated, and is the only source of tags on the roles, repository, gateway, associations, S3 Files resources, load balancer and volumes (through the StorageClass)"
 
 
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 2Gi from pod.shm; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"

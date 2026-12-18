@@ -18,7 +18,7 @@ if aws_exists RepositoryNotFoundException ecr describe-repositories --repository
     --query "tags[?Key=='ManagedBy'].Value | [0]" --output text)"
 else
   aws ecr create-repository --repository-name "$REPOSITORY" --image-scanning-configuration scanOnPush=true \
-    --tags Key=ManagedBy,Value="$SAMPLE" Key=auto-delete,Value=no >/dev/null
+    --tags "${TAGS_IAM[@]}" >/dev/null
   echo "  created ECR repository $REPOSITORY (scan on push)"
 fi
 

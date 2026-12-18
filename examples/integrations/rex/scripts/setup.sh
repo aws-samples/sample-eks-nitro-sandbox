@@ -71,7 +71,7 @@ if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >
 else
   aws iam create-role --role-name "$ROLE_NAME" \
     --assume-role-policy-document "file://$SAMPLE_DIR/deploy/pod-identity-trust.json" \
-    --tags Key=ManagedBy,Value="$SAMPLE" Key=auto-delete,Value=no >/dev/null
+    --tags "${TAGS_IAM[@]}" >/dev/null
   echo "  created role $ROLE_NAME"
 fi
 aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name bedrock-invoke \
@@ -102,7 +102,7 @@ if [[ "$assoc" == None ]]; then
     rc=0
     aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
       --service-account "$GATEWAY" --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME" \
-      --tags ManagedBy="$SAMPLE",auto-delete=no >/dev/null 2>"$TMP_DIR/assoc.err" || rc=$?
+      --tags "$TAGS_MAP" >/dev/null 2>"$TMP_DIR/assoc.err" || rc=$?
     [[ $rc == 0 ]] && break
     grep -q 'Cross-account pass role is not allowed' "$TMP_DIR/assoc.err" && [[ $try -lt 7 ]] ||
       { cat "$TMP_DIR/assoc.err" >&2; die "could not associate $NAMESPACE/$GATEWAY with role $ROLE_NAME"; }

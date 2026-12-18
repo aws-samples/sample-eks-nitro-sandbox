@@ -172,8 +172,8 @@ shell and coding CLI as well. The pod therefore gives the two heavy folders disk
 The two volumes are generic ephemeral volumes in the pod spec: Kubernetes makes the claims with the pod and deletes them, and their EBS
 volumes, when the pod goes. Nothing on any of these disks outlives a stop, a suspend or a replaced pod; only `/workspace` does. The volumes use an
 EBS `StorageClass` (EBS CSI, `gp3`, encrypted, `reclaimPolicy: Delete`, `WaitForFirstConsumer`). `setup.sh` uses `STORAGE_CLASS` from `.env`, or the one default class that
-fits, or creates [`deploy/storage-class.yaml`](deploy/storage-class.yaml) (`rex-gp3`) when it is absent, and never changes a class that exists. Its volumes carry
-`ManagedBy=rex` and `auto-delete=no`. `clean.sh` removes `rex-gp3` only while it carries the blueprint's label.
+fits and carries the tags below, or creates [`deploy/storage-class.yaml`](deploy/storage-class.yaml) (`rex-gp3`) when it is absent, and never changes a class that exists. Its volumes carry
+`ManagedBy=rex` and the pairs of `EXTRA_TAGS` (see [Tags](#tags)). `clean.sh` removes `rex-gp3` only while it carries the blueprint's label.
 
 **What the sandbox honors.** Each way of sizing a disk was tried on a pod:
 
@@ -836,7 +836,7 @@ coding CLI ──MCP over HTTP──▶ rex-search (agentgateway, ClusterIP) ─
 - **The AgentCore gateway** (`rex-web-search`, MCP, `AWS_IAM` inbound) has one target, the
   [Web Search connector](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-target-connector-web-search-tool.html).
   Its tool is `web-search___WebSearch`: a `query` of up to 200 characters, `maxResults` from 1 to 25, and optional filters.
-  `setup.sh` creates the gateway, its target and both roles, tags each `ManagedBy=rex` and `auto-delete=no`, creates the
+  `setup.sh` creates the gateway, its target and both roles, tags each `ManagedBy=rex` and with `EXTRA_TAGS` (see [Tags](#tags)), creates the
   Pod Identity association before the proxy pod starts, and reuses what it finds only when it carries the tag.
 - **Two roles, each with one job.** The gateway's service role lets AgentCore call the search tool
   ([`deploy/websearch-gateway-policy.json`](deploy/websearch-gateway-policy.json); its trust policy,
@@ -1078,7 +1078,8 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `POD_CPU`, `POD_MEMORY` | `2`, `8Gi` | The pod's size ([Pod size](#pod-size)) |
 | `POD_SHM` | `2Gi` | The pod's in-memory `/dev/shm`, whole `Mi` or `Gi`, at most half of `POD_MEMORY` ([Pod size](#pod-size)) |
 | `POD_DISK`, `POD_CACHE_DISK`, `POD_DOCKER_DISK` | `10Gi`, `20Gi`, `40Gi` | The pod's disks, whole numbers of `Gi` or `Ti` ([The pod's disks](#the-pods-disks)) |
-| `STORAGE_CLASS` | unset | Optional: the EBS `StorageClass` of the two volumes. Unset: the one default class that fits, or the blueprint's own `rex-gp3` |
+| `STORAGE_CLASS` | unset | Optional: the EBS `StorageClass` of the two volumes. Unset: the one default class that fits, or the blueprint's own `rex-gp3`, and only one that carries `ManagedBy=rex` and the `EXTRA_TAGS` |
+| `EXTRA_TAGS` | `auto-delete=no` | Tags on every AWS resource the blueprint makes, next to the fixed `ManagedBy=rex`: comma-separated `key=value`. Your own list replaces the default; empty means none. See [Tags](#tags) |
 | `DEFAULT_MODEL` | `sonnet` | The model Claude Code, Pi, Oh My Pi and OpenCode start on: `opus`, `sonnet` or `haiku` |
 | `CODEX_MODEL` | `gpt-5.6-terra` | The model Codex starts on: a GPT name the gateway serves |
 | `WEB_SEARCH` | `on` | `on` makes the AgentCore web search and the search proxy ([Web search for the coding CLIs](#web-search-for-the-coding-clis)); `off` makes nothing |
@@ -1615,6 +1616,10 @@ terminal:
 (
 set -euo pipefail
 EDNS_ROLE="${EDNS_ROLE:-rex-external-dns-$CLUSTER_NAME}"
+# The tags of every resource: ManagedBy=rex and your EXTRA_TAGS (auto-delete=no unless you set your own), in the two forms the CLI takes.
+EXTRA_TAGS="${EXTRA_TAGS-auto-delete=no}"
+MAP_TAGS="ManagedBy=rex${EXTRA_TAGS:+,$EXTRA_TAGS}"
+IAM_TAGS="$(printf '%s' "$MAP_TAGS" | tr ',' '\n' | sed 's/^\([^=]*\)=\(.*\)$/Key=\1,Value=\2/')"
 mkdir -p ../../../tmp/rex
 sed "s|<HOSTED_ZONE_ID>|${HOSTED_ZONE_ID##*/}|" deploy/external-dns-policy.json > ../../../tmp/rex/external-dns-policy.json
 sed -e "s|<DOMAIN>|$DOMAIN|" -e "s|<TXT_OWNER_ID>|rex-$CLUSTER_NAME|" deploy/external-dns-config.json > ../../../tmp/rex/external-dns-config.json
@@ -1622,7 +1627,7 @@ if MARK="$(aws iam get-role --role-name "$EDNS_ROLE" --query "Role.Tags[?Key=='M
   [ "$MARK" = rex ] || { echo "Role $EDNS_ROLE exists and is not tagged ManagedBy=rex; set EDNS_ROLE to another name." >&2; exit 1; }
 else
   aws iam create-role --role-name "$EDNS_ROLE" --assume-role-policy-document file://deploy/pod-identity-trust.json \
-    --tags Key=ManagedBy,Value=rex Key=auto-delete,Value=no
+    --tags $IAM_TAGS
 fi
 ASSOC="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace external-dns \
   --service-account external-dns --query 'associations[0].associationId' --output text)"
@@ -1631,9 +1636,9 @@ aws iam put-role-policy --role-name "$EDNS_ROLE" --policy-name external-dns \
   --policy-document file://../../../tmp/rex/external-dns-policy.json
 aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace external-dns \
   --service-account external-dns --role-arn "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/$EDNS_ROLE" \
-  --tags ManagedBy=rex,auto-delete=no
+  --tags "$MAP_TAGS"
 aws eks create-addon --cluster-name "$CLUSTER_NAME" --addon-name external-dns --addon-version v0.24.0-eksbuild.2 \
-  --configuration-values file://../../../tmp/rex/external-dns-config.json --tags ManagedBy=rex,auto-delete=no
+  --configuration-values file://../../../tmp/rex/external-dns-config.json --tags "$MAP_TAGS"
 aws eks wait addon-active --cluster-name "$CLUSTER_NAME" --addon-name external-dns
 )
 ```
@@ -1800,6 +1805,36 @@ directory and its `volumeClaimTemplates`. The name rule is also stricter: a deve
 start with a letter. A developer named, for example, `1dev` needs a new name; with the earlier
 `stop.sh` run, set the new `DEVELOPER` and run `setup.sh`, which gives the new name a new access
 point (move the files across from a pod that mounts both, or keep the old name's access point).
+
+## Tags
+
+Every AWS resource the blueprint makes carries `ManagedBy=rex`, which is fixed, and the pairs in `EXTRA_TAGS` in `.env`. That is the
+IAM roles, the ECR repository, the AgentCore gateway, the Pod Identity associations, the S3 Files bucket, file system, access points
+and security group, the optional load balancer, and the pod's two EBS volumes. The default is `EXTRA_TAGS=auto-delete=no`. That
+default is a rule of the maintainers' own accounts, not something AWS or this blueprint needs: set your organization's tags
+instead, as comma-separated `key=value` pairs, or set `EXTRA_TAGS=` for none.
+
+```bash
+EXTRA_TAGS=owner=team-a,cost-center=42
+```
+
+`setup.sh` stops on a pair that is not `key=value`, a key that starts with `aws:` or `eks:` (AWS reserves them), `ManagedBy`, or a key
+that appears twice. Keys and values hold letters, digits and `_ . : / @ + -` only, so no spaces.
+
+**The EBS volumes.** The EBS CSI driver creates them, not the blueprint, so the tags come from the StorageClass: one
+`tagSpecification_N` parameter per tag. A StorageClass is used only when it carries `ManagedBy=rex` and every pair of `EXTRA_TAGS`.
+A default class that lacks them does not fit, and `setup.sh` creates `rex-gp3` with them instead and says so. A `STORAGE_CLASS`
+you name that lacks them stops `setup.sh`, and says which. An existing `rex-gp3` that the blueprint marked but whose tags differ from
+`EXTRA_TAGS` also stops it, with the command to delete it: class parameters cannot be edited and the blueprint never changes a class.
+The blueprint needs no EC2 permission for this. Two things to know:
+
+- The cluster's IAM role must allow the tags. For tags that do not start with `eks:`, Auto Mode needs the permission described in
+  the Amazon EKS User Guide, [*Amazon EKS Auto Mode cluster IAM role*](https://docs.aws.amazon.com/eks/latest/userguide/auto-cluster-iam-role.html)
+  (section *Custom AWS tags for EKS Auto resources*). On the test cluster it already did. Without it the expected result is a volume claim that stays `Pending` (not run).
+- A pod that started before you changed the tags keeps its volumes' old tags. The next start (`stop.sh`, `start.sh`) makes new volumes
+  with the new ones. See [*Create a storage class*](https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html) in the same guide.
+
+Resources that exist already keep the tags they were made with: the scripts tag at creation and do not change them later.
 
 ## Clean up
 
