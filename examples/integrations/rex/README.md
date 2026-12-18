@@ -128,17 +128,21 @@ containers:
   `SSH_PUBLIC_KEY_FILE`, one per line, and refuses passwords, keyboard-interactive login and `root`.
 - **`dind`**: a Docker daemon, privileged inside the sandbox, on a Unix socket in a volume the
   `rex` container shares, with no TCP listener. The developer, in the `docker` group, uses it
-  with the ordinary `docker` CLI. Its data root is an `emptyDir`, so images and build cache last
-  until the pod stops.
+  with the ordinary `docker` CLI. Its data root, `/var/lib/docker`, is a block volume of its own
+  ([The pod's disks](#the-pods-disks)), so images and build cache last until the pod stops.
 
 Where the pod keeps what:
 
 | Path | Volume | What is there |
 |---|---|---|
 | `/workspace` | a static Amazon S3 Files volume (`Retain`), one access point per developer | The developer's projects, and under `/workspace/.home` each CLI's settings and session history. It outlives the pod and the Helm release. |
-| `/data` | local `emptyDir` | The live Rex state, the pod's machine ID and SSH host key ([next section](#rex-state-on-local-disk-saved-at-shutdown)). |
-| `/home/rex` (`HOME`) | local `emptyDir` | Generated configuration, with links into `/workspace/.home` for what must persist. |
-| `/cache`, `/tmp` | local `emptyDir` | The runtimes' caches and temporary directories: Go, `uv` and pip, Maven, Gradle, Cargo, npm, pnpm, Yarn, bun, mise. |
+| `/data` | local `emptyDir`, on the guest's disk | The live Rex state, the pod's machine ID and SSH host key ([Rex state on local disk](#rex-state-on-local-disk-saved-at-shutdown)). |
+| `/home/rex` (`HOME`) | local `emptyDir`, on the guest's disk | Generated configuration, with links into `/workspace/.home` for what must persist. |
+| `/tmp` | local `emptyDir`, on the guest's disk | Temporary files. |
+| `/cache` | an EBS volume of its own | The runtimes' caches: Go, `uv` and pip, Maven, Gradle, Cargo, npm, pnpm, Yarn, bun, mise. |
+| `/var/lib/docker` (the `dind` container) | an EBS volume of its own | Docker's images and build cache. |
+
+Sizes, and what each disk is for, are in [The pod's disks](#the-pods-disks).
 
 Playwright's browser is installed in the image, under `/opt/ms-playwright`. The cache variables are set in the image and kept for login shells by
 `/etc/profile.d/rex-pod.sh`, and Gradle's project cache and build directories go to `/cache` too
@@ -149,6 +153,68 @@ output by design, such as Maven's `target/`, `node_modules/` or a `uv` `.venv`.
 What the image has, from [`image/mise.toml`](image/mise.toml) (pipx is added by the [`Dockerfile`](image/Dockerfile)): Node.js with npm, pnpm and Yarn Classic (1.22.22, from the npm registry at an exact version), bun, Python with pip, `uv` and pipx (1.21.5), Java
 with Maven and Gradle, Go, and Rust with Cargo. Node.js 26 ships no Corepack, so pnpm and Yarn come from `image/mise.toml`. It has no .NET, Ruby or PHP (not installed, not tested). The sections below say where each tool puts its
 files and what survives a restart; [Dependencies on S3 Files](#dependencies-on-s3-files) has the measurements.
+
+### The pod's disks
+
+A sandbox's guest has one writable disk of its own, 10 GB when the pod asks for nothing, and every `emptyDir` is a folder on it. A
+`docker build` of this blueprint's own image needs about 18 GiB, so a pod with that one disk filled it, and a full disk stops the developer's
+shell and coding CLI as well. The pod therefore gives the two heavy folders disks of their own and sizes the guest's disk on purpose:
+
+| Folder | Where it lives (device in the guest) | Default size | Set by |
+|---|---|---|---|
+| `/data`, `/home/rex`, `/tmp`, and the root file system | the guest's own disk (`/dev/vdb2`, 9.9 GB shown by `df`) | 10Gi | `POD_DISK`, the container's `ephemeral-storage` |
+| `/cache` | an EBS volume of its own (`/dev/vdf`, 20 GB shown) | 20Gi | `POD_CACHE_DISK` |
+| `/var/lib/docker` (the `dind` container) | an EBS volume of its own (`/dev/vde`, 39.1 GB shown) | 40Gi | `POD_DOCKER_DISK` |
+| `/dev/shm` | memory | 1Gi | counted in `POD_MEMORY` |
+| Docker's `/run`, the socket and its config | the guest's own disk | small | not set |
+| `/workspace` | Amazon S3 Files | no limit | not set |
+
+The two volumes are generic ephemeral volumes in the pod spec: Kubernetes makes the claims with the pod and deletes them, and their EBS
+volumes, when the pod goes. Nothing on any of these disks outlives a stop, a suspend or a replaced pod; only `/workspace` does. The volumes use an
+EBS `StorageClass` (EBS CSI, `gp3`, encrypted, `reclaimPolicy: Delete`, `WaitForFirstConsumer`). `setup.sh` uses `STORAGE_CLASS` from `.env`, or the one default class that
+fits, or creates [`deploy/storage-class.yaml`](deploy/storage-class.yaml) (`rex-gp3`) when it is absent, and never changes a class that exists. Its volumes carry
+`ManagedBy=rex` and `auto-delete=no`. `clean.sh` removes `rex-gp3` only while it carries the blueprint's label.
+
+**What the sandbox honors.** Each way of sizing a disk was tried on a pod:
+
+| Setting | Result in the guest |
+|---|---|
+| `emptyDir.sizeLimit` of 1Gi on a folder | Not enforced: `df` still shows the whole 9.9 GB disk, 2 GiB were written into the folder, and the pod kept running. The blueprint sets none, except `/dev/shm`, which is memory. |
+| `resources` `ephemeral-storage` (request 2Gi, limit 3Gi) | Sets the size of the guest's disk: `df` shows 2.9 GB. A limit of 30Gi, and a request of 30Gi on its own, each gave 29.9 GB. All `emptyDir`s share that one disk, so it is a size for the whole pod, not for a folder. Writing past it fails with `No space left on device`. |
+| A generic ephemeral volume (`gp3`) | A separate virtio disk (`/dev/vdd`, `/dev/vde`) of the size asked, formatted in the guest and mounted in place of an `emptyDir`. |
+
+So `ephemeral-storage` sizes the guest's disk for `/data`, the home folder, `/tmp` and the root file system, and the folders that can fill it
+get volumes of their own. The node's allocatable ephemeral storage, 71 GiB on the `m7i.xlarge` nodes of the test cluster, is what the scheduler counts the
+`POD_DISK` of every pod on the node against.
+
+Set the sizes in `.env` (whole numbers of `Gi` or `Ti`; the chart's schema and the scripts refuse anything else, such as `40GB` or `1.5Gi`). They are fixed when the pod boots, so
+a change replaces the pod: `./scripts/suspend.sh` then `./scripts/resume.sh`, as for [Pod size](#pod-size). A `helm upgrade` on a running pod changes the
+`Sandbox` only. A release started by an earlier version has no `StorageClass` recorded: run `./scripts/setup.sh` once, which is safe to run again.
+
+**What fills each disk.** On a pod with 21 more tools in `mise.toml`, the folders under `/cache` after `mise install` were `mise-data` (2.3 GB), `mise`
+(757 MB), `uv` (692 MB), `cargo-target` (234 MB), `pycache` (110 MB) and `cargo` (68 MB), about 4.2 GB, so 20Gi leaves room for several projects' dependencies.
+Docker's volume holds images and the build cache, the large one.
+
+**Building this blueprint's image in the pod.** A `docker build` of the whole image (every tool in `mise.toml`) in a developer's terminal, with the
+`dind` sidecar, finishes at the default sizes. Its disk use on `/var/lib/docker` rose steadily to 18.8 GB (17.9 GiB) at the end,
+with `docker system df` showing the image at 11.2 GB and the build cache at 11.2 GB (they share their layers), so the default 40Gi leaves about 2.2 times that. The build took about 18 minutes
+from an empty cache. A build after a change adds its new layers to the first build's image and cache, so
+prune first (`docker builder prune -af`). With a `POD_DOCKER_DISK` under about 20Gi a build of the whole image does not fit: build it on your
+own machine with `./scripts/build-image.sh`, which is the normal way, and use the pod for small images.
+
+**What stops one folder from starving the rest.** With `/var/lib/docker` full (`No space left on device`, `docker build` failing), `/cache`, `/tmp`, the home folder and `/data` were still
+writable and the Rex server and sshd still answered.
+
+**Usage, and what to do at 90%.**
+
+```bash
+df -h /cache /tmp /data /home/rex      # in a Rex pane or an SSH login
+docker system df                       # Docker's images and build cache
+```
+
+`/var/lib/docker` is inside the `dind` container, so `docker system df` is the view from the terminal. At 90%:
+`docker builder prune -af` and `docker image prune -a` for Docker, `mise prune` and `uv cache clean` for `/cache`.
+The guest's own disk (`/tmp`, the home folder) is cleared by deleting what the developer put there.
 
 ### AWS and EKS tools
 
@@ -978,7 +1044,8 @@ pre-commit = "4.7.0"   # a Python launcher
 | [`image/gradle/`](image/gradle/gradle.properties) | The pod's Gradle property and init script, which keep its project cache and build directories under `/cache`; the entrypoint adds them to your kept files |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |
-| [`charts/rex-developer/values.schema.json`](charts/rex-developer/values.schema.json) | What a developer's values may be: the name, the keys, `suspended`, `expose` |
+| [`charts/rex-developer/values.schema.json`](charts/rex-developer/values.schema.json) | What a developer's values may be: the name, the keys, `suspended`, the disk sizes, `expose` |
+| [`deploy/storage-class.yaml`](deploy/storage-class.yaml) | The blueprint's own EBS `StorageClass` for the pod's two volumes, created by `setup.sh` only when no default class fits |
 | `deploy/websearch-*.json` | The web search roles: the AgentCore gateway's trust and policy, and the search proxy's policy |
 | [`scripts/websearch.sh`](scripts/websearch.sh) | Creates and removes the AgentCore gateway, its Web Search target, both roles and the proxy's Pod Identity association |
 | [`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json) | What the gateway's role may do |
@@ -1009,6 +1076,8 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `DEVELOPER` | `dev1` | The developer's name, and the name of their Helm release: the `Sandbox` is `rex-<DEVELOPER>`. Lower case letters, digits and dashes, starting with a letter, 22 characters at most; not `rex-platform` or `gateway`, and not ending in `-ssh`, `-ssh-public` or `-ssh-keys`. |
 | `SSH_PUBLIC_KEY_FILE` | `~/.ssh/id_ed25519.pub` | The public keys that may log in, one per line; the private keys stay on your devices |
 | `POD_CPU`, `POD_MEMORY` | `2`, `8Gi` | The pod's size ([Pod size](#pod-size)) |
+| `POD_DISK`, `POD_CACHE_DISK`, `POD_DOCKER_DISK` | `10Gi`, `20Gi`, `40Gi` | The pod's disks, whole numbers of `Gi` or `Ti` ([The pod's disks](#the-pods-disks)) |
+| `STORAGE_CLASS` | unset | Optional: the EBS `StorageClass` of the two volumes. Unset: the one default class that fits, or the blueprint's own `rex-gp3` |
 | `DEFAULT_MODEL` | `sonnet` | The model Claude Code, Pi, Oh My Pi and OpenCode start on: `opus`, `sonnet` or `haiku` |
 | `CODEX_MODEL` | `gpt-5.6-terra` | The model Codex starts on: a GPT name the gateway serves |
 | `WEB_SEARCH` | `on` | `on` makes the AgentCore web search and the search proxy ([Web search for the coding CLIs](#web-search-for-the-coding-clis)); `off` makes nothing |
@@ -1647,7 +1716,7 @@ it), and outbound ports other than 443.
 - **The first start on a new node takes about four minutes.** Auto Mode launches the node, and
   the node pulls the image, which is 5.07 GB unpacked and 2.20 GB compressed. On a node that
   already has it, the pod is Ready in less than half a minute.
-- **Caches start empty after each start.** `/cache` is an `emptyDir`, so the first build after a
+- **Caches start empty after each start.** `/cache` is a volume that goes with the pod, so the first build after a
   start downloads its dependencies again. The workspace and each CLI's configuration and history
   are on S3 Files and carry over.
 - **A stop that is not graceful loses the Rex changes since the start.** The pod saves the Rex

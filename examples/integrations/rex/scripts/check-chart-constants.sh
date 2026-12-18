@@ -1044,6 +1044,147 @@ for e in 's/web-search___WebSearch/web-search/' 's/maxResults: \$n/maxResults: 5
 done
 [[ $rc == 0 ]] && echo "OK: web search: the search proxy and its IAM documents, the scripts' marks and order, the entries written, kept and removed, the skill and the helper"
 
+
+# 22. The pod's disks. The developer's Sandbox sizes the guest's own disk with the rex container's ephemeral-storage (measured:
+# emptyDir.sizeLimit is not enforced in the guest, ephemeral-storage is), gives /cache and /var/lib/docker a block volume of
+# their own (a generic ephemeral volume of the sizes in values) and keeps the other folders on the guest's disk. The sizes are
+# whole Gi or Ti in the chart's schema and in common.sh, with the same defaults in values.yaml, common.sh and .env.example; the
+# StorageClass is chosen, never changed. Each condition also runs on a copy with one mistake put in, which must fail.
+disk_chart_ok() {  # disk_chart_ok <chart folder>
+  local c="$1" lv="$1/ci/lint-values.yaml" out v
+  out="$(helm template dev1 "$c" -f "$lv" --set disk.size=3Gi --set disk.cache=7Gi --set disk.docker=9Gi --set disk.storageClass=my-gp3 2>&1)" || return 1
+  [[ "$(grep -c 'ephemeral-storage: 3Gi' <<<"$out")" == 2 ]] || return 1       # request and limit of the rex container
+  [[ "$(awk '/^        - name: cache$/{f=1;next} /^        - /{f=0} f' <<<"$out" | grep -c 'storage: 7Gi')" == 1 ]] || return 1
+  [[ "$(awk '/^        - name: docker-data$/{f=1;next} /^        - /{f=0} f' <<<"$out" | grep -c 'storage: 9Gi')" == 1 ]] || return 1
+  [[ "$(grep -c 'storageClassName: "my-gp3"' <<<"$out")" == 2 && "$(grep -c 'accessModes: \[ReadWriteOnce\]' <<<"$out")" == 2 ]] || return 1
+  # the small folders stay emptyDirs on the guest's disk, and nothing but /dev/shm has a sizeLimit (the guest does not enforce one)
+  for v in data home tmp docker-run docker-sock docker-config; do grep -q "{name: $v, emptyDir: {}}" <<<"$out" || return 1; done
+  [[ "$(grep -c 'sizeLimit' <<<"$out")" == 1 ]] || return 1
+  # the defaults
+  out="$(helm template dev1 "$c" -f "$lv" 2>&1)" || return 1
+  grep -q 'ephemeral-storage: 10Gi' <<<"$out" && grep -q 'storage: 20Gi' <<<"$out" && grep -q 'storage: 40Gi' <<<"$out" || return 1
+  # a size that is not whole Gi or Ti, and a missing or malformed class, are refused; Ti is accepted
+  for v in disk.size disk.cache disk.docker; do
+    for bad in 40GB 1.5Gi 0Gi -1Gi 10G 10 Gi ""; do ! helm template dev1 "$c" -f "$lv" --set-string "$v=$bad" >/dev/null 2>&1 || return 1; done
+    helm template dev1 "$c" -f "$lv" --set-string "$v=2Ti" >/dev/null 2>&1 || return 1
+  done
+  ! helm template dev1 "$c" -f "$lv" --set disk.storageClass=null >/dev/null 2>&1 || return 1
+  ! helm template dev1 "$c" -f "$lv" --set-string disk.storageClass=Bad_Name >/dev/null 2>&1 || return 1
+  ! helm template dev1 "$c" -f "$lv" --set disk.unknown=1Gi >/dev/null 2>&1 || return 1
+}
+if command -v helm >/dev/null; then
+  disk_chart_ok "$DIR/charts/rex-developer" || fail "the developer chart does not size the guest's disk with ephemeral-storage, back /cache and /var/lib/docker with volumes of their own, keep the other folders on the guest's disk, or accepts a bad size"
+  for e in 'templates/sandbox.yaml|s/, ephemeral-storage: {{ .Values.disk.size }}}$/}/' 'templates/sandbox.yaml|s/requests: {storage: {{ .Values.disk.cache }}}/requests: {storage: {{ .Values.disk.docker }}}/' \
+      'templates/sandbox.yaml|s/requests: {storage: {{ .Values.disk.docker }}}/requests: {storage: {{ .Values.disk.cache }}}/' \
+      'templates/sandbox.yaml|s/^        - name: cache$/        - {name: cache, emptyDir: {}}\n        - name: cache-unused/' 'templates/sandbox.yaml|s/{name: tmp, emptyDir: {}}/{name: tmp, emptyDir: {sizeLimit: 1Gi}}/' \
+      'templates/sandbox.yaml|s/storageClassName: {{ .Values.disk.storageClass | quote }}/storageClassName: ""/' \
+      'values.yaml|s/^  size: 10Gi$/  size: 5Gi/' 'values.yaml|s/^  cache: 20Gi$/  cache: 10Gi/' 'values.yaml|s/^  docker: 40Gi$/  docker: 30Gi/' \
+      'values.schema.json|s/\^\[1-9\]\[0-9\]\*(Gi|Ti)\$/^[0-9]+(Gi|G|Ti)$/' 'values.schema.json|/"disk": {/,/"properties"/s/"additionalProperties": false/"additionalProperties": true/' \
+      'values.schema.json|s/"required": \["storageClass"\],//' \
+      'values.schema.json|s/\^\[a-z0-9\](\[a-z0-9.-\]{0,251}\[a-z0-9\])?\$/^[A-Za-z0-9_]*$/'; do
+    m="$(chart_copy "${e%%|*}" "${e#*|}")" || { fail "disk mutant $e is stale"; continue; }
+    ! disk_chart_ok "$m" || fail "disk mutant not caught: $e"
+  done
+fi
+# the defaults agree in values.yaml, common.sh and .env.example
+disk_defaults_ok() {  # disk_defaults_ok <values.yaml> <common.sh> <.env.example>
+  local k
+  for k in size:POD_DISK cache:POD_CACHE_DISK docker:POD_DOCKER_DISK; do
+    local v c e
+    v="$(sed -n "/^disk:/,/^$/s/^  ${k%%:*}: \(.*\)$/\1/p" "$1")"
+    c="$(sed -n "s/.*\${${k#*:}:=\([^}]*\)}.*/\1/p" "$2")"
+    e="$(sed -n "s/^${k#*:}=\(.*\)$/\1/p" "$3")"
+    [[ -n "$v" && "$v" == "$c" && "$v" == "$e" ]] || return 1
+  done
+}
+disk_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$DIR/scripts/common.sh" "$DIR/.env.example" || fail "the disk defaults differ between values.yaml, common.sh and .env.example"
+for e in 's/^POD_CACHE_DISK=20Gi$/POD_CACHE_DISK=21Gi/' 's/^POD_DOCKER_DISK=40Gi$/POD_DOCKER_DISK=41Gi/' 's/^POD_DISK=10Gi$/POD_DISK=11Gi/'; do
+  m="$(mutate "$DIR/.env.example" "$e")" || { fail "disk default mutant $e is stale"; continue; }
+  ! disk_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$DIR/scripts/common.sh" "$m" || fail "disk default mutant not caught: $e"
+done
+# common.sh: a bad size stops load_env before anything is created, the good ones pass, and the sizes reach the chart's values
+place_common() {  # place_common <file>: a copy of common.sh where its folder arithmetic works; prints the path
+  local d="$scratch/pc.$RANDOM"; mkdir -p "$d/a/rex/scripts"; cp "$1" "$d/a/rex/scripts/common.sh"; echo "$d/a/rex/scripts/common.sh"
+}
+disk_env_ok() {  # disk_env_ok <common.sh>
+  local cs bad v
+  cs="$(place_common "$1")"
+  for v in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK; do
+    for bad in 40GB 1.5Gi 0Gi 10 -1Gi; do
+      out="$(env "$v=$bad" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" 2>&1)" && return 1
+      grep -q "$v '$bad' is not a size in whole Gi or Ti" <<<"$out" || return 1
+    done
+    env "$v=2Ti" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" >/dev/null 2>&1 || return 1
+  done
+  bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" >/dev/null 2>&1 || return 1
+  grep -q 'disk: {size: \$dsk, cache: \$cdsk, docker: \$ddsk, storageClass: \$sc}' "$1" &&
+    grep -q -- '--arg dsk "\$POD_DISK" --arg cdsk "\$POD_CACHE_DISK" --arg ddsk "\$POD_DOCKER_DISK" --arg sc "\$sc"' "$1"
+}
+disk_env_ok "$DIR/scripts/common.sh" || fail "common.sh does not refuse a bad POD_DISK, POD_CACHE_DISK or POD_DOCKER_DISK, or does not pass the sizes to the chart"
+for e in 's/\^\[1-9\]\[0-9\]\*(Gi|Ti)\$/^[0-9]+(Gi|Ti|GB)$/' 's/for disk in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK/for disk in POD_DISK POD_CACHE_DISK/' 's/for disk in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK/for disk in POD_CACHE_DISK POD_DOCKER_DISK/' \
+    's/cache: \$cdsk, docker: \$ddsk/cache: $ddsk, docker: $cdsk/' 's/size: \$dsk, cache/size: $cdsk, cache/'; do
+  m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "disk size mutant $e is stale"; continue; }
+  ! disk_env_ok "$m" || fail "disk size mutant not caught: $e"
+done
+# The StorageClass choice, with kc stubbed: one fitting default is used and nothing is created; otherwise the blueprint's own class,
+# created once when absent, reused when it carries its label, refused when it does not; STORAGE_CLASS must fit.
+sc_fit='{"metadata":{"name":"auto-ebs-sc","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"ebs.csi.eks.amazonaws.com","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer","parameters":{"type":"gp3","encrypted":"true"}}'
+sc_run() {  # sc_run <common.sh> <jq edit of the fitting class> [extra items json] [STORAGE_CLASS]: prints "<chosen> <creates>"; fails when it stopped
+  local cs items
+  cs="$(place_common "$1")"
+  items="[$(jq -c "$2" <<<"$sc_fit")${3:+,$3}]"
+  printf '{"items":%s}\n' "$items" >"$scratch/sc.json"; : >"$scratch/sc.created"
+  ( source "$cs"; STATE_FILE="$scratch/sc.state"; : >"$STATE_FILE"; STORAGE_CLASS="${4:-}"
+    kc() { if [[ "$1 $2 $3" == "get storageclass -o" ]]; then cat "$scratch/sc.json"; elif [[ "$1" == create ]]; then echo created >>"$scratch/sc.created"; else return 1; fi; }
+    choose_storage_class >/dev/null 2>"$scratch/sc.err" || exit 1
+    echo "$(state_get STORAGE_CLASS) $(grep -c created "$scratch/sc.created" || true)" )
+}
+sc_own='{"metadata":{"name":"rex-gp3","labels":{"app.kubernetes.io/managed-by":"rex"}},"provisioner":"ebs.csi.eks.amazonaws.com","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer","parameters":{"type":"gp3","encrypted":"true"}}'
+sc_ok() {  # sc_ok <common.sh>
+  [[ "$(sc_run "$1" '.')" == "auto-ebs-sc 0" ]] || return 1
+  for edit in '.reclaimPolicy="Retain"' '.volumeBindingMode="Immediate"' '.parameters.type="io2"' '.parameters.encrypted="false"' 'del(.parameters.encrypted)' \
+      '.provisioner="ebs.csi.aws.com"' 'del(.metadata.annotations)'; do
+    [[ "$(sc_run "$1" "$edit")" == "rex-gp3 1" ]] || return 1               # nothing fits: the blueprint's own class, created once
+  done
+  [[ "$(sc_run "$1" '.parameters.type=null | del(.parameters.type)')" == "auto-ebs-sc 0" ]] || return 1    # no type means gp3
+  [[ "$(sc_run "$1" '.' "$(jq -c '.metadata.name="other-sc"' <<<"$sc_fit")")" == "rex-gp3 1" ]] || return 1   # two fitting defaults: not guessed
+  [[ "$(sc_run "$1" '.reclaimPolicy="Retain"' "$sc_own")" == "rex-gp3 0" ]] || return 1                    # own class present and marked: reused
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.metadata.labels={}' <<<"$sc_own")" >/dev/null && return 1   # present, not ours: stop
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.reclaimPolicy="Retain"' <<<"$sc_own")" >/dev/null && return 1   # ours but drifted: stop, never changed
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.parameters.encrypted="false"' <<<"$sc_own")" >/dev/null && return 1
+  sc_run "$1" '.' '' my-class >/dev/null && return 1                                                      # named by the reader, absent
+  [[ "$(sc_run "$1" 'del(.metadata.annotations)' '' auto-ebs-sc)" == "auto-ebs-sc 0" ]] || return 1       # named by the reader, fits
+  sc_run "$1" '.reclaimPolicy="Retain"' '' auto-ebs-sc >/dev/null && return 1                                # named by the reader, does not fit
+  return 0
+}
+sc_ok "$DIR/scripts/common.sh" || fail "common.sh does not choose the StorageClass as documented (the one fitting default, else its own class, created once and only when marked)"
+for e in 's/ and .reclaimPolicy=="Delete"//' 's/ and .volumeBindingMode=="WaitForFirstConsumer"//' 's/ and (.parameters.encrypted=="true")//;s/\.volumeBindingMode=="WaitForFirstConsumer")/.volumeBindingMode=="WaitForFirstConsumer")/' \
+    's/ and ((.parameters.type \/\/ "gp3")=="gp3")//' 's/\[\[ "\$n" != 1 \]\]/[[ "$n" -lt 1 ]]/' 's/ == "\$SAMPLE" \]\] ||$/ != "" ]] ||/' 's/kc create -f/kc get -f/' 's/^          die "storageclass\/$pick is marked.*$/          true/'; do
+  m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "StorageClass mutant $e is stale"; continue; }
+  ! sc_ok "$m" || fail "StorageClass mutant not caught: $e"
+done
+# the scripts that use it: setup chooses it, clean removes only a marked own class and says so when it cannot read it, the class is not a
+# default and carries the label and the tags of its volumes
+sc_files_ok() {  # sc_files_ok <setup.sh> <clean.sh> <storage-class.yaml>
+  grep -q '^choose_storage_class$' "$1" || return 1
+  ! grep -q 'is-default-class' "$3" || return 1
+  grep -q 'managed-by: rex' "$3" && grep -q 'tagSpecification_1: "ManagedBy=rex"' "$3" && grep -q 'tagSpecification_2: "auto-delete=no"' "$3" || return 1
+  grep -q 'elif \[\[ "\$sc_mark" == "\$SAMPLE" \]\]; then kc delete storageclass "\$OWN_STORAGE_CLASS"' "$2" || return 1
+  grep -q 'could not read it)"; rc=1; sc_mark=SKIP' "$2" || return 1
+  grep -q 'elif \[\[ "\$sc_mark" != SKIP \]\]; then skip "storageclass \$OWN_STORAGE_CLASS is not marked' "$2"
+}
+sc_files_ok "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" "$DIR/deploy/storage-class.yaml" || fail "setup.sh, clean.sh or deploy/storage-class.yaml do not choose, mark and remove the blueprint's StorageClass as documented"
+m="$(mutate "$DIR/scripts/setup.sh" '/^choose_storage_class$/d')" && { ! sc_files_ok "$m" "$DIR/scripts/clean.sh" "$DIR/deploy/storage-class.yaml" || fail "setup.sh StorageClass mutant not caught"; }
+for e in 's/\[\[ "\$sc_mark" == "\$SAMPLE" \]\]; then kc delete/[[ -n "$sc_mark" ]]; then kc delete/' 's/ sc_mark=SKIP; }/ }/' 's/elif \[\[ "\$sc_mark" != SKIP \]\]; then skip/elif false; then skip/'; do
+  m="$(mutate "$DIR/scripts/clean.sh" "$e")" || { fail "clean.sh StorageClass mutant $e is stale"; continue; }
+  ! sc_files_ok "$DIR/scripts/setup.sh" "$m" "$DIR/deploy/storage-class.yaml" || fail "clean.sh StorageClass mutant not caught: $e"
+done
+for e in '/tagSpecification_2/d' '/tagSpecification_1/d' '/managed-by: rex/d' 's/^provisioner:/  annotations: {storageclass.kubernetes.io\/is-default-class: "true"}\nprovisioner:/'; do
+  m="$(mutate "$DIR/deploy/storage-class.yaml" "$e")" || { fail "storage-class.yaml mutant $e is stale"; continue; }
+  ! sc_files_ok "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" "$m" || fail "storage-class.yaml mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: pod disks: guest disk sized by ephemeral-storage, /cache and /var/lib/docker on volumes of their own, sizes validated as whole Gi or Ti, defaults agree, StorageClass chosen and never changed"
+
 # 17. The AWS and EKS IaC tools: the 21 entries in mise.toml are each pinned to one version (aws-cli from the aqua backend, the
 # v2 line, not the PyPI v1 package; the three Python tools from PyPI), tfenv is not installed (mise pins terraform), dig and
 # nslookup come from bind9-dnsutils, and the image build prints the versions of kubectl, helm and terraform and stops when

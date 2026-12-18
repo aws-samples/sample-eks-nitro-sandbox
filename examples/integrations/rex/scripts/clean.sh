@@ -119,6 +119,13 @@ fi
 say "7/8 ExternalDNS, only when this blueprint installed it"
 external_dns_down || rc=1
 
+say "7b/8 the blueprint's own StorageClass, only when it carries its label"
+sc_mark="$(kc get storageclass "$OWN_STORAGE_CLASS" --ignore-not-found -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')" ||
+  { skip "storageclass $OWN_STORAGE_CLASS (could not read it)"; rc=1; sc_mark=SKIP; }
+if [[ -z "$sc_mark" ]]; then echo "  storageclass $OWN_STORAGE_CLASS is not present"
+elif [[ "$sc_mark" == "$SAMPLE" ]]; then kc delete storageclass "$OWN_STORAGE_CLASS" || { skip "storageclass $OWN_STORAGE_CLASS"; rc=1; }
+elif [[ "$sc_mark" != SKIP ]]; then skip "storageclass $OWN_STORAGE_CLASS is not marked $SAMPLE; left as it is"; rc=1; fi
+
 say "8/8 S3 Files: access point, mount targets, file system, security group, role, bucket"
 s3f_down || rc=1
 [[ $rc == 0 ]] && { rm -f "$STATE_FILE"; echo; echo "Everything the blueprint created is gone. agent-sandbox and the Amazon EFS CSI driver stay."; }

@@ -29,6 +29,8 @@ else
   require_mark "namespace $NAMESPACE" "$label"
   echo "  reusing namespace $NAMESPACE"
 fi
+echo "  the StorageClass of the pod's /cache and /var/lib/docker volumes:"
+choose_storage_class
 
 say "3/6 the workspace on S3 Files"
 s3f_up

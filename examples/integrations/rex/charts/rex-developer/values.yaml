@@ -22,6 +22,16 @@ pod:
   cpu: "2"
   memory: 8Gi
 
+# The pod's disks. A sandbox is sized when it boots, so changing any of these replaces the pod.
+# size: the guest's own disk (the pod's ephemeral-storage), shared by /data, the home folder, /tmp and the root file system.
+# cache and docker: block volumes of their own for /cache and the Docker sidecar's /var/lib/docker, deleted with the pod.
+# Whole numbers of Gi or Ti (Kubernetes quantities). storageClass is an EBS CSI class (ebs.csi.eks.amazonaws.com); scripts/setup.sh chooses it.
+disk:
+  size: 10Gi
+  cache: 20Gi
+  docker: 40Gi
+  storageClass: ""
+
 # The model each CLI starts on, by a name the platform's gateway serves.
 defaultModel: sonnet
 codexModel: gpt-5.6-terra

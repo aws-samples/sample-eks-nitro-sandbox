@@ -112,8 +112,10 @@ spec:
           resources:
             # A sandbox is sized when it boots and cannot be resized in place, so the pod asks up front
             # for what the developer needs: POD_CPU and POD_MEMORY in .env (2 and 8Gi by default).
-            requests: {cpu: {{ .Values.pod.cpu | quote }}, memory: {{ .Values.pod.memory }}}
-            limits: {memory: {{ .Values.pod.memory }}}
+            requests: {cpu: {{ .Values.pod.cpu | quote }}, memory: {{ .Values.pod.memory }}, ephemeral-storage: {{ .Values.disk.size }}}
+            # ephemeral-storage is what sizes the guest's own writable disk (measured, README "Disks"): the one disk that
+            # /data, the home folder, /tmp and the root file system share. Without it the guest gets 10 GB.
+            limits: {memory: {{ .Values.pod.memory }}, ephemeral-storage: {{ .Values.disk.size }}}
           volumeMounts:
             - {name: workspace, mountPath: /workspace}           # S3 Files
             - {name: data, mountPath: /data}                     # Rex state, machine ID, SSH host key
@@ -126,13 +128,34 @@ spec:
       volumes:
         - {name: data, emptyDir: {}}
         - {name: home, emptyDir: {}}
-        - {name: cache, emptyDir: {}}
+        # The two heavy folders are block volumes of their own, created with the pod and deleted with it
+        # (a generic ephemeral volume), so a full docker-data cannot fill /cache, /tmp, the home folder or /data.
+        # Nothing on them survives a stop, a suspend or a replaced pod; only /workspace does.
+        - name: cache
+          ephemeral:
+            volumeClaimTemplate:
+              metadata:
+                labels:
+                  {{- include "rex.labels" . | nindent 18 }}
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: {{ .Values.disk.storageClass | quote }}
+                resources: {requests: {storage: {{ .Values.disk.cache }}}}
         - {name: tmp, emptyDir: {}}
         # A container's own /dev/shm is 64 MiB. Each open terminal-browser keeps about 15 MiB of frames
         # there and a browser that stops can leave its frames behind; once it is full, no browser starts.
         # In memory, so it counts against POD_MEMORY.
         - {name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}
-        - {name: docker-data, emptyDir: {}}
+        - name: docker-data
+          ephemeral:
+            volumeClaimTemplate:
+              metadata:
+                labels:
+                  {{- include "rex.labels" . | nindent 18 }}
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: {{ .Values.disk.storageClass | quote }}
+                resources: {requests: {storage: {{ .Values.disk.docker }}}}
         - {name: docker-run, emptyDir: {}}
         - {name: docker-sock, emptyDir: {}}
         - {name: docker-config, emptyDir: {}}
