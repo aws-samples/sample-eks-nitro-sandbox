@@ -1228,6 +1228,15 @@ backend does not check a checksum, and its bun backend only compares GitHub's ow
 `OMP_SHA256_*` and `BUN_SHA256_*` arguments hold them), or if
 Rex's resume rules in `init.lua` have a mistake.
 
+The Dockerfile puts the steps that change least first (apt, Docker, the user, mise and terminal-browser), then
+`mise.toml` and the mise tools, then Playwright and agent-browser, and last Kiro CLI and Rex, and each `ARG` sits right above
+the step that reads it. Docker reruns a changed step and every step below it, so a Rex or Kiro CLI bump reruns only those
+two steps and the small ones after them, and a `mise.toml` edit does not download terminal-browser again. The mise tools
+install in three steps (languages, coding CLIs, the rest), so a failed download repeats one step. The image has no sshd host key:
+the package's keys are deleted in the apt step, and the entrypoint makes the pod's own key in the Rex state, which is the only
+key sshd uses. Every `curl` download retries up to five times. The Java install has no `jmods` folder and no `src.zip` (about 140 MB),
+so `jlink` and source lookup in an IDE do not work, and the `locales` package is not installed because the image uses `LANG=C.UTF-8`.
+
 ## Quick start
 
 The scripts read `.env`. The `kubectl` commands below use the default namespace `rex` and the
