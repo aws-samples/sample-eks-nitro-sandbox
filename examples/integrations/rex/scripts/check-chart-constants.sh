@@ -1217,7 +1217,7 @@ done
 # pipx and aws each had this form; 2 of 5 builds failed). The three version checks capture the output first and test a here-string.
 # Each condition also runs on a copy with the pipe put back, which must fail.
 pipe_ok() {  # pipe_ok <Dockerfile>
-  ! grep -qE '\| *(grep( +-[A-Za-z-]+)* +-[A-Za-z]*q|grep +--quiet|head)( |$)' "$1" &&
+  ! grep -qE '\|[[:space:]]*(grep[^|;&]*[[:space:]]-[A-Za-z]*q|grep[^|;&]*--quiet|head([][:space:];&|)]|$))' "$1" &&
   grep -qF 'v="$(rex version)"; grep -qx "rex ${REX_VERSION}" <<<"$v"' "$1" &&
   grep -qF 'v="$(pipx --version)"; grep -qx "$PIPX_VERSION" <<<"$v"' "$1" &&
   grep -qF "v=\"\$(aws --version)\"; grep -q '^aws-cli/2' <<<\"\$v\"" "$1"
@@ -1226,7 +1226,9 @@ pipe_ok "$df" || fail "the image build pipes a command into grep -q or head (SIG
 for e in 's#v="\$(rex version)"; grep -qx "rex \${REX_VERSION}" <<<"\$v"#rex version | grep -qx "rex ${REX_VERSION}"#' \
     's#v="\$(pipx --version)"; grep -qx "\$PIPX_VERSION" <<<"\$v"#pipx --version | grep -qx "$PIPX_VERSION"#' \
     "s#v=\"\$(aws --version)\"; grep -q '^aws-cli/2' <<<\"\$v\"#aws --version | grep -q '^aws-cli/2'#" \
-    's#; kiro-cli --version$#; kiro-cli --version | head -1#' \
+    's#; kiro-cli --version$#; kiro-cli --version | head -1#' 's#; kiro-cli --version$#; kiro-cli --version | head -1; true#' \
+    's#; kiro-cli --version$#; kiro-cli --version | grep -qE kiro#' 's#; kiro-cli --version$#; kiro-cli --version | grep -qi kiro#' \
+    's#; kiro-cli --version$#; kiro-cli --version | grep -q kiro#' \
     's#; kiro-cli --version$#; kiro-cli --version | grep --quiet kiro#'; do
   m="$(mutate "$df" "$e")" || { fail "pipe mutant $e is stale"; continue; }
   ! pipe_ok "$m" || fail "pipe mutant not caught: $e"
