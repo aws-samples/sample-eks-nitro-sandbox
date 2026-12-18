@@ -543,7 +543,7 @@ m="$(sed 's# \&\& chmod 700 "\$KEEP/config/gh"##' <<<"$modblk")"; [[ "$m" != "$m
 # is there. Each condition also runs on a copy with one mistake put in, which must fail.
 pipx_ok() {  # pipx_ok <Dockerfile> <entrypoint>
   # The download, the check and the version test are one RUN, in this order, and nothing else writes the pipx file.
-  local blk; blk="$(sed -n '/^RUN curl -fsSL -o \/usr\/local\/bin\/pipx /,/^$/p' "$1")"
+  local blk; blk="$(sed -n '/^RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o \/usr\/local\/bin\/pipx /,/^$/p' "$1")"
   [[ "$blk" == *'releases/download/${PIPX_VERSION}/pipx.pyz"; \
     echo "$PIPX_SHA256  /usr/local/bin/pipx" | sha256sum -c -; chmod 0755 /usr/local/bin/pipx; \
     v="$(pipx --version)"; grep -qx "$PIPX_VERSION" <<<"$v"'* ]] && [[ "$(grep -c '/usr/local/bin/pipx' "$1")" == 2 ]] &&
@@ -776,8 +776,8 @@ ubuntu_ok() {  # ubuntu_ok <Dockerfile>
   grep -qE '^FROM public\.ecr\.aws/ubuntu/ubuntu:24\.04@sha256:[0-9a-f]{64}$' "$1" && [[ "$(grep -c '^FROM ' "$1")" == 1 ]] &&
   grep -qF 'https://download.docker.com/linux/ubuntu/gpg' "$1" && grep -qF 'linux/ubuntu noble stable' "$1" &&
   [[ "$(grep -cF '~ubuntu.24.04~noble"' "$1")" == 2 ]] &&
-  grep -qF 'apt-get install -y --no-install-recommends libgtk-3-0t64;' "$1" &&
-  grep -qE 'jq tmux locales sudo bind9-dnsutils; \\$' "$1" &&
+  grep -qF 'apt-get install -y --no-install-recommends libgtk-3-0t64 libnss3 libgbm1 libasound2t64;' "$1" &&
+  grep -qE 'jq tmux sudo bind9-dnsutils; \\$' "$1" &&
   grep -qE '^RUN \{ getent passwd 1000 \|\| true; \} \| cut -d: -f1 \| xargs -r -n1 userdel -r; \{ getent group 1000 \|\| true; \} \| cut -d: -f1 \| xargs -r -n1 groupdel; \\$' "$1" &&
   awk '/xargs -r -n1 userdel -r/{u=NR} /groupadd -g 1000 rex/{g=NR} END{exit !(g && u < g)}' "$1" &&
   grep -qF "echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c" "$1" &&
@@ -785,8 +785,8 @@ ubuntu_ok() {  # ubuntu_ok <Dockerfile>
 }
 ubuntu_ok "$df" || fail "the image is not Ubuntu 24.04 pinned by digest with Ubuntu's Docker repository and GTK package, the ubuntu user removed before rex, and a checked sudoers rule for rex"
 for e in 's#^FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:#FROM public.ecr.aws/ubuntu/ubuntu:24.04\n\# @sha256:#' 's#ubuntu/ubuntu:24.04@#ubuntu/ubuntu:latest@#' 's#@sha256:[0-9a-f]\{64\}$#@sha256:abc#' \
-    's#linux/ubuntu noble stable#linux/debian bookworm stable#' 's#linux/ubuntu/gpg#linux/debian/gpg#' 's#~ubuntu.24.04~noble"; \\#~debian.12~bookworm"; \\#' 's#libgtk-3-0t64;#libgtk-3-0;#' \
-    's# locales sudo bind9-dnsutils; # locales; #' 's#^RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { getent group 1000 || true; } | cut -d: -f1 | xargs -r -n1 groupdel; \\#RUN true; \\#' \
+    's#linux/ubuntu noble stable#linux/debian bookworm stable#' 's#linux/ubuntu/gpg#linux/debian/gpg#' 's#~ubuntu.24.04~noble"; \\#~debian.12~bookworm"; \\#' 's#libgtk-3-0t64 libnss3#libgtk-3-0 libnss3#' 's# libgbm1 # #' \
+    's# tmux sudo bind9-dnsutils; # tmux; #' 's#^RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { getent group 1000 || true; } | cut -d: -f1 | xargs -r -n1 groupdel; \\#RUN true; \\#' \
     's#NOPASSWD: ALL#ALL#' 's#; chmod 0440 /etc/sudoers.d/rex; visudo -c#; chmod 0440 /etc/sudoers.d/rex#' 's#^FROM \(.*\)$#FROM \1\nFROM scratch#' \
     's#^RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt#RUN true#' 's#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex#'; do
   m="$(mutate "$df" "$e")" || { fail "ubuntu mutant $e is stale"; continue; }
@@ -1234,6 +1234,90 @@ for e in 's#v="\$(rex version)"; grep -qx "rex \${REX_VERSION}" <<<"\$v"#rex ver
   ! pipe_ok "$m" || fail "pipe mutant not caught: $e"
 done
 [[ $rc == 0 ]] && echo "OK: no version check pipes into grep -q or head in the image build (rex, pipx and aws capture the output first)"
+
+# 24. The image build reuses its cache and ships no shared key. Each ARG (all but TARGETARCH) sits right above the instruction that
+# reads it, so a changed default reruns that step and the ones below it. The steps that change least come first: apt, Docker, user,
+# mise, terminal-browser, then mise.toml and the three mise installs, then pipx, Playwright and agent-browser, then Kiro CLI, Rex and
+# the Rex config check (bumped most often, cheap to repeat), and the apt-mark baseline after the last apt install. Measured: a Rex
+# bump placed above `mise install` reran it (125 s); placed last it reruns only itself and the small steps after it (5 s). The mise
+# tools install in exactly three steps with the stated tools, each clearing /cache once. Every curl retries, the Docker key check does
+# not pipe gpg into an awk that exits, the sshd host keys the package made are removed in the apt step and nothing makes them again,
+# and nothing needs the locales package or the Java jmods. Each condition also runs on a copy with one mistake put in, which must fail.
+curl_retry='--retry 5 --retry-all-errors --retry-delay 2'
+dockerfile_instrs() {  # dockerfile_instrs <Dockerfile>: one instruction per line, continuation lines joined, comments and blank lines dropped
+  awk '
+    function flush() { if (ins != "") print ins; ins = "" }
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    { l = $0; c = (l ~ /\\$/); sub(/[[:space:]]*\\$/, "", l); gsub(/[[:space:]]+/, " ", l); sub(/^ /, "", l); if (!cont) { flush(); ins = l } else ins = ins " " l; cont = c }
+    END { flush() }' "$1"
+}
+opt_ok() {  # opt_ok <Dockerfile>
+  local f="$1" n prev=0 s k ins mise_n=0 g1='' g2='' g3='' apt_n=0
+  # ARG placement: the first instruction after an ARG (any kind) must read every ARG declared since the last instruction.
+  dockerfile_instrs "$f" | awk '
+    /^ARG [A-Za-z0-9_]+(=| |$)/ { n=$2; sub(/=.*/, "", n); if (n != "TARGETARCH") pend[n]=1; next }
+    { for (n in pend) if ($0 !~ ("[$][{]?" n "([^A-Za-z0-9_]|$)")) bad=1; delete pend }
+    END { for (n in pend) bad=1; exit bad }' || return 1
+  # Order of the steps.
+  for s in 'rm -f /etc/ssh/ssh_host_*' 'docker buildx version' 'visudo -c' 'mise --version' \
+      'terminal-browser --version' 'COPY mise.toml' 'ln -s "$(mise which omp)"' 'pipx --version' 'playwright install --with-deps' \
+      'npm install --prefix /opt/agent-browser' 'kiro-cli --version' 'grep -qx "rex ${REX_VERSION}"' '! grep -qi warning' 'apt-mark showmanual'; do
+    n="$(dockerfile_instrs "$f" | grep -nF -- "$s" | head -1 | cut -d: -f1)"; [[ -n "$n" && "$n" -gt "$prev" ]] || return 1; prev="$n"
+  done
+  # Exactly three mise installs, in order: the languages, the coding CLIs, then the rest with the checks; each clears /cache once.
+  while IFS= read -r ins; do
+    [[ "$ins" == RUN\ * && "$ins" == *'mise install'* ]] || continue
+    mise_n=$((mise_n + 1))
+    [[ "$(grep -o 'rm -rf /cache/\* /root/.cache' <<<"$ins" | wc -l)" == 1 ]] || return 1
+    case "$mise_n" in 1) g1="$ins" ;; 2) g2="$ins" ;; 3) g3="$ins" ;; esac
+  done < <(dockerfile_instrs "$f")
+  [[ "$mise_n" == 3 && "$(dockerfile_instrs "$f" | grep '^RUN ' | grep -o 'mise install' | wc -l)" == 3 ]] || return 1
+  for k in go python uv java maven gradle rust node bun pnpm '"npm:yarn"' '"npm:playwright"'; do
+    [[ "$g1" == *"mise install"*" $k"* ]] || return 1
+  done
+  [[ "$g1" == *'mise install go python uv java maven gradle rust node bun pnpm "npm:yarn" "npm:playwright";'* ]] || return 1
+  [[ "$g2" == *'mise install claude codex opencode pi "github:can1357/oh-my-pi";'* ]] || return 1
+  [[ "$g3" == *'mise install; test -z "$(mise ls --missing)"'* ]] || return 1
+  # Retries on every download, no early-closing awk, nothing for locales or jmods.
+  [[ "$(grep -c 'curl -' <(grep -v '^#' "$f"))" == "$(grep -c "curl -fsSL $curl_retry " "$f")" && "$(grep -c "curl -fsSL $curl_retry " "$f")" == 6 ]] || return 1
+  ! grep -qE '\|[[:space:]]*awk[^|]*exit' "$f" && grep -qF 'k="$(gpg --show-keys --with-colons /tmp/docker.asc)"' "$f" || return 1
+  ! grep -qE 'locales|locale-gen' <(dockerfile_instrs "$f") && [[ "$(dockerfile_instrs "$f" | grep -cE 'jmods|src[.]zip')" == 1 ]] && grep -qF 'rm -rf "$j/jmods" "$j/lib/src.zip"' "$f" || return 1
+  # The host keys: removed inside the one instruction that installs openssh-server, after the install, and nothing later makes keys.
+  while IFS= read -r ins; do
+    if [[ "$ins" == *openssh-server* ]]; then
+      apt_n=$((apt_n + 1))
+      [[ "$ins" == *'apt-get install'*'openssh-server'*'; rm -f /etc/ssh/ssh_host_*;'* ]] || return 1
+    elif [[ "$apt_n" -gt 0 ]] && grep -qE 'ssh-keygen|ssh_host_|dpkg-reconfigure' <<<"$ins"; then
+      return 1
+    fi
+  done < <(dockerfile_instrs "$f")
+  [[ "$apt_n" == 1 ]]
+}
+opt_ok "$df" || fail "the image build declares an ARG away from the instruction that reads it, runs its steps out of order, installs mise tools in other than three steps, lacks a curl retry, pipes gpg into awk exit, keeps or remakes the sshd host keys, or still ships locales or the Java jmods"
+for e in '/^ARG TARGETARCH=amd64/a ARG UNUSED_X=1' '/^ARG PIPX_VERSION=/d;/^ARG TARGETARCH=amd64/a ARG PIPX_VERSION=1.21.5' \
+    '/^ARG REX_COMMIT=/d;/^ARG TARGETARCH=amd64/a ARG REX_COMMIT=x' '/^ARG BUN_SHA256_AMD64=/d;/^ARG TARGETARCH=amd64/a ARG BUN_SHA256_AMD64=x' \
+    's#^ARG MISE_VERSION=.*#&\nARG KIRO_X=1#' 's#^ARG DOCKER_VERSION=.*#ARG DOCKER_X=1\n&#' \
+    's#^ARG TB_VERSION=.*#&\nARG ENV_X=1\nENV ENV_Y=2#' 's#^ARG PIPX_VERSION=.*#&\nCOPY mise.toml /etc/mise/other.toml#' \
+    's# '"$curl_retry"'##' 's# --retry-all-errors##' 's# --retry 5 # #' \
+    "s# $curl_retry -o /tmp/rex.tgz# -o /tmp/rex.tgz#" "s# $curl_retry -o /tmp/kiro.tgz# -o /tmp/kiro.tgz#" "s# $curl_retry -o /tmp/tb.tgz# -o /tmp/tb.tgz#" \
+    "s# $curl_retry -o /usr/local/bin/mise# -o /usr/local/bin/mise#" "s# $curl_retry -o /usr/local/bin/pipx# -o /usr/local/bin/pipx#" \
+    "s# $curl_retry https://download.docker.com# https://download.docker.com#" \
+    '/^    rm -f \/etc\/ssh\/ssh_host_\*; \\$/d' 's#rm -f /etc/ssh/ssh_host_\*; #true; #' \
+    's#^RUN apt-mark showmanual.*#&\nRUN rm -f /etc/ssh/ssh_host_*#' 's#^RUN apt-mark showmanual.*#&\nRUN ssh-keygen -A#' \
+    's#test "\$(awk -F: #test "$(gpg --show-keys --with-colons /tmp/docker.asc | awk -F: #' 's#^    k="\$(gpg --show-keys --with-colons /tmp/docker.asc)"; \\#    true; \\#' \
+    's# tmux sudo # tmux locales sudo #' 's#rm -rf "\$j/jmods" "\$j/lib/src.zip"#true#' \
+    '/^COPY mise.toml /d;/^ARG TARGETARCH=amd64/a COPY mise.toml /etc/mise/config.toml' '/^RUN apt-mark showmanual/d;/^ARG TARGETARCH=amd64/a RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt' \
+    's#^RUN apt-mark showmanual.*#&\nCOPY ssh_host_rsa_key /etc/ssh/ssh_host_rsa_key#' 's#^RUN apt-mark showmanual.*#&\nRUN mkdir /opt/mise/installs/java/x/jmods#' \
+    '/^ARG PIPX_VERSION=/d;/^ARG TARGETARCH=amd64/a ARG PIPX_VERSION' \
+    's#^RUN apt-mark showmanual.*#\# apt-mark showmanual\nRUN true#' \
+    '0,/^    rm -rf \/cache\/\* \/root\/.cache$/s##    true#' 's#^RUN mise install; \\#RUN mise install go; \\#' \
+    's#^RUN mise install claude codex opencode pi "github:can1357/oh-my-pi"; \\#RUN mise install claude codex opencode pi; \\#' \
+    's# "npm:playwright"; \\# ; \\#' 's#^    mise install go python#    mise install python#' \
+    's#^RUN mise install; \\#RUN mise install; mise install; \\#' 's#^RUN mise install; \\#RUN mise install gh; \\#'; do
+  m="$(mutate "$df" "$e")" || { fail "image build mutant $e is stale"; continue; }
+  ! opt_ok "$m" || fail "image build mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: image build cache and keys: each ARG beside the instruction that reads it, steps in order, mise installed in three steps, curl retries, no gpg-into-awk pipe, no baked or remade sshd host keys, no locales package or Java jmods"
 
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc
