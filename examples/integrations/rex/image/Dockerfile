@@ -243,9 +243,9 @@ RUN case "$TARGETARCH" in amd64) a=x64 s=$AGENT_BROWSER_INTEGRITY_AMD64 ;; arm64
 
 # Kiro CLI, pinned, checked against the SHA-256 in its release manifest. It signs in with the
 # developer's own Kiro account, not through Amazon Bedrock.
-ARG KIRO_CLI_VERSION=3.10.2
-ARG KIRO_CLI_SHA256_AMD64=af99870412f40defdf81024a55464e7a6844d22840cc206fa87edb552d5e22d0
-ARG KIRO_CLI_SHA256_ARM64=c4fbbb7e18632c3fa054afcf00da84b0be42ef1fd82fc17dc37204d36e91424e
+ARG KIRO_CLI_VERSION=3.12.1
+ARG KIRO_CLI_SHA256_AMD64=8e84fdacfdf1d31547d216ec2598121a676340f68947b1edc1cfddd475d1d7a8
+ARG KIRO_CLI_SHA256_ARM64=78c9c18d8294787a74cdaf82ccef8d1ff8cab5916ae00b0214b8a0002e0ec4ee
 RUN case "$TARGETARCH" in amd64) a=x86_64 s=$KIRO_CLI_SHA256_AMD64 ;; arm64) a=aarch64 s=$KIRO_CLI_SHA256_ARM64 ;; esac; \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o /tmp/kiro.tgz "https://prod.download.cli.kiro.dev/stable/${KIRO_CLI_VERSION}/kirocli-$a-linux.tar.gz"; \
     echo "$s  /tmp/kiro.tgz" | sha256sum -c -; \

@@ -617,7 +617,7 @@ settings and sessions stay in `/workspace/.home/omp/agent` on S3 Files. On its f
 Pi asks whether to copy Claude Code's settings into its own, and that question would take the
 first keys typed into the pane, so the pod answers it: Oh My Pi reads its own settings only.
 
-**Kiro CLI** cannot use the gateway: Kiro CLI 3.10.2 has a model option and no base URL, endpoint
+**Kiro CLI** cannot use the gateway: Kiro CLI 3.12.1 has a model option and no base URL, endpoint
 or provider option. It uses the models Kiro serves to a Kiro account. It stays in the image for a
 developer who has a Kiro account. Its model access is Kiro's own: its requests go to Kiro, not to
 the gateway or to this account's Bedrock, and the blueprint's gateway, model names and IAM role do
@@ -962,7 +962,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | [Amazon EFS CSI driver](https://github.com/kubernetes-sigs/aws-efs-csi-driver) add-on | 3.6.0 (3.5.1 or newer for S3 Files) |
 | Docker Engine, sidecar (`docker:dind`) | 29.9.2 |
 | Docker CLI and Buildx, in the image | 29.9.2, 0.39.1 |
-| Kiro CLI | 3.10.2 |
+| Kiro CLI | 3.12.1 |
 | [terminal-browser](https://github.com/zenbu-labs/terminal-browser) | 0.19.0 |
 | [@playwright/cli](https://www.npmjs.com/package/@playwright/cli) | 0.1.26 |
 | [agent-browser](https://github.com/vercel-labs/agent-browser) | 0.45.1 |
