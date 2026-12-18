@@ -144,8 +144,8 @@ spec:
         - {name: tmp, emptyDir: {}}
         # A container's own /dev/shm is 64 MiB. Each open terminal-browser keeps about 15 MiB of frames
         # there and a browser that stops can leave its frames behind; once it is full, no browser starts.
-        # In memory, so it counts against POD_MEMORY.
-        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}
+        # In memory, so it counts against POD_MEMORY. The size is pod.shm (POD_SHM in .env), 2Gi by default.
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: {{ .Values.pod.shm }}}}
         - name: docker-data
           ephemeral:
             volumeClaimTemplate:

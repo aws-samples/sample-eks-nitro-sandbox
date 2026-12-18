@@ -18,9 +18,12 @@ s3files:
   accessPointId: ""
 
 # The pod's size. A sandbox is sized when it boots; changing it replaces the pod.
+# shm: the in-memory /dev/shm (terminal-browser and Chromium keep their frames there, about 15 MiB for each open browser).
+# It is memory, so it counts against pod.memory; keep it at most half of it (the scripts refuse more). A memory quantity in whole Mi or Gi.
 pod:
   cpu: "2"
   memory: 8Gi
+  shm: 2Gi
 
 # The pod's disks. A sandbox is sized when it boots, so changing any of these replaces the pod.
 # size: the guest's own disk (the pod's ephemeral-storage), shared by /data, the home folder, /tmp and the root file system.

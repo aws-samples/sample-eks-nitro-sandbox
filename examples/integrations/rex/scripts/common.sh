@@ -11,6 +11,8 @@ mkdir -p "$TMP_DIR"
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 skip() { printf 'SKIPPED: %s\n' "$*" >&2; }
+# A memory quantity in whole Mi or Gi, in Mi. 10# keeps a leading zero from being read as octal.
+to_mi() { local n="${1%[MG]i}"; if [[ "$1" == *Gi ]]; then echo $((10#$n * 1024)); else echo $((10#$n)); fi; }
 
 load_env() {
   # A DEVELOPER given on the command line (DEVELOPER=dev2 ./scripts/setup.sh, or clean.sh for each exposed
@@ -21,7 +23,7 @@ load_env() {
   : "${CLUSTER_NAME:=sandbox-demo}" "${AWS_REGION:=us-west-2}" "${NAMESPACE:=rex}" "${DEVELOPER:=dev1}"
   : "${DEFAULT_MODEL:=sonnet}" "${CODEX_MODEL:=gpt-5.6-terra}"
   : "${POD_DISK:=10Gi}" "${POD_CACHE_DISK:=20Gi}" "${POD_DOCKER_DISK:=40Gi}"
-  : "${POD_CPU:=2}" "${POD_MEMORY:=8Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
+  : "${POD_CPU:=2}" "${POD_MEMORY:=8Gi}" "${POD_SHM:=2Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
   : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}" "${EDNS_ROLE:=rex-external-dns-$CLUSTER_NAME}" "${WEB_SEARCH:=on}"
   [[ "$WEB_SEARCH" =~ ^(on|off)$ ]] || die "WEB_SEARCH '$WEB_SEARCH' is not on or off"
   [[ -z "${MODEL_ID:-}" ]] ||
@@ -44,6 +46,11 @@ load_env() {
   [[ "$CODEX_MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "CODEX_MODEL '$CODEX_MODEL' is not a model name, such as gpt-5.6-terra"
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
   [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
+  # /dev/shm is memory: the same rule as the chart's schema, and at most half of the pod's memory, which it is counted in
+  # (a full one left more than that would leave the processes too little, and the container is OOM-killed).
+  [[ "$POD_SHM" =~ ^[1-9][0-9]{0,6}(Mi|Gi)$ ]] || die "POD_SHM '$POD_SHM' is not a size in whole Mi or Gi, such as 2Gi"
+  (( $(to_mi "$POD_SHM") * 2 <= $(to_mi "$POD_MEMORY") )) ||
+    die "POD_SHM '$POD_SHM' is more than half of POD_MEMORY '$POD_MEMORY'; /dev/shm is memory, and a full one would leave the processes too little"
   # The same rule as the chart's schema: whole numbers of Gi or Ti.
   local disk
   for disk in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK; do
@@ -369,13 +376,13 @@ write_values() {
   [[ -s "$SSH_PUBLIC_KEY_FILE" ]] || die "no SSH public key at $SSH_PUBLIC_KEY_FILE; set SSH_PUBLIC_KEY_FILE in .env"
   VALUES_FILE="$TMP_DIR/values-$DEVELOPER.json"
   jq -n --arg name "$DEVELOPER" --arg image "$img" --arg fs "$(state_get S3F_FS_ID)" --arg ap "$ap" \
-    --arg cpu "$POD_CPU" --arg mem "$POD_MEMORY" --arg dsk "$POD_DISK" --arg cdsk "$POD_CACHE_DISK" --arg ddsk "$POD_DOCKER_DISK" --arg sc "$sc" --arg dm "$DEFAULT_MODEL" --arg cm "$CODEX_MODEL" \
+    --arg cpu "$POD_CPU" --arg mem "$POD_MEMORY" --arg shm "$POD_SHM" --arg dsk "$POD_DISK" --arg cdsk "$POD_CACHE_DISK" --arg ddsk "$POD_DOCKER_DISK" --arg sc "$sc" --arg dm "$DEFAULT_MODEL" --arg cm "$CODEX_MODEL" \
     --arg dom "$dom" --arg rng "$rng" --argjson ws "$([[ "$WEB_SEARCH" == on ]] && echo true || echo false)" \
     --argjson susp "$1" --rawfile keys "$SSH_PUBLIC_KEY_FILE" '
     {name: $name, image: $image, suspended: $susp, defaultModel: $dm, codexModel: $cm, webSearch: {enabled: $ws},
      expose: (if $dom == "" then {enabled: false} else {enabled: true, domain: $dom, sourceRanges: ($rng | split(","))} end),
      sshKeys: ($keys | split("\n") | map(select(length > 0))),
-     s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem},
+     s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem, shm: $shm},
      disk: {size: $dsk, cache: $cdsk, docker: $ddsk, storageClass: $sc}}' >"$VALUES_FILE"
   # EXTRA_VALUES_FILE (optional, in .env): your own Helm values file, such as podAnnotations or
   # expose.annotations. It comes BEFORE the generated file, so it cannot change anything the scripts manage
