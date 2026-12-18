@@ -165,7 +165,7 @@ shell and coding CLI as well. The pod therefore gives the two heavy folders disk
 | `/data`, `/home/rex`, `/tmp`, and the root file system | the guest's own disk (`/dev/vdb2`, 9.9 GB shown by `df`) | 10Gi | `POD_DISK`, the container's `ephemeral-storage` |
 | `/cache` | an EBS volume of its own (`/dev/vdf`, 20 GB shown) | 20Gi | `POD_CACHE_DISK` |
 | `/var/lib/docker` (the `dind` container) | an EBS volume of its own (`/dev/vde`, 39.1 GB shown) | 40Gi | `POD_DOCKER_DISK` |
-| `/dev/shm` | memory | 1Gi | counted in `POD_MEMORY` |
+| `/dev/shm` | memory | 2Gi | `POD_SHM`, counted in `POD_MEMORY` |
 | Docker's `/run`, the socket and its config | the guest's own disk | small | not set |
 | `/workspace` | Amazon S3 Files | no limit | not set |
 
@@ -681,7 +681,7 @@ Every coding CLI can drive a browser two ways, and the pod sets both up at every
   (about 300 MB) for Playwright and terminal-browser's own (about 330 MB). Its release tarball is pinned
   and checked against its SHA-256 and unpacked under `/opt/terminal-browser`; the installer script is not
   used. It passes frames to the pane through `/dev/shm`, about 15 MiB for each open browser, so the
-  chart mounts a 1 GiB in-memory `/dev/shm` in place of the container's 64 MiB one; that memory counts
+  chart mounts a 2 GiB in-memory `/dev/shm` (`POD_SHM`) in place of the container's 64 MiB one; that memory counts
   against the pod's. Telemetry is off (`TERMINAL_BROWSER_NO_TELEMETRY=1`). Chromium's own sandbox needs
   unprivileged user namespaces or a root-owned setuid helper, and the pod has neither: the sandbox's
   guest kernel allows no user namespaces, and the image has no setuid sandbox helper (`sudo` does not add one). The image
@@ -1076,6 +1076,7 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `DEVELOPER` | `dev1` | The developer's name, and the name of their Helm release: the `Sandbox` is `rex-<DEVELOPER>`. Lower case letters, digits and dashes, starting with a letter, 22 characters at most; not `rex-platform` or `gateway`, and not ending in `-ssh`, `-ssh-public` or `-ssh-keys`. |
 | `SSH_PUBLIC_KEY_FILE` | `~/.ssh/id_ed25519.pub` | The public keys that may log in, one per line; the private keys stay on your devices |
 | `POD_CPU`, `POD_MEMORY` | `2`, `8Gi` | The pod's size ([Pod size](#pod-size)) |
+| `POD_SHM` | `2Gi` | The pod's in-memory `/dev/shm`, whole `Mi` or `Gi`, smaller than `POD_MEMORY` ([Pod size](#pod-size)) |
 | `POD_DISK`, `POD_CACHE_DISK`, `POD_DOCKER_DISK` | `10Gi`, `20Gi`, `40Gi` | The pod's disks, whole numbers of `Gi` or `Ti` ([The pod's disks](#the-pods-disks)) |
 | `STORAGE_CLASS` | unset | Optional: the EBS `StorageClass` of the two volumes. Unset: the one default class that fits, or the blueprint's own `rex-gp3` |
 | `DEFAULT_MODEL` | `sonnet` | The model Claude Code, Pi, Oh My Pi and OpenCode start on: `opus`, `sonnet` or `haiku` |
@@ -1125,6 +1126,12 @@ Then restart the pod, which boots a new sandbox at the new size:
 The workspace and the Rex sessions come back after the restart, as after any suspend and resume.
 `stop.sh` and `start.sh` apply it too. A `helm upgrade` on a running pod changes the `Sandbox`
 only, and the pod keeps its size until it is made again.
+
+`/dev/shm` is 2Gi by default (`POD_SHM`). Each open terminal-browser keeps about 15 MiB of frames there, and Chromium and
+Playwright use it too, so raise it for a developer who keeps many browsers open (`POD_SHM=4Gi`). It is memory: nothing is
+reserved until something is written, but what is written counts against `POD_MEMORY`, so `setup.sh` and `start.sh` refuse a
+`POD_SHM` that is not smaller than `POD_MEMORY`. It is fixed when the pod boots, so a change takes the same
+`suspend.sh` and `resume.sh` as the CPU and memory.
 
 ### The model name table
 

@@ -27,9 +27,9 @@ if command -v helm >/dev/null; then
     fail "the rendered Sandbox does not mount the home volume at the chart's rex.home ($chart_home)"
   # 10. terminal-browser keeps its frames in /dev/shm, which is 64 MiB in a container unless the pod mounts its own.
   [[ "$(grep -c '{name: shm, mountPath: /dev/shm}' <<<"$rendered")" == 2 ]] &&
-    grep -q '{name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}' <<<"$rendered" &&
+    grep -q '{name: shm, emptyDir: {medium: Memory, sizeLimit: 2Gi}}' <<<"$rendered" &&
     grep -qF '["chmod", "01777", "/tmp", "/dev/shm"]' <<<"$rendered" ||
-    fail "the rendered Sandbox does not give the rex container a 1Gi in-memory /dev/shm with mode 1777"
+    fail "the rendered Sandbox does not give the rex container a 2Gi in-memory /dev/shm with mode 1777"
 else
   fail "helm is not installed; it renders the developer chart for this check"
 fi
@@ -1235,5 +1235,64 @@ for e in 's#v="\$(rex version)"; grep -qx "rex \${REX_VERSION}" <<<"\$v"#rex ver
 done
 [[ $rc == 0 ]] && echo "OK: no version check pipes into grep -q or head in the image build (rex, pipx and aws capture the output first)"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
+# 24. The pod's /dev/shm. It is an in-memory emptyDir whose size is the chart value pod.shm (2Gi by default, POD_SHM in .env), so the
+# admin sets it without editing the chart. The value is a whole number of Mi or Gi in the chart's schema and in common.sh, the
+# defaults agree in values.yaml, common.sh and .env.example, and common.sh refuses a size that is not smaller than POD_MEMORY (the
+# memory it is counted in), comparing the two in Mi. Each condition also runs on a copy with one mistake put in, which must fail.
+shm_chart_ok() {  # shm_chart_ok <chart folder>
+  local c="$1" lv="$1/ci/lint-values.yaml" out bad
+  out="$(helm template dev1 "$c" -f "$lv" 2>&1)" || return 1
+  [[ "$(grep -c 'sizeLimit: 2Gi' <<<"$out")" == 1 && "$(grep -c 'sizeLimit' <<<"$out")" == 1 ]] || return 1
+  out="$(helm template dev1 "$c" -f "$lv" --set-string pod.shm=4Gi 2>&1)" || return 1
+  grep -q '{name: shm, emptyDir: {medium: Memory, sizeLimit: 4Gi}}' <<<"$out" && ! grep -q 'sizeLimit: 2Gi' <<<"$out" || return 1
+  helm template dev1 "$c" -f "$lv" --set-string pod.shm=512Mi >/dev/null 2>&1 || return 1
+  for bad in 0Gi 1.5Gi 2G 2 -1Gi 02Gi 512MB Gi ""; do ! helm template dev1 "$c" -f "$lv" --set-string "pod.shm=$bad" >/dev/null 2>&1 || return 1; done
+}
+shm_defaults_ok() {  # shm_defaults_ok <values.yaml> <common.sh> <.env.example>
+  local v c e
+  v="$(sed -n '/^pod:/,/^$/s/^  shm: \(.*\)$/\1/p' "$1")"
+  c="$(sed -n 's/.*\${POD_SHM:=\([^}]*\)}.*/\1/p' "$2")"
+  e="$(sed -n 's/^POD_SHM=\(.*\)$/\1/p' "$3")"
+  [[ -n "$v" && "$v" == "$c" && "$v" == "$e" ]]
+}
+shm_env_ok() {  # shm_env_ok <common.sh>
+  local cs bad out
+  cs="$(place_common "$1")"
+  for bad in 0Gi 1.5Gi 2G 2 -1Gi 02Gi 512MB; do
+    out="$(env "POD_SHM=$bad" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" 2>&1)" && return 1
+    grep -q "POD_SHM '$bad' is not a size in whole Mi or Gi" <<<"$out" || return 1
+  done
+  # not smaller than POD_MEMORY: equal, bigger, and the same size written in the other unit
+  for bad in "8Gi 8Gi" "9Gi 8Gi" "4Gi 4096Mi" "4096Mi 4Gi" "8Gi 08Gi"; do
+    out="$(env "POD_SHM=${bad% *}" "POD_MEMORY=${bad#* }" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" 2>&1)" && return 1
+    grep -q "is not smaller than POD_MEMORY" <<<"$out" || return 1
+  done
+  # accepted: the default, a bigger size in a bigger pod, one Mi under, Mi units, and a leading zero in POD_MEMORY (not octal)
+  for bad in "2Gi 8Gi" "7Gi 8Gi" "512Mi 4Gi" "4095Mi 4Gi" "2Gi 08Gi" "2Gi 4Gi"; do
+    env "POD_SHM=${bad% *}" "POD_MEMORY=${bad#* }" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" >/dev/null 2>&1 || return 1
+  done
+  bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" >/dev/null 2>&1 || return 1
+  grep -q 'pod: {cpu: \$cpu, memory: \$mem, shm: \$shm}' "$1" && grep -q -- '--arg mem "\$POD_MEMORY" --arg shm "\$POD_SHM"' "$1"
+}
+if command -v helm >/dev/null; then
+  shm_chart_ok "$DIR/charts/rex-developer" || fail "the developer chart does not size /dev/shm from pod.shm (2Gi by default), or accepts a bad size"
+  for e in 'templates/sandbox.yaml|s/sizeLimit: {{ .Values.pod.shm }}/sizeLimit: 1Gi/' 'templates/sandbox.yaml|s/sizeLimit: {{ .Values.pod.shm }}/sizeLimit: {{ .Values.pod.memory }}/' \
+      'values.yaml|s/^  shm: 2Gi$/  shm: 1Gi/' 'values.yaml|/^  shm: 2Gi$/d' \
+      'values.schema.json|s/\^\[1-9\]\[0-9\]\*(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 'values.schema.json|s/\^\[1-9\]\[0-9\]\*(Mi|Gi)\$/^[0-9]*(Mi|Gi)$/'; do
+    m="$(chart_copy "${e%%|*}" "${e#*|}")" || { fail "shm mutant $e is stale"; continue; }
+    ! shm_chart_ok "$m" || fail "shm mutant not caught: $e"
+  done
+fi
+shm_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$DIR/scripts/common.sh" "$DIR/.env.example" || fail "the /dev/shm default differs between values.yaml, common.sh and .env.example"
+m="$(mutate "$DIR/.env.example" 's/^POD_SHM=2Gi$/POD_SHM=3Gi/')" && { ! shm_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$DIR/scripts/common.sh" "$m" || fail "shm default mutant not caught: .env.example"; }
+m="$(mutate "$DIR/scripts/common.sh" 's/\${POD_SHM:=2Gi}/${POD_SHM:=1Gi}/')" && { ! shm_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$m" "$DIR/.env.example" || fail "shm default mutant not caught: common.sh"; }
+shm_env_ok "$DIR/scripts/common.sh" || fail "common.sh does not refuse a bad POD_SHM or one not smaller than POD_MEMORY, accepts a good one, or does not pass it to the chart"
+for e in 's/\^\[1-9\]\[0-9\]\*(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 's/\^\[1-9\]\[0-9\]\*(Mi|Gi)\$/^[0-9]*(Mi|Gi)$/' 's/^  (( \$(to_mi "\$POD_SHM") < /  (( 1 || $(to_mi "$POD_SHM") < /' \
+    's/to_mi "\$POD_SHM") < /to_mi "$POD_SHM") <= /' 's/ \* 1024))/))/' 's/10#\$n/$n/g' 's/, shm: \$shm}/, shm: $mem}/' 's/--arg shm "\$POD_SHM"/--arg shm "$POD_MEMORY"/'; do
+  m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "shm env mutant $e is stale"; continue; }
+  ! shm_env_ok "$m" || fail "shm env mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: /dev/shm: 2Gi by default from pod.shm (POD_SHM), whole Mi or Gi, smaller than POD_MEMORY, defaults agree"
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 2Gi from pod.shm; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc
