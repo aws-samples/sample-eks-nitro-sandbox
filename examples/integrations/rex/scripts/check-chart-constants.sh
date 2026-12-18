@@ -940,7 +940,7 @@ for e in '/rollout restart deployment\/rex-search/d' 's/^ws_up$/true/' 's/^ws_up
   m="$(mutate "$DIR/scripts/setup.sh" "$e")" || { fail "setup.sh web search mutant $e is stale"; continue; }
   ! ws_script_ok "$wsh" "$m" "$DIR/scripts/clean.sh" || fail "setup.sh web search mutant not caught: $e"
 done
-m="$(mutate "$DIR/scripts/clean.sh" 's/^ws_down || rc=1/ws_down/')" && { ! ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$m" || fail "clean.sh web search mutant not caught: the result of ws_down is dropped"; } || fail "clean.sh web search mutant is stale"
+m="$(mutate "$DIR/scripts/clean.sh" 's/^  ws_down || rc=1/  ws_down/')" && { ! ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$m" || fail "clean.sh web search mutant not caught: the result of ws_down is dropped"; } || fail "clean.sh web search mutant is stale"
 # rex-websearch.sh on a scratch HOME.
 wsk="$scratch/wsk"; mkdir -p "$wsk/web-search"   # the image's skills folder: the Dockerfile renames skill-body.md to SKILL.md
 cp "$DIR/image/websearch-skills/web-search/skill-body.md" "$wsk/web-search/SKILL.md"; cp "$DIR/image/websearch-skills/VERSION" "$wsk/VERSION"
@@ -1386,6 +1386,67 @@ for e in 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 's/\^\[1-9\]\[0-
   ! shm_env_ok "$m" || fail "shm env mutant not caught: $e"
 done
 [[ $rc == 0 ]] && echo "OK: /dev/shm: 2Gi by default from pod.shm (POD_SHM), whole Mi or Gi, at most half of POD_MEMORY, defaults agree"
+
+# 26. The account-wide resources. The role rex-bedrock, the web search gateway and roles, the ECR repository and the S3 Files file
+# system, bucket and role have one name per account, so clean.sh for one namespace must leave them while another install uses them
+# (another namespace labelled part-of=rex, or another namespace's Pod Identity association of rex-gateway or rex-search), also when
+# that cannot be looked up, and must leave the web search resources alone with WEB_SEARCH=off. The last install still deletes them.
+# Run the real clean.sh of a copy of scripts/ and deploy/ against stub aws, kubectl and helm (scripts/tests/stubs), which log each call.
+sc_n=0
+shared_tree() {  # shared_tree [<file in scripts/> <sed expression>]: prints a copy of the blueprint, with that one mistake put in
+  local c="$scratch/sc$((++sc_n))/examples/integrations/rex" f
+  mkdir -p "$c"; cp -r "$DIR/scripts" "$DIR/deploy" "$c/"
+  if [[ $# -gt 0 ]]; then
+    f="$c/scripts/$1"; sed "$2" "$f" >"$f.m"; cmp -s "$f" "$f.m" && { echo "mutant did not change $1" >&2; return 1; }; mv "$f.m" "$f"
+  fi
+  echo "$c"
+}
+shared_run() {  # shared_run <tree> <other namespaces> <WEB_SEARCH> [<word that makes a stub call fail>]: sets SR_OUT, SR_RC, SR_LOG
+  SR_LOG="$scratch/sr$((++sc_n)).log"; : >"$SR_LOG"; SR_RC=0
+  SR_OUT="$(STUB_LOG="$SR_LOG" STUB_NS=rex-t1 STUB_OTHERS="$2" STUB_ASSOC="${5:-}" STUB_FAIL="${4:-}" PATH="$1/scripts/tests/stubs:$PATH" \
+    NAMESPACE=rex-t1 DEVELOPER=t1 WEB_SEARCH="$3" bash "$1/scripts/clean.sh" 2>&1)" || SR_RC=$?
+}
+shared_kept() {  # nothing with an account-wide name was deleted, each says so, and the clean up failed
+  [[ $SR_RC != 0 ]] && ! grep -qE 'aws (iam delete-role|ecr delete-repository|bedrock-agentcore-control delete|s3files delete|s3api delete)' "$SR_LOG" &&
+  for w in 'role rex-bedrock stays' 'AgentCore gateway rex-web-search and its target stay' 'role rex-web-search-proxy stays' 'role rex-web-search-gw stays' \
+      'ECR repository rex stays' 'the S3 Files file system, its access points, security group, role and bucket stay'; do
+    grep -qF "SKIPPED: $w" <<<"$SR_OUT" || return 1
+  done
+}
+shared_ok() {  # shared_ok <tree>
+  local t="$1"
+  # another namespace labelled part-of=rex, by label alone and by its association alone
+  shared_run "$t" rex on; shared_kept && grep -qF 'namespace(s) rex' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "" "rex-x"; shared_kept && grep -qF 'rex-gateway in rex-x' <<<"$SR_OUT" || return 1
+  # a lookup that fails is "in use", never "none"
+  shared_run "$t" "" on "get namespace -l"; shared_kept && grep -qF 'could not be listed' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "list-pod-identity-associations --cluster-name sandbox-demo --output json"; shared_kept && grep -qF 'could not be listed' <<<"$SR_OUT" || return 1
+  # the last install deletes them, as before; its own namespace alone is not another install
+  shared_run "$t" "" on "" "rex-t1"   # its own association of rex-gateway is no other install
+  [[ $SR_RC == 0 ]] && grep -qE 'aws iam delete-role --role-name rex-bedrock$' "$SR_LOG" && grep -qE 'aws iam delete-role --role-name rex-web-search-proxy$' "$SR_LOG" &&
+    grep -qE 'aws iam delete-role --role-name rex-web-search-gw$' "$SR_LOG" && grep -qE 'aws ecr delete-repository --repository-name rex ' "$SR_LOG" || return 1
+  # WEB_SEARCH=off: no AgentCore call and no web search role is touched, the rest still goes
+  shared_run "$t" "" off
+  [[ $SR_RC == 0 ]] && ! grep -qE 'bedrock-agentcore-control|rex-web-search' "$SR_LOG" && grep -qE 'aws ecr delete-repository' "$SR_LOG" || return 1
+}
+shared_t="$(shared_tree)" && { shared_ok "$shared_t" || fail "clean.sh deletes an account-wide resource while another install uses it or while that could not be looked up, keeps one when it is the last install, or touches web search with WEB_SEARCH=off"; } || fail "could not copy the blueprint for the shared-resource check"
+for e in 'common.sh|s/select(\. != \$ns)/select(. != "")/' \
+    'common.sh|s/SHARED_WHY="the namespaces of the other installs could not be listed"; return 0/return 0/' \
+    'common.sh|s/SHARED_WHY="the Pod Identity associations of the cluster could not be listed"; return 0/return 0/' \
+    'common.sh|s/(\.serviceAccount == \$g or/(.serviceAccount == "x" or/' \
+    'common.sh|s/select(\.namespace != \$ns and (/select((/' \
+    'clean.sh|s/^shared_use$/SHARED_WHY=/' \
+    'clean.sh|/^say "4\/8/,/^say "5\/8/s/-n "\$SHARED_WHY"/-z "$SHARED_WHY"/' \
+    'clean.sh|/^say "6\/8/,/^say "7\/8/s/-n "\$SHARED_WHY"/-z "$SHARED_WHY"/' \
+    'clean.sh|/^say "8\/8/,$s/-n "\$SHARED_WHY"/-z "$SHARED_WHY"/' \
+    'clean.sh|s/^if \[\[ "\$WEB_SEARCH" != on \]\]; then/if false; then/' \
+    'websearch.sh|s/if \[\[ -n "\${SHARED_WHY:-}" \]\]; then/if false; then/' \
+    'websearch.sh|s/ws_delete_role "\$WS_GW_ROLE" gateway \$keep_gw "\$why_gw"/ws_delete_role "$WS_GW_ROLE" gateway 0 "$why_gw"/' \
+    'websearch.sh|s/ws_delete_role "\$WS_PROXY_ROLE" invoke-gateway \$keep_proxy "\$why_proxy"/ws_delete_role "$WS_PROXY_ROLE" invoke-gateway 0 "$why_proxy"/'; do
+  m="$(shared_tree "${e%%|*}" "${e#*|}")" || { fail "shared-resource mutant $e is stale"; continue; }
+  ! shared_ok "$m" || fail "shared-resource mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: clean.sh keeps the account-wide resources while another install uses them or the lookup fails, deletes them for the last install, and leaves web search alone with WEB_SEARCH=off"
 
 
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 2Gi from pod.shm; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"

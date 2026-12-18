@@ -885,7 +885,7 @@ has not measured a bill; an agent that loops can use queries fast.
 **Region.** The Web Search connector is available in `us-west-2`, `eu-central-1` and `ap-southeast-1`. In another Region
 `setup.sh` stops and tells you to set `WEB_SEARCH=off`, which creates nothing and writes no entries. Changing a running
 install to `off` removes the proxy at the next `setup.sh`, and the entries at the next pod start. The AgentCore gateway
-and roles stay until `clean.sh`.
+and roles stay until the last install's `clean.sh` run with `WEB_SEARCH=on` (see Clean up).
 
 ```text
 $ web-search "kubernetes-sigs gateway-api latest release" 1
@@ -1822,6 +1822,16 @@ When it could not remove or check something, it says what with a `SKIPPED:` line
 `Clean up is incomplete: see the SKIPPED lines above.` and exits non-zero. A volume that carries
 the blueprint's mark and a claim in the namespace but belongs to no release is one of those: it
 is reported, not deleted.
+
+**Account-wide resources.** Some names are one per account, not one per namespace: the Bedrock role `rex-bedrock`, the web
+search gateway `rex-web-search` and its roles, the ECR repository `rex`, and the S3 Files file system, bucket and role. Every
+install in the account shares them, so `clean.sh` for one namespace or developer removes them only when no other install uses
+them. It counts another install when a namespace other than yours carries `app.kubernetes.io/part-of=rex`, or when another
+namespace has a Pod Identity association for `rex-gateway` or `rex-search`; a lookup that fails counts as in use. Then each of
+them gets a `SKIPPED:` line that says what it found, the rest of your install is still removed, and the script exits non-zero.
+The last install to be cleaned removes them. It looks at the cluster in `.env` only: another cluster of the same account that
+uses these names is not visible to it. With `WEB_SEARCH=off`, `clean.sh` does not touch the web search gateway or roles at
+all; to remove an earlier web search of the last install, set `WEB_SEARCH=on` for that run.
 
 The web search part is removed in order: the gateway's target, then the gateway once it has no target, the proxy's Pod Identity
 association, and last the two roles. Each is removed only when it carries `ManagedBy=rex`; one that does not, or a lookup that
