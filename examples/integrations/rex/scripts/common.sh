@@ -16,21 +16,23 @@ skip() { printf 'SKIPPED: %s\n' "$*" >&2; }
 # ManagedBy=rex. Unset gives the default below; set empty for none. The default is the maintainers' own account rule, not a
 # requirement of AWS or of the blueprint: replace it with your organization's tags. A key (up to 128) or value (up to 256) is
 # letters, digits and _ . : / @ + - (no space, comma or =); a key may not start with aws: or eks: (AWS reserves them), be
-# ManagedBy, or repeat.
+# ManagedBy, or repeat; a value is not empty; at most 20 pairs.
 # shortcut: no spaces in a tag, because the CLI shorthand and the StorageClass parameters take one unquoted word; upgrade when a reader needs them.
 EXTRA_TAGS_DEFAULT=auto-delete=no
 # build_tags: checks EXTRA_TAGS and builds the forms each service takes: TAG_PAIRS (k=v, ManagedBy first), TAGS_IAM and
 # TAGS_S3F (arrays of arguments for --tags), TAGS_MAP (ManagedBy=rex,k=v), TAGS_EXTRA (the extra pairs only, comma separated),
 # TAGS_BUCKET and TAGS_EC2 (the lists inside --tagging TagSet=[...] and --tag-specifications).
 build_tags() {
-  local item k v lower seen=" " list
+  local item k v lower seen=" " items
   TAG_PAIRS=("ManagedBy=$SAMPLE") TAGS_EXTRA=""
   TAGS_IAM=("Key=ManagedBy,Value=$SAMPLE") TAGS_S3F=("key=ManagedBy,value=$SAMPLE")
   TAGS_MAP="ManagedBy=$SAMPLE" TAGS_BUCKET="{Key=ManagedBy,Value=$SAMPLE}" TAGS_EC2="{Key=ManagedBy,Value=$SAMPLE}"
   [[ -n "$EXTRA_TAGS" ]] || return 0
   [[ "$EXTRA_TAGS" != ,* && "$EXTRA_TAGS" != *, && "$EXTRA_TAGS" != *,,* ]] || die "EXTRA_TAGS '$EXTRA_TAGS' has an empty entry; use key=value,key=value"
-  list="${EXTRA_TAGS//,/ }"
-  for item in $list; do
+  [[ "$EXTRA_TAGS" != *$'\n'* ]] || die "EXTRA_TAGS must be on one line"
+  IFS=, read -r -a items <<<"$EXTRA_TAGS"   # an array, so a * in a value is never expanded to file names
+  (( ${#items[@]} <= 20 )) || die "EXTRA_TAGS has ${#items[@]} pairs; at most 20 (a resource holds 50 tags, and AWS and the driver add some)"
+  for item in "${items[@]}"; do
     [[ "$item" =~ ^([A-Za-z0-9_.:/@+-]{1,128})=([A-Za-z0-9_.:/@+-]{1,256})$ ]] ||
       die "EXTRA_TAGS entry '$item' is not key=value (letters, digits and _ . : / @ + - only; key up to 128, value up to 256 characters)"
     k="${BASH_REMATCH[1]}" v="${BASH_REMATCH[2]}"

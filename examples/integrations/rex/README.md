@@ -1819,7 +1819,8 @@ EXTRA_TAGS=owner=team-a,cost-center=42
 ```
 
 `setup.sh` stops on a pair that is not `key=value`, a key that starts with `aws:` or `eks:` (AWS reserves them), `ManagedBy`, or a key
-that appears twice. Keys and values hold letters, digits and `_ . : / @ + -` only, so no spaces.
+that appears twice, an empty value, or more than 20 pairs (a resource holds 50 tags, and AWS and the driver add some). Keys and values
+hold letters, digits and `_ . : / @ + -` only, so no spaces.
 
 **The EBS volumes.** The EBS CSI driver creates them, not the blueprint, so the tags come from the StorageClass: one
 `tagSpecification_N` parameter per tag. A StorageClass is used only when it carries `ManagedBy=rex` and every pair of `EXTRA_TAGS`.

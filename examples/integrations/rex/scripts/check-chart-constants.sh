@@ -1437,6 +1437,10 @@ tags_ok() {  # tags_ok <common.sh>
   [[ "$(tags_run "$1" "")" == 'ManagedBy=rex|{Key=ManagedBy,Value=rex}||Key=ManagedBy,Value=rex|key=ManagedBy,value=rex|{Key=ManagedBy,Value=rex}' ]] || return 1
   [[ "$(tags_run "$1" "owner=team-a,cost-center=42")" == 'ManagedBy=rex,owner=team-a,cost-center=42|{Key=ManagedBy,Value=rex},{Key=owner,Value=team-a},{Key=cost-center,Value=42}|owner=team-a,cost-center=42|Key=ManagedBy,Value=rex Key=owner,Value=team-a Key=cost-center,Value=42|key=ManagedBy,value=rex key=owner,value=team-a key=cost-center,value=42|{Key=ManagedBy,Value=rex},{Key=owner,Value=team-a},{Key=cost-center,Value=42}' ]] || return 1
   tags_run "$1" "x:y/z@q+r.s_t-u=v:1" >/dev/null || return 1
+  # at most 20 pairs; a new line is refused, not cut off; and a * is no file name pattern (a file called x=1 would make it a pair)
+  tags_run "$1" "$(seq -s, -f 'k%g=v' 1 20)" >/dev/null && ! tags_run "$1" "$(seq -s, -f 'k%g=v' 1 21)" >/dev/null || return 1
+  ! tags_run "$1" "a=1"$'\n'"b=2" >/dev/null || return 1
+  mkdir -p "$scratch/glob" && : >"$scratch/glob/x=1" && ( cd "$scratch/glob" && ! tags_run "$1" '*' >/dev/null ) || return 1
   for bad in "aws:x=1" "AWS:x=1" "eks:x=1" "Eks:x=1" "ManagedBy=x" "a=1,a=2" "a" "=1" "a=" "a b=1" "a=1,,b=2" ",a=1" "a=1," "a=b c" "a=1;b=2" 'a=$(x)'; do
     ! tags_run "$1" "$bad" >/dev/null || return 1
   done
@@ -1446,6 +1450,7 @@ for e in 's/^EXTRA_TAGS_DEFAULT=auto-delete=no/EXTRA_TAGS_DEFAULT=/' 's/: "\${EX
     's/\[\[ "\$lower" != aws:\* && "\$lower" != eks:\* \]\] || die/true || die/' 's/\[\[ "\$lower" != aws:\* && "\$lower" != eks:\* \]\]/[[ "$lower" != aws:* ]]/' \
     's/\[\[ "\$k" != "ManagedBy" \]\] || die/true || die/' 's/\[\[ "\$seen" != \*" \$k "\* \]\] || die/true || die/' \
     's/"\$EXTRA_TAGS" != ,\* && "\$EXTRA_TAGS" != \*, && "\$EXTRA_TAGS" != \*,,\*/1/' 's/{1,128})=/{0,128})=/' 's/{1,256})\$ \]\]/{0,256})$ ]]/' 's/lower="\$(printf .%s. "\$k" | tr .\[:upper:\]. .\[:lower:\].)"/lower="$k"/' \
+    's/(( \${#items\[@\]} <= 20 ))/true/' '/must be on one line/d' 's/^  IFS=, read -r -a items <<<"\$EXTRA_TAGS".*/  items=(${EXTRA_TAGS\/\/,\/ })/' \
     's/TAGS_MAP+=",\$k=\$v"/TAGS_MAP+=",$k"/' 's/TAGS_BUCKET+=",{Key=\$k,Value=\$v}"/TAGS_BUCKET+=",{Key=$k}"/' 's/^  build_tags$//' 's/TAGS_EXTRA+="\${TAGS_EXTRA:+,}\$k=\$v"/TAGS_EXTRA+="$k=$v"/'; do
   m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "EXTRA_TAGS mutant $e is stale"; continue; }
   ! tags_ok "$m" || fail "EXTRA_TAGS mutant not caught: $e"
@@ -1482,15 +1487,15 @@ nlb_ok() {  # nlb_ok <chart folder>
   grep -qF 'aws-load-balancer-additional-resource-tags: ManagedBy=rex' <<<"$out" && ! grep -q 'additional-resource-tags: ManagedBy=rex,' <<<"$out" || return 1
   jq -n '{expose: {tags: "auto-delete=no,owner=team-a"}}' >"$f"; out="$(helm template dev1 "$c" -f "$lv" -f "$f" 2>&1)" || return 1
   grep -qF 'additional-resource-tags: ManagedBy=rex,auto-delete=no,owner=team-a' <<<"$out" || return 1
-  for t in "aws:x=1" "a=1,Eks:b=2" "a" "a=1," "a b=1" "=1" "a="; do
+  for t in "aws:x=1" "a=1,Eks:b=2" "a" "a=1," "a b=1" "=1" "a=" "ManagedBy=x" "a=1,ManagedBy=x"; do
     jq -n --arg t "$t" '{expose: {tags: $t}}' >"$f"; ! helm template dev1 "$c" -f "$lv" -f "$f" >/dev/null 2>&1 || return 1
   done
 }
 if command -v helm >/dev/null; then
   nlb_ok "$DIR/charts/rex-developer" || fail "the load balancer's tags annotation is not ManagedBy=rex plus expose.tags, or the schema accepts a reserved or malformed tag"
   for e in 'templates/ssh-nlb.yaml|s/"ManagedBy=rex%s"/"ManagedBy=rex"/' 'templates/ssh-nlb.yaml|s/"ManagedBy=rex%s"/"ManagedBy=rex,auto-delete=no%s"/' 'templates/ssh-nlb.yaml|s/(printf ",%s" .Values.expose.tags)/(printf "%s" .Values.expose.tags)/' \
-      'values.schema.json|s/(\[Aa\]\[Ww\]\[Ss\]|\[Ee\]\[Kk\]\[Ss\])/([Aa][Ww][Ss])/' 'values.schema.json|s/(\^|,)(\[Aa\]/(^)([Aa]/' 'values.schema.json|s/\^\$|\^(\[A-Za-z0-9_.:\/@+-\]{1,128}=/^$|^([A-Za-z0-9_.:\/@+-]{0,128}=/' \
-      'values.schema.json|s/\]{1,256})(,/]{0,256})(,/'; do
+      'values.schema.json|s/(\[Aa\]\[Ww\]\[Ss\]|\[Ee\]\[Kk\]\[Ss\])/([Aa][Ww][Ss])/' 'values.schema.json|s/(\^|,)((\[Aa\]/(^)(([Aa]/' 'values.schema.json|s/\^\$|\^(\[A-Za-z0-9_.:\/@+-\]{1,128}=/^$|^([A-Za-z0-9_.:\/@+-]{0,128}=/' \
+      'values.schema.json|s/\]{1,256})(,/]{0,256})(,/' 'values.schema.json|s/:|ManagedBy=)/:)/'; do
     m="$(chart_copy "${e%%|*}" "${e#*|}")" || { fail "load balancer tags mutant $e is stale"; continue; }
     ! nlb_ok "$m" || fail "load balancer tags mutant not caught: $e"
   done
