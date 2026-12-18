@@ -5,6 +5,9 @@
 set -euo pipefail
 DIR="$(cd "${1:-$(dirname "${BASH_SOURCE[0]}")/..}" && pwd)"
 rc=0
+# The pod's size is not the caller's: every load_env below starts from the defaults (an exported POD_MEMORY of 2Gi would fail the
+# POD_SHM rule, which refuses a /dev/shm not smaller than the pod's memory).
+unset POD_MEMORY POD_SHM
 fail() { echo "FAIL: $*" >&2; rc=1; }
 
 # 1. The old user name. The pattern is held in a variable so this file does not match itself.
@@ -1260,7 +1263,6 @@ shm_defaults_ok() {  # shm_defaults_ok <values.yaml> <common.sh> <.env.example>
 shm_env_ok() {  # shm_env_ok <common.sh>
   local cs bad out
   cs="$(place_common "$1")"
-  unset POD_MEMORY POD_SHM     # not the caller's: the defaults are what the cases below start from
   for bad in 0Gi 1.5Gi 2G 2 -1Gi 02Gi 512MB 2Gix "2Gi " 2Ki 2Ti 99999999Gi 9999999999999999Gi; do
     out="$(env "POD_SHM=$bad" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" 2>&1)" && return 1
     grep -q "POD_SHM '$bad' is not a size in whole Mi or Gi" <<<"$out" || return 1
