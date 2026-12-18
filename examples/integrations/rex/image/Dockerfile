@@ -55,6 +55,8 @@ ARG BUILDX_VERSION=0.39.1
 # Docker's release key (https://docs.docker.com/engine/install/ubuntu/)
 ARG DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 
+# pipefail is on, so a version check never pipes into grep -q: grep exits at the first match, the command can still be
+# writing, dies of SIGPIPE and the step fails with exit 141 on a busy builder. Capture the output, then test it.
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
@@ -136,7 +138,7 @@ RUN mkdir -p /cache; \
     echo "$s  $(mise which omp)" | sha256sum -c -; omp --version; \
     case "$TARGETARCH" in amd64) s=$BUN_SHA256_AMD64 ;; arm64) s=$BUN_SHA256_ARM64 ;; esac; \
     echo "$s  $(mise which bun)" | sha256sum -c -; bun --version; pnpm --version; yarn --version; gh --version; \
-    kubectl version --client; helm version --short; terraform version; aws --version | grep -q '^aws-cli/2'; \
+    kubectl version --client; helm version --short; terraform version; v="$(aws --version)"; grep -q '^aws-cli/2' <<<"$v"; \
     # omp reports its resume command with the path it finds itself at on PATH. /opt/rex/shims comes
     # first on PATH, so the path is this link, whatever the version: init.lua's rule names it.
     mkdir -p /opt/rex/shims; ln -s "$(mise which omp)" /opt/rex/shims/omp; \
@@ -145,7 +147,7 @@ RUN mkdir -p /cache; \
 # pipx, checked against its release's SHA-256. It runs on the Python from mise.toml, which is first on PATH.
 RUN curl -fsSL -o /usr/local/bin/pipx "https://github.com/pypa/pipx/releases/download/${PIPX_VERSION}/pipx.pyz"; \
     echo "$PIPX_SHA256  /usr/local/bin/pipx" | sha256sum -c -; chmod 0755 /usr/local/bin/pipx; \
-    pipx --version | grep -qx "$PIPX_VERSION"
+    v="$(pipx --version)"; grep -qx "$PIPX_VERSION" <<<"$v"
 
 # Headless Chromium for Playwright, with the system libraries it needs.
 RUN apt-get update; \
@@ -236,7 +238,7 @@ RUN case "$TARGETARCH" in amd64) s=$REX_SHA256_AMD64 ;; arm64) s=$REX_SHA256_ARM
     curl -fsSL -o /tmp/rex.tgz "https://blob.superlogical.com/download/rex/stable/${REX_COMMIT}/rex-linux-${TARGETARCH}.tar.gz"; \
     echo "$s  /tmp/rex.tgz" | sha256sum -c -; \
     tar -xzf /tmp/rex.tgz -C /usr/local/bin rex; rm /tmp/rex.tgz; \
-    rex version | grep -qx "rex ${REX_VERSION}"
+    v="$(rex version)"; grep -qx "rex ${REX_VERSION}" <<<"$v"
 
 # The Rex configuration, checked here: a rule with a mistake is left out with a warning, so any
 # warning stops the build.

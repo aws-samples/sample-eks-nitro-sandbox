@@ -546,7 +546,7 @@ pipx_ok() {  # pipx_ok <Dockerfile> <entrypoint>
   local blk; blk="$(sed -n '/^RUN curl -fsSL -o \/usr\/local\/bin\/pipx /,/^$/p' "$1")"
   [[ "$blk" == *'releases/download/${PIPX_VERSION}/pipx.pyz"; \
     echo "$PIPX_SHA256  /usr/local/bin/pipx" | sha256sum -c -; chmod 0755 /usr/local/bin/pipx; \
-    pipx --version | grep -qx "$PIPX_VERSION"'* ]] && [[ "$(grep -c '/usr/local/bin/pipx' "$1")" == 2 ]] &&
+    v="$(pipx --version)"; grep -qx "$PIPX_VERSION" <<<"$v"'* ]] && [[ "$(grep -c '/usr/local/bin/pipx' "$1")" == 2 ]] &&
   grep -q '^ARG PIPX_VERSION=[0-9][0-9.]*$' "$1" && grep -q '^ARG PIPX_SHA256=[0-9a-f]\{64\}$' "$1" &&
   grep -q '^    PIPX_HOME=/workspace/.home/pipx \\$' "$1" && grep -q '^    PIPX_BIN_DIR=\$HOME/.local/bin \\$' "$1" &&
   grep -qF '|GH_CONFIG_DIR|PIPX_HOME|PIPX_BIN_DIR)$' "$2" && grep -qF 'for n in bin lib; do persist "local/$n"' "$2"
@@ -554,10 +554,10 @@ pipx_ok() {  # pipx_ok <Dockerfile> <entrypoint>
 pipx_ok "$df" "$ep" || fail "the image does not install a pinned, checked pipx, or PIPX_HOME and PIPX_BIN_DIR are not the kept folders passed to SSH shells"
 ! grep -qE 'pip3? install .*pipx|install-pipx|pipx\.pypa\.io/.*install' "$df" || fail "the Dockerfile installs pipx some other way than the checked pipx.pyz"
 for e in '/^ARG PIPX_SHA256=/d' 's/sha256sum -c -; chmod 0755 \/usr\/local\/bin\/pipx/true; chmod 0755 \/usr\/local\/bin\/pipx/' \
-    's/^ARG PIPX_VERSION=.*/ARG PIPX_VERSION=latest/' '/^    pipx --version | grep/a RUN curl -fsSL -o /usr/local/bin/pipx https://example.invalid/pipx.pyz' \
+    's/^ARG PIPX_VERSION=.*/ARG PIPX_VERSION=latest/' '/^    v="$(pipx --version)"; grep/a RUN curl -fsSL -o /usr/local/bin/pipx https://example.invalid/pipx.pyz' \
     's#^    echo "\$PIPX_SHA256 .*#    true; chmod 0755 /usr/local/bin/pipx; \\#' \
-    's#^    pipx --version | grep -qx "\$PIPX_VERSION"#    pipx --version | grep -qx "$PIPX_VERSION"; cp /dev/null /usr/local/bin/pipx#' 's/^    PIPX_HOME=.*/    PIPX_X=1 \\/' 's#^    PIPX_HOME=.*#    PIPX_HOME=/home/rex/.local/pipx \\#' \
-    's/^    PIPX_BIN_DIR=.*/    PIPX_X=2 \\/' 's/^    PIPX_BIN_DIR=.*/    PIPX_BIN_DIR=\/cache\/bin \\/' '/pipx --version | grep/d'; do
+    's#^    v="\$(pipx --version)"; grep -qx "\$PIPX_VERSION" <<<"\$v"#    v="$(pipx --version)"; grep -qx "$PIPX_VERSION" <<<"$v"; cp /dev/null /usr/local/bin/pipx#' 's/^    PIPX_HOME=.*/    PIPX_X=1 \\/' 's#^    PIPX_HOME=.*#    PIPX_HOME=/home/rex/.local/pipx \\#' \
+    's/^    PIPX_BIN_DIR=.*/    PIPX_X=2 \\/' 's/^    PIPX_BIN_DIR=.*/    PIPX_BIN_DIR=\/cache\/bin \\/' '/pipx --version)"; grep/d'; do
   m="$(mutate "$df" "$e")" || { fail "pipx mutant $e is stale"; continue; }
   ! pipx_ok "$m" "$ep" || fail "pipx mutant not caught: $e"
 done
@@ -1196,7 +1196,7 @@ iac_ok() {  # iac_ok <Dockerfile> <mise.toml>
   [[ "$(grep -cE '^(kubectl|helm|kustomize|kubectx|kubens|kubelogin|k9s|kubebuilder|argocd|flux2|eksctl|aws-iam-authenticator|terraform|tflint|terraform-docs|pre-commit|"aqua:aws/aws-cli"|"aqua:aws/aws-sam-cli"|"pypi:cfn-lint"|"pypi:cloudformation-cli"|"pypi:checkov") = ' "$2")" == 21 ]] &&
   ! sed 's/#.*//' "$2" | grep -qi 'tfenv\|awscli' &&
   grep -qE ' sudo bind9-dnsutils; \\$' "$1" &&
-  grep -qF "aws --version | grep -q '^aws-cli/2'" "$1" && grep -qF 'kubectl version --client; helm version --short; terraform version;' "$1"
+  grep -qF "v=\"\$(aws --version)\"; grep -q '^aws-cli/2' <<<\"\$v\"" "$1" && grep -qF 'kubectl version --client; helm version --short; terraform version;' "$1"
 }
 iac_ok "$df" "$ml" || fail "mise.toml does not pin the 21 AWS and EKS IaC tools (one version each, AWS CLI v2 from aqua), or the Dockerfile lacks bind9-dnsutils or the AWS CLI v2 check"
 for k in "${iac_keys[@]}"; do
@@ -1206,11 +1206,34 @@ done
 m="$(mutate "$ml" 's/^"aqua:aws\/aws-cli"/"pypi:awscli"/')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: AWS CLI from PyPI"; }
 m="$(mutate "$ml" 's#^kubectl = "\([0-9.]*\)"#kubectl = "\1latest"#')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: a suffix after the version"; }
 m="$(mutate "$ml" 's/^terraform = /tfenv = /')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: tfenv instead of terraform"; }
-for e in 's# sudo bind9-dnsutils; # sudo; #' "s#aws --version | grep -q '^aws-cli/2'#aws --version#" 's#kubectl version --client; ##'; do
+for e in 's# sudo bind9-dnsutils; # sudo; #' "s#grep -q '^aws-cli/2' <<<\"\$v\"#true#" 's#kubectl version --client; ##'; do
   m="$(mutate "$df" "$e")" || { fail "iac mutant $e is stale"; continue; }
   ! iac_ok "$m" "$ml" || fail "iac mutant not caught: $e"
 done
 [[ $rc == 0 ]] && echo "OK: AWS and EKS IaC tools: 21 pinned mise entries, AWS CLI v2, no tfenv, dig and nslookup from bind9-dnsutils"
+
+# 23. No early-closing pipe in the image build. The Dockerfile runs under pipefail, and `cmd | grep -q` (or `| head`) makes the
+# reader exit while cmd can still be writing: cmd dies of SIGPIPE and the step fails with exit 141, on a busy builder only (rex,
+# pipx and aws each had this form; 2 of 5 builds failed). The three version checks capture the output first and test a here-string.
+# Each condition also runs on a copy with the pipe put back, which must fail.
+pipe_ok() {  # pipe_ok <Dockerfile>
+  ! grep -qE '\|[[:space:]]*(grep[^|;&]*[[:space:]]-[A-Za-z]*q|grep[^|;&]*--quiet|head([][:space:];&|)]|$))' "$1" &&
+  grep -qF 'v="$(rex version)"; grep -qx "rex ${REX_VERSION}" <<<"$v"' "$1" &&
+  grep -qF 'v="$(pipx --version)"; grep -qx "$PIPX_VERSION" <<<"$v"' "$1" &&
+  grep -qF "v=\"\$(aws --version)\"; grep -q '^aws-cli/2' <<<\"\$v\"" "$1"
+}
+pipe_ok "$df" || fail "the image build pipes a command into grep -q or head (SIGPIPE under pipefail), or a version check does not capture its output first"
+for e in 's#v="\$(rex version)"; grep -qx "rex \${REX_VERSION}" <<<"\$v"#rex version | grep -qx "rex ${REX_VERSION}"#' \
+    's#v="\$(pipx --version)"; grep -qx "\$PIPX_VERSION" <<<"\$v"#pipx --version | grep -qx "$PIPX_VERSION"#' \
+    "s#v=\"\$(aws --version)\"; grep -q '^aws-cli/2' <<<\"\$v\"#aws --version | grep -q '^aws-cli/2'#" \
+    's#; kiro-cli --version$#; kiro-cli --version | head -1#' 's#; kiro-cli --version$#; kiro-cli --version | head -1; true#' \
+    's#; kiro-cli --version$#; kiro-cli --version | grep -qE kiro#' 's#; kiro-cli --version$#; kiro-cli --version | grep -qi kiro#' \
+    's#; kiro-cli --version$#; kiro-cli --version | grep -q kiro#' \
+    's#; kiro-cli --version$#; kiro-cli --version | grep --quiet kiro#'; do
+  m="$(mutate "$df" "$e")" || { fail "pipe mutant $e is stale"; continue; }
+  ! pipe_ok "$m" || fail "pipe mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: no version check pipes into grep -q or head in the image build (rex, pipx and aws capture the output first)"
 
 [[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc
