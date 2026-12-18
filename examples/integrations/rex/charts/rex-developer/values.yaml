@@ -19,7 +19,7 @@ s3files:
 
 # The pod's size. A sandbox is sized when it boots; changing it replaces the pod.
 # shm: the in-memory /dev/shm (terminal-browser and Chromium keep their frames there, about 15 MiB for each open browser).
-# It is memory, so it counts against pod.memory; keep it smaller than that. A memory quantity in whole Mi or Gi.
+# It is memory, so it counts against pod.memory; keep it at most half of it (the scripts refuse more). A memory quantity in whole Mi or Gi.
 pod:
   cpu: "2"
   memory: 8Gi

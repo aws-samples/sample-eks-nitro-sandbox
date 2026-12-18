@@ -1076,7 +1076,7 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `DEVELOPER` | `dev1` | The developer's name, and the name of their Helm release: the `Sandbox` is `rex-<DEVELOPER>`. Lower case letters, digits and dashes, starting with a letter, 22 characters at most; not `rex-platform` or `gateway`, and not ending in `-ssh`, `-ssh-public` or `-ssh-keys`. |
 | `SSH_PUBLIC_KEY_FILE` | `~/.ssh/id_ed25519.pub` | The public keys that may log in, one per line; the private keys stay on your devices |
 | `POD_CPU`, `POD_MEMORY` | `2`, `8Gi` | The pod's size ([Pod size](#pod-size)) |
-| `POD_SHM` | `2Gi` | The pod's in-memory `/dev/shm`, whole `Mi` or `Gi`, smaller than `POD_MEMORY` ([Pod size](#pod-size)) |
+| `POD_SHM` | `2Gi` | The pod's in-memory `/dev/shm`, whole `Mi` or `Gi`, at most half of `POD_MEMORY` ([Pod size](#pod-size)) |
 | `POD_DISK`, `POD_CACHE_DISK`, `POD_DOCKER_DISK` | `10Gi`, `20Gi`, `40Gi` | The pod's disks, whole numbers of `Gi` or `Ti` ([The pod's disks](#the-pods-disks)) |
 | `STORAGE_CLASS` | unset | Optional: the EBS `StorageClass` of the two volumes. Unset: the one default class that fits, or the blueprint's own `rex-gp3` |
 | `DEFAULT_MODEL` | `sonnet` | The model Claude Code, Pi, Oh My Pi and OpenCode start on: `opus`, `sonnet` or `haiku` |
@@ -1129,10 +1129,15 @@ only, and the pod keeps its size until it is made again.
 
 `/dev/shm` is 2Gi by default (`POD_SHM`). Each open terminal-browser keeps about 15 MiB of frames there, and Chromium and
 Playwright use it too, so raise it for a developer who keeps many browsers open (`POD_SHM=4Gi`). It is memory: nothing is
-reserved until something is written, but what is written counts against `POD_MEMORY`, so every script refuses a
-`POD_SHM` that is not smaller than `POD_MEMORY`. A pod with `POD_MEMORY` of 2Gi or less therefore needs a smaller `POD_SHM` too
-(`POD_MEMORY=2Gi` alone stops at the 2Gi default). It is fixed when the pod boots, so a change takes the same
-`suspend.sh` and `resume.sh` as the CPU and memory.
+reserved until something is written. The size is enforced in the sandbox, so a write past `POD_SHM` fails with
+`No space left on device` (unlike the `emptyDir.sizeLimit` on a disk folder, which is not enforced:
+[The pod's disks](#the-pods-disks)). What is written counts against `POD_MEMORY`: a full
+`/dev/shm` takes that much memory from the processes, so with the default 8Gi a full one leaves 6Gi for everything else.
+When the pod runs out of memory the container is OOM-killed, and the files stay in `/dev/shm` until the pod is replaced,
+so the restarted container starts with that memory already used; remove the stale frames, or suspend and resume. Every
+script therefore refuses a `POD_SHM` above half of `POD_MEMORY`. A pod with `POD_MEMORY` under 4Gi needs a smaller
+`POD_SHM` too (`POD_MEMORY=2Gi` alone stops at the 2Gi default). It is fixed when the pod boots, so a change takes the
+same `suspend.sh` and `resume.sh` as the CPU and memory.
 
 ### The model name table
 

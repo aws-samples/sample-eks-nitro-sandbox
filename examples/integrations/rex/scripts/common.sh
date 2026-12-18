@@ -46,10 +46,11 @@ load_env() {
   [[ "$CODEX_MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "CODEX_MODEL '$CODEX_MODEL' is not a model name, such as gpt-5.6-terra"
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
   [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
-  # /dev/shm is memory: the same rule as the chart's schema, and smaller than the pod's memory, which it is counted in.
+  # /dev/shm is memory: the same rule as the chart's schema, and at most half of the pod's memory, which it is counted in
+  # (a full one left more than that would leave the processes too little, and the container is OOM-killed).
   [[ "$POD_SHM" =~ ^[1-9][0-9]{0,6}(Mi|Gi)$ ]] || die "POD_SHM '$POD_SHM' is not a size in whole Mi or Gi, such as 2Gi"
-  (( $(to_mi "$POD_SHM") < $(to_mi "$POD_MEMORY") )) ||
-    die "POD_SHM '$POD_SHM' is not smaller than POD_MEMORY '$POD_MEMORY'; /dev/shm is memory, and a full one would take all of the pod's"
+  (( $(to_mi "$POD_SHM") * 2 <= $(to_mi "$POD_MEMORY") )) ||
+    die "POD_SHM '$POD_SHM' is more than half of POD_MEMORY '$POD_MEMORY'; /dev/shm is memory, and a full one would leave the processes too little"
   # The same rule as the chart's schema: whole numbers of Gi or Ti.
   local disk
   for disk in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK; do

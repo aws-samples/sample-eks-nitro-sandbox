@@ -68,7 +68,7 @@
         "shm": {
           "type": "string",
           "pattern": "^[1-9][0-9]{0,6}(Mi|Gi)$",
-          "description": "The in-memory /dev/shm: a whole number of Mi or Gi, at most 7 digits. It counts against pod.memory."
+          "description": "The in-memory /dev/shm: a whole number of Mi or Gi, at most 7 digits. It counts against pod.memory; the scripts refuse more than half of it."
         }
       }
     },
