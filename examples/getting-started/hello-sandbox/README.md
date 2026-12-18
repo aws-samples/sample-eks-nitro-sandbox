@@ -14,10 +14,14 @@ Auto Mode provisions sandbox-capable nodes on demand. On standard EKS with your 
 groups or Karpenter, the same pod specs work once your nodes run a sandbox-enabled AMI;
 see *Building your AMI for Nitro Sandboxes* in the user guide.
 
-**Step 1: Create an Auto Mode cluster.** This takes about 15 minutes.
+**Step 1: Create an Auto Mode cluster.** This takes about 15 minutes. The home page's
+[Shared setup](../../README.md#shared-setup) has the variables this command uses, what `--tags` and
+`--kubeconfig` do, and the tags to add afterwards. Without a tag to set, leave out `--tags`.
 
 ```bash
-eksctl create cluster --name $CLUSTER_NAME --version 1.36 --region $AWS_REGION --enable-auto-mode
+eksctl create cluster --name $CLUSTER_NAME --version 1.36 --region $AWS_REGION --enable-auto-mode \
+  --tags $TAG_KEY=$TAG_VALUE --kubeconfig "$KUBECONFIG_FILE"
+export KUBECONFIG="$KUBECONFIG_FILE"
 ```
 
 **Step 2: Confirm the runtime classes are there.** Nothing to install:
@@ -211,6 +215,7 @@ variables again first in a new shell, with the values you used:
 
 ```bash
 export CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2 NAMESPACE=nitro-sandboxes-demo
+export KUBECONFIG="$HOME/.kube/$CLUSTER_NAME.yaml"
 kubectl config set-context --current --namespace=default
 kubectl delete namespace $NAMESPACE
 eksctl delete cluster --name $CLUSTER_NAME --region $AWS_REGION
@@ -218,3 +223,9 @@ eksctl delete cluster --name $CLUSTER_NAME --region $AWS_REGION
 
 If you ran the coding agent blueprint, follow its clean up first: deleting the cluster also
 removes the network policy setting that blueprint enables.
+
+**Do not run the namespace and cluster commands above while another blueprint still needs the
+cluster**: the warm pool, S3 Files and Rex blueprints build on it. If you installed the
+Amazon EFS CSI driver, its two IAM roles stay after the cluster is deleted, and if eksctl ends
+with an error about the VPC, a CloudFormation stack stays too. The home page's
+[Delete the cluster](../../README.md#delete-the-cluster) has the commands for both.
