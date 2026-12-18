@@ -1255,14 +1255,14 @@ opt_ok() {  # opt_ok <Dockerfile>
   local f="$1" n prev=0 s k ins mise_n=0 g1='' g2='' g3='' apt_n=0
   # ARG placement: the first instruction after an ARG (any kind) must read every ARG declared since the last instruction.
   dockerfile_instrs "$f" | awk '
-    /^ARG [A-Za-z0-9_]+=/ { n=$2; sub(/=.*/, "", n); if (n != "TARGETARCH") pend[n]=1; next }
+    /^ARG [A-Za-z0-9_]+(=| |$)/ { n=$2; sub(/=.*/, "", n); if (n != "TARGETARCH") pend[n]=1; next }
     { for (n in pend) if ($0 !~ ("[$][{]?" n "([^A-Za-z0-9_]|$)")) bad=1; delete pend }
     END { for (n in pend) bad=1; exit bad }' || return 1
   # Order of the steps.
   for s in 'rm -f /etc/ssh/ssh_host_*' 'docker buildx version' 'visudo -c' 'mise --version' \
       'terminal-browser --version' 'COPY mise.toml' 'ln -s "$(mise which omp)"' 'pipx --version' 'playwright install --with-deps' \
       'npm install --prefix /opt/agent-browser' 'kiro-cli --version' 'grep -qx "rex ${REX_VERSION}"' '! grep -qi warning' 'apt-mark showmanual'; do
-    n="$(grep -nF -- "$s" "$f" | head -1 | cut -d: -f1)"; [[ -n "$n" && "$n" -gt "$prev" ]] || return 1; prev="$n"
+    n="$(dockerfile_instrs "$f" | grep -nF -- "$s" | head -1 | cut -d: -f1)"; [[ -n "$n" && "$n" -gt "$prev" ]] || return 1; prev="$n"
   done
   # Exactly three mise installs, in order: the languages, the coding CLIs, then the rest with the checks; each clears /cache once.
   while IFS= read -r ins; do
@@ -1281,13 +1281,13 @@ opt_ok() {  # opt_ok <Dockerfile>
   # Retries on every download, no early-closing awk, nothing for locales or jmods.
   [[ "$(grep -c 'curl -' <(grep -v '^#' "$f"))" == "$(grep -c "curl -fsSL $curl_retry " "$f")" && "$(grep -c "curl -fsSL $curl_retry " "$f")" == 6 ]] || return 1
   ! grep -qE '\|[[:space:]]*awk[^|]*exit' "$f" && grep -qF 'k="$(gpg --show-keys --with-colons /tmp/docker.asc)"' "$f" || return 1
-  ! grep -qE 'locales|locale-gen' <(grep -v '^#' "$f") && grep -qF 'rm -rf "$j/jmods" "$j/lib/src.zip"' "$f" || return 1
+  ! grep -qE 'locales|locale-gen' <(dockerfile_instrs "$f") && [[ "$(dockerfile_instrs "$f" | grep -cE 'jmods|src[.]zip')" == 1 ]] && grep -qF 'rm -rf "$j/jmods" "$j/lib/src.zip"' "$f" || return 1
   # The host keys: removed inside the one instruction that installs openssh-server, after the install, and nothing later makes keys.
   while IFS= read -r ins; do
     if [[ "$ins" == *openssh-server* ]]; then
       apt_n=$((apt_n + 1))
       [[ "$ins" == *'apt-get install'*'openssh-server'*'; rm -f /etc/ssh/ssh_host_*;'* ]] || return 1
-    elif [[ "$apt_n" -gt 0 && "$ins" != COPY* ]] && grep -qE 'ssh-keygen|ssh_host_|dpkg-reconfigure' <<<"$ins"; then
+    elif [[ "$apt_n" -gt 0 ]] && grep -qE 'ssh-keygen|ssh_host_|dpkg-reconfigure' <<<"$ins"; then
       return 1
     fi
   done < <(dockerfile_instrs "$f")
@@ -1307,6 +1307,9 @@ for e in '/^ARG TARGETARCH=amd64/a ARG UNUSED_X=1' '/^ARG PIPX_VERSION=/d;/^ARG 
     's#test "\$(awk -F: #test "$(gpg --show-keys --with-colons /tmp/docker.asc | awk -F: #' 's#^    k="\$(gpg --show-keys --with-colons /tmp/docker.asc)"; \\#    true; \\#' \
     's# tmux sudo # tmux locales sudo #' 's#rm -rf "\$j/jmods" "\$j/lib/src.zip"#true#' \
     '/^COPY mise.toml /d;/^ARG TARGETARCH=amd64/a COPY mise.toml /etc/mise/config.toml' '/^RUN apt-mark showmanual/d;/^ARG TARGETARCH=amd64/a RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt' \
+    's#^RUN apt-mark showmanual.*#&\nCOPY ssh_host_rsa_key /etc/ssh/ssh_host_rsa_key#' 's#^RUN apt-mark showmanual.*#&\nRUN mkdir /opt/mise/installs/java/x/jmods#' \
+    '/^ARG PIPX_VERSION=/d;/^ARG TARGETARCH=amd64/a ARG PIPX_VERSION' \
+    's#^RUN apt-mark showmanual.*#\# apt-mark showmanual\nRUN true#' \
     '0,/^    rm -rf \/cache\/\* \/root\/.cache$/s##    true#' 's#^RUN mise install; \\#RUN mise install go; \\#' \
     's#^RUN mise install claude codex opencode pi "github:can1357/oh-my-pi"; \\#RUN mise install claude codex opencode pi; \\#' \
     's# "npm:playwright"; \\# ; \\#' 's#^    mise install go python#    mise install python#' \
