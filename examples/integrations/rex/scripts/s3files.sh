@@ -67,6 +67,11 @@ s3f_up() {
   aws s3api put-bucket-versioning --bucket "$S3F_BUCKET_NAME" --versioning-configuration Status=Enabled
   # S3 Files needs versioning, so every sync of a changed file keeps the old version. The rule expires the old versions
   # after a day, and the delete markers and unfinished uploads with them. Current objects stay. The bucket is the blueprint's own.
+  # The call replaces the bucket's whole lifecycle configuration, so a bucket that has rules of its own is left alone.
+  if aws_exists NoSuchLifecycleConfiguration s3api get-bucket-lifecycle-configuration --bucket "$S3F_BUCKET_NAME" --query 'Rules[].ID' --output text >"$TMP_DIR/s3f-lifecycle-ids.txt"; then
+    [[ "$(cat "$TMP_DIR/s3f-lifecycle-ids.txt")" == expire-old-versions ]] ||
+      die "bucket $S3F_BUCKET_NAME has lifecycle rules of its own ($(cat "$TMP_DIR/s3f-lifecycle-ids.txt")), and this blueprint replaces the whole configuration. Remove them, or set S3F_BUCKET to another name"
+  fi
   aws s3api put-bucket-lifecycle-configuration --bucket "$S3F_BUCKET_NAME" --lifecycle-configuration "file://$SAMPLE_DIR/deploy/s3f-lifecycle.json" >/dev/null
   aws s3api put-bucket-encryption --bucket "$S3F_BUCKET_NAME" \
     --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'

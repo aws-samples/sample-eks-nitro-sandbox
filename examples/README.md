@@ -161,17 +161,19 @@ has the tag):
 ```bash
 VPC_ID=$(aws eks describe-cluster --name $CLUSTER_NAME --region $AWS_REGION --query cluster.resourcesVpcConfig.vpcId --output text)
 V="Name=vpc-id,Values=$VPC_ID"; MISSING="[?!(Tags[?Key=='$TAG_KEY'])]"
-aws ec2 create-tags --region $AWS_REGION --tags Key=$TAG_KEY,Value=$TAG_VALUE --resources \
+for id in \
   $(aws ec2 describe-security-groups --region $AWS_REGION --filters $V --query "SecurityGroups$MISSING.GroupId" --output text) \
-  $(aws ec2 describe-route-tables --region $AWS_REGION --filters $V --query "RouteTables$MISSING.RouteTableId" --output text)
+  $(aws ec2 describe-route-tables --region $AWS_REGION --filters $V --query "RouteTables$MISSING.RouteTableId" --output text); do
+  aws ec2 create-tags --region $AWS_REGION --tags Key=$TAG_KEY,Value=$TAG_VALUE --resources $id
+done
 aws eks tag-resource --region $AWS_REGION --tags $TAG_KEY=$TAG_VALUE --resource-arn \
   $(aws eks describe-addon --cluster-name $CLUSTER_NAME --region $AWS_REGION --addon-name metrics-server --query addon.addonArn --output text)
 
 # The audit: the three EC2 lists print nothing when every resource has the tag, and each
 # add-on prints its name and the tag's value (None means the add-on has no tag).
-for r in "describe-security-groups SecurityGroups GroupId" "describe-route-tables RouteTables RouteTableId" "describe-subnets Subnets SubnetId"; do
-  set -- $r; aws ec2 $1 --region $AWS_REGION --filters $V --query "$2$MISSING.$3" --output text
-done
+aws ec2 describe-security-groups --region $AWS_REGION --filters $V --query "SecurityGroups$MISSING.GroupId" --output text
+aws ec2 describe-route-tables --region $AWS_REGION --filters $V --query "RouteTables$MISSING.RouteTableId" --output text
+aws ec2 describe-subnets --region $AWS_REGION --filters $V --query "Subnets$MISSING.SubnetId" --output text
 for a in $(aws eks list-addons --cluster-name $CLUSTER_NAME --region $AWS_REGION --query 'addons[]' --output text); do
   aws eks describe-addon --cluster-name $CLUSTER_NAME --region $AWS_REGION --addon-name $a \
     --query "[addon.addonName, addon.tags.\"$TAG_KEY\"]" --output text

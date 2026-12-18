@@ -363,7 +363,8 @@ delete marker. A home folder with a source tree or a few `mise` installs can rea
 bucket that expires noncurrent versions after 1 day, removes delete markers once no version is left behind them,
 and aborts incomplete multipart uploads after 1 day. Current files are never expired by it. S3 runs the rule
 asynchronously, so a version can stay a day or more past its time. The rule is the blueprint's own, on a bucket
-that carries `ManagedBy=rex`, and it goes with the bucket at clean up. Old versions are not a backup: after a
+that carries `ManagedBy=rex`, and it goes with the bucket at clean up. Putting a rule replaces a bucket's whole
+lifecycle configuration, so `setup.sh` stops when the bucket already has rules other than its own. Old versions are not a backup: after a
 day, an overwritten or deleted file cannot be restored from the bucket.
 
 `mvn package` (7 s) and `gradle build` (20 s) of a one-dependency project worked with their caches and Gradle's build

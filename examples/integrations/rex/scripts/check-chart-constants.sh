@@ -1404,11 +1404,16 @@ case "$1 $2" in
   "s3api list-object-versions")
     max=1000; while [[ $# -gt 0 ]]; do [[ "$1" == --max-items ]] && max="$2"; shift; done
     n=$(( r < max ? r : max ))
-    jq -n --argjson n "$n" '{Versions: [range($n) | {Key: "k\(.)", VersionId: "v\(.)"}]}' ;;
+    # Half versions, half delete markers, with keys that hold a quote, a tab, a newline and a non-ASCII letter.
+    jq -n --argjson n "$n" '{Versions: [range(($n + 1) / 2 | floor) | {Key: "k\"\t\n é\(.)", VersionId: "v\(.)"}],
+      DeleteMarkers: [range($n / 2 | floor) | {Key: "k\"\t\n é\(.)", VersionId: "m\(.)"}]}' ;;
   "s3api delete-objects")
     f=""; while [[ $# -gt 0 ]]; do [[ "$1" == --delete ]] && f="${2#file://}"; shift; done
     n="$(jq '.Objects | length' "$f")"; echo "delete $n" >>"$d/calls.log"
     (( n <= 1000 )) || { echo "MalformedXML: more than 1000 keys" >&2; exit 255; }
+    # The request holds each key and version id exactly as listed, in the shape delete-objects takes.
+    jq -e '.Quiet == true and (.Objects | all(.Key | test("^k\"\t\n é[0-9]+$")) and all(.VersionId | test("^[vm][0-9]+$")))' "$f" >/dev/null ||
+      { echo "MalformedXML: the request is not what the listing gave" >&2; exit 255; }
     if [[ -n "${STUB_ERRORS:-}" ]]; then echo '{"Errors":[{"Key":"k0","Code":"AccessDenied"}]}'; else echo $((r - n)) >"$d/remaining"; fi ;;   # with Quiet, a delete with no errors prints nothing
   "s3api delete-bucket") echo delete-bucket >>"$d/calls.log"; (( r == 0 )) || exit 1 ;;
   "s3files list-file-systems") echo None ;;
@@ -1445,11 +1450,13 @@ s3f_ok() {  # s3f_ok <s3files.sh>: 0 when the bucket is emptied whatever its siz
   [[ "$(sed -n 1p <<<"$out")" == 1 ]] && grep -q 'SKIPPED: object versions of bucket' <<<"$out" && ! grep -qx delete-bucket <<<"$out"
 }
 lc_ok() {  # lc_ok <s3files.sh> <s3f-lifecycle.json>: versioning on, then the rule, in s3f_up, from the one file
-  local v l e
+  local v l e g
   v="$(grep -n 'put-bucket-versioning .*Status=Enabled' "$1" | head -1 | cut -d: -f1)"
   l="$(grep -n 'put-bucket-lifecycle-configuration .*s3f-lifecycle.json' "$1" | head -1 | cut -d: -f1)"
+  g="$(grep -n 'aws_exists NoSuchLifecycleConfiguration s3api get-bucket-lifecycle-configuration' "$1" | head -1 | cut -d: -f1)"
+  [[ -n "$g" ]] && grep -q '== expire-old-versions \]\]' "$1" && grep -q 'has lifecycle rules of its own' "$1" || return 1   # a bucket with rules of its own is not overwritten
   e="$(grep -n 'put-bucket-encryption' "$1" | head -1 | cut -d: -f1)"
-  [[ -n "$v" && -n "$l" && -n "$e" ]] && (( v < l && l < e )) &&
+  [[ -n "$v" && -n "$l" && -n "$e" ]] && (( v < g && g < l && l < e )) &&
     ! grep -q 'Status=Suspended' "$1" &&
     jq -e '.Rules | length == 1 and (.[0] | .Status == "Enabled" and .Filter == {}
       and .NoncurrentVersionExpiration == {NoncurrentDays: 1}
@@ -1465,13 +1472,15 @@ s3f_sh="$DIR/scripts/s3files.sh"; s3f_lc="$DIR/deploy/s3f-lifecycle.json"
 if command -v jq >/dev/null; then
   s3f_ok "$s3f_sh" || fail "s3f_down does not empty a bucket of any size in batches of at most 1000, or does not stop on the time limit or on a delete that reports an error"
   for e in 's/while ((n > 0)); do/for _ in $(seq 1 2); do/' 's/ --max-items 1000 / --max-items 500 /' 's/ --max-items 1000 / --max-items 2000 /' \
+      's/ + (\.DeleteMarkers \/\/ \[\])//' 's/{Key, VersionId}/{Key}/' 's/Quiet: true/Quiet: false/' \
       's/((SECONDS < deadline)) ||/true ||/' 's/ == 0 \]\] ||$/ == 0 || true ]] ||/' 's/ == 0 \]\] ||$/ != 0 ]] ||/' \
       's/{ skip "object versions of bucket \$S3F_BUCKET_NAME"; return 1; }/true/' 's/^      aws s3api delete-bucket/      true/'; do
     m="$(mutate "$s3f_sh" "$e")" || { fail "s3files.sh mutant $e is stale"; continue; }
     ! s3f_ok "$m" || fail "s3files.sh mutant not caught: $e"
   done
   lc_ok "$s3f_sh" "$s3f_lc" || fail "s3f_up does not enable versioning and then put the lifecycle rule from deploy/s3f-lifecycle.json, or the rule is not: expire noncurrent versions after 1 day, expired delete markers, abort incomplete uploads after 1 day, no filter"
-  for e in '/put-bucket-lifecycle-configuration/d' '/put-bucket-versioning/d' 's/s3f-lifecycle.json/s3f-bucket-policy.json/' 's/Status=Enabled/Status=Suspended/'; do
+  for e in '/put-bucket-lifecycle-configuration/d' '/put-bucket-versioning/d' 's/s3f-lifecycle.json/s3f-bucket-policy.json/' 's/Status=Enabled/Status=Suspended/' \
+      's/aws_exists NoSuchLifecycleConfiguration s3api get-bucket-lifecycle-configuration/aws_exists NoSuchBucket s3api head-bucket/' 's/== expire-old-versions \]\]/== never ]]/' 's/has lifecycle rules of its own/has rules/'; do
     m="$(mutate "$s3f_sh" "$e")" || { fail "s3files.sh lifecycle mutant $e is stale"; continue; }
     ! lc_ok "$m" "$s3f_lc" || fail "lifecycle mutant not caught: $e"
   done
