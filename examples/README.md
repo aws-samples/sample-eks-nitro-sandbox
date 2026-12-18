@@ -114,9 +114,9 @@ the script stops and names the step here.
 | The `external-dns` add-on | only the optional address step of [Rex](integrations/rex/README.md#optional-an-address-for-rex-for-ios), which has its own step |
 
 Run the blocks in one shell, or set these values again in a new one. `TAG_KEY` and `TAG_VALUE`
-are the tag that the commands below put on what they create. The maintainers' accounts require
-`auto-delete=no`, so that is the default here. Use your organization's tag, or remove the tag
-arguments from the commands, if you do not tag.
+are the tag that the commands below put on what they create. The default, `auto-delete=no`, is a tag
+some accounts use to mark resources that automatic clean up must keep. Use your organization's tag
+instead, or remove the tag arguments and the tagging steps from the commands if you do not tag.
 
 ```bash
 export CLUSTER_NAME=sandbox-demo AWS_REGION=us-west-2
@@ -133,7 +133,7 @@ variables without exporting them, so a command that runs as its own process does
 
 All the blueprints were run on Kubernetes 1.36, the version in the command below. The
 maintainers change it in this one place and in the [hello sandbox](getting-started/hello-sandbox/README.md)
-blueprint's step 1, and a repository check fails when the two differ.
+blueprint's step 1, which holds the same command.
 
 `--tags` puts your tag on the VPC, subnets, route tables, internet gateway, NAT gateway, Elastic IP,
 cluster and CloudFormation stack. `--kubeconfig` makes eksctl write the cluster's connection to a
