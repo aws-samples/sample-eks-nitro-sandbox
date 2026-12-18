@@ -1,29 +1,51 @@
 #!/usr/bin/env bash
 # A stub of the aws CLI for check-chart-constants.sh (section 26): answers the calls clean.sh makes, as one
 # account with a cluster, a shared role rex-bedrock and an ECR repository rex, and logs every call to $STUB_LOG.
-# STUB_ASSOC: namespaces (space separated) that hold a Pod Identity association of rex-gateway, in the list of the whole cluster.
+# STUB_FULL=1 adds the rest of the account-wide resources, all marked ManagedBy=rex: the web search gateway with one target
+# and its two roles, an S3 Files file system with its role, and the bucket. A delete is remembered in $STUB_LOG.d, so the
+# lookups after it answer "gone".
+# STUB_ASSOC: what holds a Pod Identity association, in the list of the whole cluster: space separated "namespace" (an
+# association of rex-gateway) or "namespace:serviceaccount".
 # STUB_FAIL: a word that, when it is in the call, makes the call fail with an error that is not "not found".
 echo "aws $*" >>"$STUB_LOG"
 args=" $* "
+state="$STUB_LOG.d"; mkdir -p "$state"
 [[ -z "${STUB_FAIL:-}" || "$args" != *"$STUB_FAIL"* ]] || { echo "An error occurred (InternalFailure) when calling the stub" >&2; exit 254; }
 notfound() { echo "An error occurred ($1) when calling the $2 operation: stub" >&2; exit 254; }
+full() { [[ "${STUB_FULL:-}" == 1 ]]; }
+gone() { [[ -e "$state/$1" ]]; }
+role='{"Role":{"Tags":[{"Key":"ManagedBy","Value":"rex"}]}}'
 case "$args" in
   *" sts get-caller-identity "*) echo 123456789012 ;;
   *" eks describe-cluster "*"cluster.endpoint"*) echo https://stub.example ;;
   *" eks describe-cluster "*) echo vpc-0stub ;;
   *" eks list-pod-identity-associations "*"--namespace "*"associations[0]"*) echo None ;;
   *" eks list-pod-identity-associations "*"--namespace "*) echo "" ;;
-  *" eks list-pod-identity-associations "*) jq -n --arg o "${STUB_ASSOC:-}" '{associations: [$o | split(" ")[] | select(length > 0) | {namespace: ., serviceAccount: "rex-gateway"}]}' ;;
+  *" eks list-pod-identity-associations "*)
+    jq -n --arg o "${STUB_ASSOC:-}" '{associations: [$o | split(" ")[] | select(length > 0) | split(":") as $p | {namespace: $p[0], serviceAccount: ($p[1] // "rex-gateway")}]}' ;;
   *" eks describe-addon "*) notfound ResourceNotFoundException DescribeAddon ;;
-  *" iam get-role --role-name rex-bedrock "* | *" iam get-role --role-name rex-web-search-"*) echo '{"Role":{"Tags":[{"Key":"ManagedBy","Value":"rex"}]}}' ;;
+  *" iam get-role --role-name rex-bedrock "*) echo "$role" ;;
+  *" iam get-role --role-name rex-web-search-"*) if full; then echo "$role"; else notfound NoSuchEntity GetRole; fi ;;
+  *" iam get-role --role-name rex-s3f-sync "*) if full; then echo "$role"; else notfound NoSuchEntity GetRole; fi ;;
   *" iam get-role "*) notfound NoSuchEntity GetRole ;;
   *" iam delete-role-policy "* | *" iam delete-role "*) ;;
   *" ecr describe-repositories "*) echo '{"repositories":[{"repositoryArn":"arn:aws:ecr:us-west-2:123456789012:repository/rex"}]}' ;;
   *" ecr list-tags-for-resource "*) echo rex ;;
   *" ecr delete-repository "*) ;;
-  *" bedrock-agentcore-control list-gateways "*) echo None ;;
-  *" s3files list-file-systems "*) echo None ;;
+  *" bedrock-agentcore-control list-gateways "*) if full && ! gone gateway; then echo gw-1; else echo None; fi ;;
+  *" bedrock-agentcore-control get-gateway "*) if full && ! gone gateway; then echo arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/gw-1; else notfound ResourceNotFoundException GetGateway; fi ;;
+  *" bedrock-agentcore-control list-tags-for-resource "*) echo rex ;;
+  *" bedrock-agentcore-control list-gateway-targets "*) if full && ! gone target; then echo t-1; fi ;;
+  *" bedrock-agentcore-control delete-gateway-target "*) touch "$state/target" ;;
+  *" bedrock-agentcore-control delete-gateway "*) touch "$state/gateway" ;;
+  *" s3files list-file-systems "*) if full && ! gone fs; then echo fs-1; else echo None; fi ;;
+  *" s3files list-tags-for-resource "*) echo rex ;;
+  *" s3files list-access-points "* | *" s3files list-mount-targets "*) ;;
+  *" s3files delete-file-system "*) touch "$state/fs" ;;
   *" ec2 describe-security-groups "*) echo None ;;
-  *" s3api head-bucket "*) notfound 404 HeadBucket ;;
+  *" s3api head-bucket "*) if full && ! gone bucket; then :; else notfound 404 HeadBucket; fi ;;
+  *" s3api get-bucket-tagging "*) echo rex ;;
+  *" s3api list-object-versions "*) echo '{}' ;;
+  *" s3api delete-bucket "*) touch "$state/bucket" ;;
   *) echo "stub aws: not expected: $*" >&2; exit 253 ;;
 esac

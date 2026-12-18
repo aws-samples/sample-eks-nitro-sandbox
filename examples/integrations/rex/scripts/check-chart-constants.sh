@@ -1403,7 +1403,7 @@ shared_tree() {  # shared_tree [<file in scripts/> <sed expression>]: prints a c
 }
 shared_run() {  # shared_run <tree> <other namespaces> <WEB_SEARCH> [<word that makes a stub call fail>]: sets SR_OUT, SR_RC, SR_LOG
   SR_LOG="$scratch/sr$((++sc_n)).log"; : >"$SR_LOG"; SR_RC=0
-  SR_OUT="$(STUB_LOG="$SR_LOG" STUB_NS=rex-t1 STUB_OTHERS="$2" STUB_ASSOC="${5:-}" STUB_FAIL="${4:-}" PATH="$1/scripts/tests/stubs:$PATH" \
+  SR_OUT="$(STUB_FULL=1 STUB_LOG="$SR_LOG" STUB_NS=rex-t1 STUB_OTHERS="$2" STUB_ASSOC="${5:-}" STUB_FAIL="${4:-}" PATH="$1/scripts/tests/stubs:$PATH" \
     NAMESPACE=rex-t1 DEVELOPER=t1 WEB_SEARCH="$3" bash "$1/scripts/clean.sh" 2>&1)" || SR_RC=$?
 }
 shared_kept() {  # nothing with an account-wide name was deleted, each says so, and the clean up failed
@@ -1418,6 +1418,8 @@ shared_ok() {  # shared_ok <tree>
   # another namespace labelled part-of=rex, by label alone and by its association alone
   shared_run "$t" rex on; shared_kept && grep -qF 'namespace(s) rex' <<<"$SR_OUT" || return 1
   shared_run "$t" "" on "" "rex-x"; shared_kept && grep -qF 'rex-gateway in rex-x' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "" "rex-y:rex-search"; shared_kept && grep -qF 'rex-search in rex-y' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "" "kube-system:efs-csi-node-sa"; [[ $SR_RC == 0 ]] || return 1   # an association of something else is no other install
   # a lookup that fails is "in use", never "none"
   shared_run "$t" "" on "get namespace -l"; shared_kept && grep -qF 'could not be listed' <<<"$SR_OUT" || return 1
   shared_run "$t" "" on "list-pod-identity-associations --cluster-name sandbox-demo --output json"; shared_kept && grep -qF 'could not be listed' <<<"$SR_OUT" || return 1
@@ -1425,6 +1427,9 @@ shared_ok() {  # shared_ok <tree>
   shared_run "$t" "" on "" "rex-t1"   # its own association of rex-gateway is no other install
   [[ $SR_RC == 0 ]] && grep -qE 'aws iam delete-role --role-name rex-bedrock$' "$SR_LOG" && grep -qE 'aws iam delete-role --role-name rex-web-search-proxy$' "$SR_LOG" &&
     grep -qE 'aws iam delete-role --role-name rex-web-search-gw$' "$SR_LOG" && grep -qE 'aws ecr delete-repository --repository-name rex ' "$SR_LOG" || return 1
+  # the gateway (target first), the S3 Files file system, its role and the bucket go too
+  grep -qE 'aws bedrock-agentcore-control delete-gateway-target --gateway-identifier gw-1 --target-id t-1' "$SR_LOG" && grep -qE 'aws bedrock-agentcore-control delete-gateway --gateway-identifier gw-1' "$SR_LOG" &&
+    grep -qE 'aws s3files delete-file-system --file-system-id fs-1' "$SR_LOG" && grep -qE 'aws iam delete-role --role-name rex-s3f-sync$' "$SR_LOG" && grep -qE 'aws s3api delete-bucket' "$SR_LOG" || return 1
   # WEB_SEARCH=off: no AgentCore call and no web search role is touched, the rest still goes
   shared_run "$t" "" off
   [[ $SR_RC == 0 ]] && ! grep -qE 'bedrock-agentcore-control|rex-web-search' "$SR_LOG" && grep -qE 'aws ecr delete-repository' "$SR_LOG" || return 1
@@ -1433,7 +1438,7 @@ shared_t="$(shared_tree)" && { shared_ok "$shared_t" || fail "clean.sh deletes a
 for e in 'common.sh|s/select(\. != \$ns)/select(. != "")/' \
     'common.sh|s/SHARED_WHY="the namespaces of the other installs could not be listed"; return 0/return 0/' \
     'common.sh|s/SHARED_WHY="the Pod Identity associations of the cluster could not be listed"; return 0/return 0/' \
-    'common.sh|s/(\.serviceAccount == \$g or/(.serviceAccount == "x" or/' \
+    'common.sh|s/(\.serviceAccount == \$g or/(.serviceAccount == "x" or/' 'common.sh|s/\.serviceAccount == "rex-search"/.serviceAccount == "x"/' \
     'common.sh|s/select(\.namespace != \$ns and (/select((/' \
     'clean.sh|s/^shared_use$/SHARED_WHY=/' \
     'clean.sh|/^say "4\/8/,/^say "5\/8/s/-n "\$SHARED_WHY"/-z "$SHARED_WHY"/' \
