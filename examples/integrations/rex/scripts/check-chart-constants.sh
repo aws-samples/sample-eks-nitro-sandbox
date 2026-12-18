@@ -1246,7 +1246,9 @@ shm_chart_ok() {  # shm_chart_ok <chart folder>
   out="$(helm template dev1 "$c" -f "$lv" --set-string pod.shm=4Gi 2>&1)" || return 1
   grep -q '{name: shm, emptyDir: {medium: Memory, sizeLimit: 4Gi}}' <<<"$out" && ! grep -q 'sizeLimit: 2Gi' <<<"$out" || return 1
   helm template dev1 "$c" -f "$lv" --set-string pod.shm=512Mi >/dev/null 2>&1 || return 1
-  for bad in 0Gi 1.5Gi 2G 2 -1Gi 02Gi 512MB Gi ""; do ! helm template dev1 "$c" -f "$lv" --set-string "pod.shm=$bad" >/dev/null 2>&1 || return 1; done
+  helm template dev1 "$c" -f "$lv" --set-string pod.shm=9999999Gi >/dev/null 2>&1 || return 1
+  ! helm template dev1 "$c" -f "$lv" --set pod.shm=null >/dev/null 2>&1 || return 1       # the key may not be deleted: the volume would have no size limit
+  for bad in 0Gi 1.5Gi 2G 2 -1Gi 02Gi 512MB 2Gix "2Gi " 2Ki 2Ti 99999999Gi Gi ""; do ! helm template dev1 "$c" -f "$lv" --set-string "pod.shm=$bad" >/dev/null 2>&1 || return 1; done
 }
 shm_defaults_ok() {  # shm_defaults_ok <values.yaml> <common.sh> <.env.example>
   local v c e
@@ -1258,17 +1260,18 @@ shm_defaults_ok() {  # shm_defaults_ok <values.yaml> <common.sh> <.env.example>
 shm_env_ok() {  # shm_env_ok <common.sh>
   local cs bad out
   cs="$(place_common "$1")"
-  for bad in 0Gi 1.5Gi 2G 2 -1Gi 02Gi 512MB; do
+  unset POD_MEMORY POD_SHM     # not the caller's: the defaults are what the cases below start from
+  for bad in 0Gi 1.5Gi 2G 2 -1Gi 02Gi 512MB 2Gix "2Gi " 2Ki 2Ti 99999999Gi 9999999999999999Gi; do
     out="$(env "POD_SHM=$bad" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" 2>&1)" && return 1
     grep -q "POD_SHM '$bad' is not a size in whole Mi or Gi" <<<"$out" || return 1
   done
   # not smaller than POD_MEMORY: equal, bigger, and the same size written in the other unit
-  for bad in "8Gi 8Gi" "9Gi 8Gi" "4Gi 4096Mi" "4096Mi 4Gi" "8Gi 08Gi"; do
+  for bad in "8Gi 8Gi" "9Gi 8Gi" "4Gi 4096Mi" "4096Mi 4Gi" "8Gi 08Gi" "9999999Gi 8Gi"; do
     out="$(env "POD_SHM=${bad% *}" "POD_MEMORY=${bad#* }" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" 2>&1)" && return 1
     grep -q "is not smaller than POD_MEMORY" <<<"$out" || return 1
   done
   # accepted: the default, a bigger size in a bigger pod, one Mi under, Mi units, and a leading zero in POD_MEMORY (not octal)
-  for bad in "2Gi 8Gi" "7Gi 8Gi" "512Mi 4Gi" "4095Mi 4Gi" "2Gi 08Gi" "2Gi 4Gi"; do
+  for bad in "2Gi 8Gi" "7Gi 8Gi" "512Mi 4Gi" "4095Mi 4Gi" "2Gi 08Gi" "2Gi 4Gi" "9999998Gi 9999999Gi"; do
     env "POD_SHM=${bad% *}" "POD_MEMORY=${bad#* }" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" >/dev/null 2>&1 || return 1
   done
   bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" >/dev/null 2>&1 || return 1
@@ -1278,7 +1281,9 @@ if command -v helm >/dev/null; then
   shm_chart_ok "$DIR/charts/rex-developer" || fail "the developer chart does not size /dev/shm from pod.shm (2Gi by default), or accepts a bad size"
   for e in 'templates/sandbox.yaml|s/sizeLimit: {{ .Values.pod.shm }}/sizeLimit: 1Gi/' 'templates/sandbox.yaml|s/sizeLimit: {{ .Values.pod.shm }}/sizeLimit: {{ .Values.pod.memory }}/' \
       'values.yaml|s/^  shm: 2Gi$/  shm: 1Gi/' 'values.yaml|/^  shm: 2Gi$/d' \
-      'values.schema.json|s/\^\[1-9\]\[0-9\]\*(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 'values.schema.json|s/\^\[1-9\]\[0-9\]\*(Mi|Gi)\$/^[0-9]*(Mi|Gi)$/'; do
+      'values.schema.json|s/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 'values.schema.json|s/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]*(Mi|Gi)$/' \
+      'values.schema.json|s/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]{0,6}(Mi|Gi)/' 'values.schema.json|s/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]{0,6}(Mi|Gi|Ti)$/' \
+      'values.schema.json|s/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]*(Mi|Gi)$/' 'values.schema.json|/"pod": {/,/"properties"/s/"required": \["shm"\],//'; do
     m="$(chart_copy "${e%%|*}" "${e#*|}")" || { fail "shm mutant $e is stale"; continue; }
     ! shm_chart_ok "$m" || fail "shm mutant not caught: $e"
   done
@@ -1287,7 +1292,8 @@ shm_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$DIR/scripts/common.sh"
 m="$(mutate "$DIR/.env.example" 's/^POD_SHM=2Gi$/POD_SHM=3Gi/')" && { ! shm_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$DIR/scripts/common.sh" "$m" || fail "shm default mutant not caught: .env.example"; }
 m="$(mutate "$DIR/scripts/common.sh" 's/\${POD_SHM:=2Gi}/${POD_SHM:=1Gi}/')" && { ! shm_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$m" "$DIR/.env.example" || fail "shm default mutant not caught: common.sh"; }
 shm_env_ok "$DIR/scripts/common.sh" || fail "common.sh does not refuse a bad POD_SHM or one not smaller than POD_MEMORY, accepts a good one, or does not pass it to the chart"
-for e in 's/\^\[1-9\]\[0-9\]\*(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 's/\^\[1-9\]\[0-9\]\*(Mi|Gi)\$/^[0-9]*(Mi|Gi)$/' 's/^  (( \$(to_mi "\$POD_SHM") < /  (( 1 || $(to_mi "$POD_SHM") < /' \
+for e in 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]*(Mi|Gi)$/' 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]{0,6}(Mi|Gi)/' 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]{0,6}(Mi|Gi|Ti)$/' \
+    's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]*(Mi|Gi)$/' 's/^  (( \$(to_mi "\$POD_SHM") < /  (( 1 || $(to_mi "$POD_SHM") < /' \
     's/to_mi "\$POD_SHM") < /to_mi "$POD_SHM") <= /' 's/ \* 1024))/))/' 's/10#\$n/$n/g' 's/, shm: \$shm}/, shm: $mem}/' 's/--arg shm "\$POD_SHM"/--arg shm "$POD_MEMORY"/'; do
   m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "shm env mutant $e is stale"; continue; }
   ! shm_env_ok "$m" || fail "shm env mutant not caught: $e"

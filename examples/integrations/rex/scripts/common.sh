@@ -47,7 +47,7 @@ load_env() {
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
   [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
   # /dev/shm is memory: the same rule as the chart's schema, and smaller than the pod's memory, which it is counted in.
-  [[ "$POD_SHM" =~ ^[1-9][0-9]*(Mi|Gi)$ ]] || die "POD_SHM '$POD_SHM' is not a size in whole Mi or Gi, such as 2Gi"
+  [[ "$POD_SHM" =~ ^[1-9][0-9]{0,6}(Mi|Gi)$ ]] || die "POD_SHM '$POD_SHM' is not a size in whole Mi or Gi, such as 2Gi"
   (( $(to_mi "$POD_SHM") < $(to_mi "$POD_MEMORY") )) ||
     die "POD_SHM '$POD_SHM' is not smaller than POD_MEMORY '$POD_MEMORY'; /dev/shm is memory, and a full one would take all of the pod's"
   # The same rule as the chart's schema: whole numbers of Gi or Ti.

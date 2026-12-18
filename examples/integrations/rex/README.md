@@ -1129,8 +1129,9 @@ only, and the pod keeps its size until it is made again.
 
 `/dev/shm` is 2Gi by default (`POD_SHM`). Each open terminal-browser keeps about 15 MiB of frames there, and Chromium and
 Playwright use it too, so raise it for a developer who keeps many browsers open (`POD_SHM=4Gi`). It is memory: nothing is
-reserved until something is written, but what is written counts against `POD_MEMORY`, so `setup.sh` and `start.sh` refuse a
-`POD_SHM` that is not smaller than `POD_MEMORY`. It is fixed when the pod boots, so a change takes the same
+reserved until something is written, but what is written counts against `POD_MEMORY`, so every script refuses a
+`POD_SHM` that is not smaller than `POD_MEMORY`. A pod with `POD_MEMORY` of 2Gi or less therefore needs a smaller `POD_SHM` too
+(`POD_MEMORY=2Gi` alone stops at the 2Gi default). It is fixed when the pod boots, so a change takes the same
 `suspend.sh` and `resume.sh` as the CPU and memory.
 
 ### The model name table
