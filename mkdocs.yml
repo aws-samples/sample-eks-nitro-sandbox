@@ -111,6 +111,7 @@ nav:
       - Strands Stash: ai-agents/strands-stash/README.md
       - Claude Managed Agents: managed-agents/claude-managed-agents/README.md
       - OpenAI Managed Agents: managed-agents/openai-managed-agents/README.md
+      - Strands Factory on EKS: managed-agents/strands-factory-eks/README.md
   - Subagent security:
       - Subagent security: subagent-security/README.md
       - Subagent security nono: subagent-security/nono/README.md
