@@ -1,0 +1,12 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Packages the pip-install script installs. The Dockerfile downloads their wheels once, at
+# build time, into /opt/wheels.
+requests==2.34.2
+urllib3==2.8.0
+idna==3.21
+certifi==2026.11.20
+charset-normalizer==3.5.3
+packaging==26.4
+six==1.17.0
+python-dateutil==4.0.0

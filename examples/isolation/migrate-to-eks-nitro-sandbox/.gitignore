@@ -1,0 +1,17 @@
+# Local state and caches
+.ruff_cache/
+.mypy_cache/
+__pycache__/
+*.pyc
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+tfplan
+crash.log
+
+# Output of a run stays on your computer: raw data, tables and logs.
+results/raw/
+results/out/
+results/logs/

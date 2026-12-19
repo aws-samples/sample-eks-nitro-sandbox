@@ -23,6 +23,7 @@ Node and cluster preparation the other blueprints treat as a prerequisite.
 
 - [Network policy](examples/isolation/network-policy/README.md): a standard egress NetworkPolicy enforced on a sandboxed pod, side by side with an ordinary pod that is the control.
 - [Sandbox limits](examples/isolation/sandbox-limits/README.md): the per-sandbox DNS query-rate limit and the per-pod outbound connection limit, made visible on your own cluster side by side with an ordinary pod, and how to recognise each one.
+- [Migrate from Kata Containers or gVisor](examples/isolation/migrate-to-eks-nitro-sandbox/README.md): move a running workload from Kata Containers with QEMU or from gVisor to Nitro sandboxes on a mixed EKS cluster, delete both community node groups, and measure the same load on all three runtimes.
 
 ## Policy
 

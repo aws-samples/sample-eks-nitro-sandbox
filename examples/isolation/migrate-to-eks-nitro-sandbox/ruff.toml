@@ -1,0 +1,10 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Lint settings for the Python in this sample (app/ and load/). Python 3.12, standard library
+# only. Run: uvx ruff@0.17.7 check app load && uvx ruff@0.17.7 format --check app load && uvx mypy@2.5.0
+target-version = "py312"
+line-length = 100
+extend-exclude = ["terraform"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "ANN", "PTH", "C4", "PL", "T20"]

@@ -1,0 +1,17 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-runner
+spec:
+  template:
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector:
+        pool: gvisor
+      containers:
+        - name: api
+          env:
+            - name: RUNTIME_NAME
+              value: gvisor

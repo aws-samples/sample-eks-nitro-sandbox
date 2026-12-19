@@ -1,0 +1,167 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# The echo service the http-call script calls, and the load generator. Both are ordinary
+# (runc) pods on the loadgen node pool, so they are the same in both phases.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tr-echo
+  namespace: tool-runner
+  labels:
+    app.kubernetes.io/name: tr-echo
+    app.kubernetes.io/part-of: tool-runner
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tr-echo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tr-echo
+        app.kubernetes.io/part-of: tool-runner
+        tool-runner/role: echo
+    spec:
+      serviceAccountName: tool-runner
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      nodeSelector:
+        pool: loadgen
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: echo
+          image: 123456789012.dkr.ecr.us-west-2.amazonaws.com/tool-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "/app/echo.py"]
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 500m
+              memory: 256Mi
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+              ephemeral-storage: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tr-echo
+  namespace: tool-runner
+  labels:
+    app.kubernetes.io/part-of: tool-runner
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: tr-echo
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# The load generator. It sleeps; load/run_load.py runs hey in it with kubectl exec. The token
+# is a file in the pod, so the token is not on any command line.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loadgen
+  namespace: tool-runner
+  labels:
+    app.kubernetes.io/name: loadgen
+    app.kubernetes.io/part-of: tool-runner
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loadgen
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loadgen
+        app.kubernetes.io/part-of: tool-runner
+        tool-runner/role: loadgen
+    spec:
+      serviceAccountName: tool-runner
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      nodeSelector:
+        pool: loadgen
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hey
+          image: 123456789012.dkr.ecr.us-west-2.amazonaws.com/load-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "infinity"]
+          readinessProbe:
+            exec:
+              command: ["true"]
+            periodSeconds: 30
+          livenessProbe:
+            exec:
+              command: ["true"]
+            periodSeconds: 60
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 256Mi
+          volumeMounts:
+            - name: token
+              mountPath: /run/secrets/api
+              readOnly: true
+      volumes:
+        - name: token
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: tool-runner-token

@@ -1,0 +1,33 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Nitro sandbox settings. Every per-sandbox limit is turned off, so the Nitro phase is not
+# slowed by limits Kata does not have. "disabled" turns a limit off; the value "0" does not.
+# The connection limit cannot be turned off, so it is set to its maximum, 65536. Limits may
+# change in future releases. A pod reads its annotations when it is created, so a change
+# needs a new pod, and that is what the patch causes: it changes the pod template.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-runner
+spec:
+  template:
+    metadata:
+      annotations:
+        sandbox.amazonaws.com/ingress-bandwidth: "disabled"
+        sandbox.amazonaws.com/egress-bandwidth: "disabled"
+        sandbox.amazonaws.com/ingress-packets-per-second: "disabled"
+        sandbox.amazonaws.com/egress-packets-per-second: "disabled"
+        sandbox.amazonaws.com/dns-packets-per-second: "disabled"
+        sandbox.amazonaws.com/overlay-disk-bandwidth: "disabled"
+        sandbox.amazonaws.com/overlay-disk-iops: "disabled"
+        sandbox.amazonaws.com/log-bandwidth: "disabled"
+        sandbox.amazonaws.com/conntrack-limit: "65536"
+    spec:
+      runtimeClassName: isolated-sandbox
+      nodeSelector:
+        pool: nitro
+      containers:
+        - name: api
+          env:
+            - name: RUNTIME_NAME
+              value: nitro-sandbox

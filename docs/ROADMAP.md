@@ -20,7 +20,8 @@ examples/
 │   └── cilium-bottlerocket/
 ├── isolation/
 │   ├── network-policy/
-│   └── sandbox-limits/
+│   ├── sandbox-limits/
+│   └── migrate-to-eks-nitro-sandbox/
 ├── policy/
 │   └── cedar-policy/
 ├── ai-agents/
@@ -116,6 +117,7 @@ for an existing cluster, not creating or managing the cluster itself.
 
 - [network-policy](../examples/isolation/network-policy/README.md) (available now): a standard egress NetworkPolicy enforced on a sandboxed pod, side by side with an ordinary pod. Spec: [#15](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/15).
 - [sandbox-limits](../examples/isolation/sandbox-limits/README.md) (available now): the per-sandbox DNS query-rate limit and the per-pod outbound connection limit, and how to recognise each one when a workload reaches it. Spec: [#16](https://github.com/aws-samples/sample-eks-nitro-sandbox/issues/16).
+- [migrate-to-eks-nitro-sandbox](../examples/isolation/migrate-to-eks-nitro-sandbox/README.md) (available now): move a workload from Kata Containers with QEMU or from gVisor to Nitro sandboxes on a mixed EKS cluster, delete both community node groups, and compare the same load test on all three runtimes.
 
 ### Policy (`policy`)
 
