@@ -2,7 +2,10 @@
 
 Before you start, review the [prerequisites and shared setup](../../README.md#prerequisites)
 on the home page, and run the [hello sandbox](../../getting-started/hello-sandbox/README.md)
-blueprint first so you have a cluster with the runtime classes. This blueprint builds on
+blueprint's step 1 so you have a cluster with the runtime classes, and do not run its clean up
+before you have finished with Rex, because that deletes the cluster. The home page's
+[Shared setup](../../README.md#shared-setup) has every command for the cluster and the installs
+below. This blueprint builds on
 [VS Code in the browser](../../agent-sandbox/ide/README.md) (a developer workspace as an
 agent-sandbox `Sandbox`), [Coding agents for developers](../../ai-agents/coding-agents-for-developers/README.md)
 (coding CLIs on Amazon Bedrock),
@@ -24,22 +27,18 @@ For this blueprint you also need:
   [Helm](https://helm.sh/docs/intro/install/) 4 or newer (this page was run with v4.2.4). The
   scripts also use the AWS CLI and `kubectl` from the home page. The scripts stop on Helm 3: the
   lifecycle relies on Helm 4's server-side apply.
-- The agent-sandbox controller, from the
-  [warm pool](../../getting-started/warm-pool/README.md) blueprint's step 1.
+- The agent-sandbox controller (v1.0.10): [Install agent-sandbox](../../README.md#install-agent-sandbox).
 - The Amazon EFS CSI driver add-on, 3.5.1 or newer, with a Pod Identity association for its
-  node service account, as the [S3 Files](../../storage/s3-files/README.md) blueprint sets up.
-  Auto Mode does not include it.
+  node service account. Auto Mode does not include it:
+  [Install the Amazon EFS CSI driver](../../README.md#install-the-amazon-efs-csi-driver).
 - The Kubernetes Gateway API CRDs v1.7.0 and [agentgateway](https://agentgateway.dev/) v1.8.1
   (its CRDs and its controller, in `agentgateway-system`), which give the cluster the
   GatewayClass `agentgateway`. Other blueprints may share them, so this blueprint does not
-  install or remove them: `setup.sh` checks for them first, and `clean.sh` leaves them. To
-  install them:
-
-  ```bash
-  kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
-  helm upgrade -i agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds --version v1.8.1 --namespace agentgateway-system --create-namespace
-  helm upgrade -i agentgateway oci://cr.agentgateway.dev/charts/agentgateway --version v1.8.1 --namespace agentgateway-system --wait
-  ```
+  install or remove them: `setup.sh` checks for them first, and `clean.sh` leaves them.
+  [Install Gateway API and agentgateway](../../README.md#install-gateway-api-and-agentgateway)
+  has the commands.
+- A `KUBE_CONTEXT` in `.env` when your kubeconfig has more than one context. The home page's
+  [Create the cluster](../../README.md#create-the-cluster) shows how to list the name.
 
 - Access in [Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html),
   in your Region, to the models in the gateway's [name table](#the-model-name-table): Claude
@@ -354,6 +353,19 @@ the tools of the image, with nothing overridden:
 | `bun add lodash@4.17.21` into `/workspace` | 15 s with `BUN_INSTALL_CACHE_DIR=/cache/bun`, which the image sets. With the cache on S3 Files it fails with `EMLINK`, because bun hard-links from its cache into the project |
 | `yarn add lodash@4.17.21` into `/workspace` (Yarn Classic) | 32 s; cache in `/cache/yarn` (`YARN_CACHE_FOLDER`). With the default global folder under `~/.config` `yarn global add` fails (`ENOENT ... chmod`); the image points `YARN_GLOBAL_FOLDER` at `~/.local/lib` |
 | `pnpm add lodash@4.17.21` into `/workspace` | 10 s; the store is `/cache/pnpm-store` (`pnpm_config_store_dir`). `npm_config_store_dir` is ignored by pnpm 12 |
+
+**The bucket is versioned, and a lifecycle rule keeps the old versions from piling up.** S3 Files requires
+versioning on its bucket (Amazon S3 User Guide,
+[*Prerequisites for S3 Files*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-prereq-policies.html)),
+so the bucket cannot be unversioned, and every sync of a changed file adds a version. A deleted file leaves a
+delete marker. A home folder with a source tree or a few `mise` installs can reach hundreds of thousands of them.
+`setup.sh` therefore puts a lifecycle rule ([`deploy/s3f-lifecycle.json`](deploy/s3f-lifecycle.json)) on the
+bucket that expires noncurrent versions after 1 day, removes delete markers once no version is left behind them,
+and aborts incomplete multipart uploads after 1 day. Current files are never expired by it. S3 runs the rule
+asynchronously, so a version can stay a day or more past its time. The rule is the blueprint's own, on a bucket
+that carries `ManagedBy=rex`, and it goes with the bucket at clean up. Putting a rule replaces a bucket's whole
+lifecycle configuration, so `setup.sh` stops when the bucket already has rules other than its own. Old versions are not a backup: after a
+day, an overwritten or deleted file cannot be restored from the bucket.
 
 `mvn package` (7 s) and `gradle build` (20 s) of a one-dependency project worked with their caches and Gradle's build
 directory on local disk. The tools above put no cache directory of their own under `/workspace` (`uv` writes a `CACHEDIR.TAG` file in a venv).
@@ -869,6 +881,16 @@ valid JSON, and a skill you edited stay as they are:
 The MCP tool costs about 400 tokens of every turn's context (an estimate, not a measurement); the Pi skill costs its
 description only.
 
+**Headless Claude Code needs the tool allowed.** In a terminal, Claude Code asks before it uses the `websearch` MCP
+tool. `claude -p` has nobody to ask, so it answers that the search "needs permission" and does not search. Allow the
+tool in the command, after the prompt:
+
+```bash
+claude -p "Use the websearch MCP tool to find the latest stable Kubernetes release and answer in one line." --allowedTools "mcp__websearch"
+```
+
+Pi searches without a flag.
+
 **Search results are text from the internet.** They go into the model's context like any web page, so a page can carry
 instructions meant for the model. The tool only returns snippets with their URLs and fetches nothing itself; the skill
 and the CLIs' answers should name the URL of what they rely on.
@@ -1052,7 +1074,7 @@ pre-commit = "4.7.0"   # a Python launcher
 | [`deploy/external-dns-policy.json`](deploy/external-dns-policy.json), [`deploy/external-dns-config.json`](deploy/external-dns-config.json) | Optional: the ExternalDNS role's policy, scoped to one hosted zone, and the add-on's configuration |
 | [`deploy/pod-ordinary.yaml`](deploy/pod-ordinary.yaml) | An ordinary pod on the same node, for the comparison in Step 3 |
 | [`deploy/namespace.yaml`](deploy/namespace.yaml), [`deploy/pod-identity-trust.json`](deploy/pod-identity-trust.json) | The namespace, and the trust policy of the gateway's role and of the ExternalDNS role |
-| `deploy/s3f-*.json` | The bucket, file system and synchronization policies for S3 Files |
+| `deploy/s3f-*.json` | The bucket, file system and synchronization policies for S3 Files, and the bucket's lifecycle rule (`s3f-lifecycle.json`) |
 | [`scripts/setup.sh`](scripts/setup.sh) | Creates the AWS side, installs `rex-platform` and starts the developer |
 | [`scripts/build-image.sh`](scripts/build-image.sh) | Builds the image from `image/` and pushes it to ECR |
 | [`scripts/stop.sh`](scripts/stop.sh), [`scripts/start.sh`](scripts/start.sh) | `helm uninstall` and `helm upgrade --install` of the developer's release |
@@ -1086,6 +1108,16 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `SOURCE_RANGES`, `DOMAIN`, `HOSTED_ZONE_ID` | unset | Optional: who may reach the load balancer, and the zone its name goes in ([Optional: an address for Rex for iOS](#optional-an-address-for-rex-for-ios)) |
 | `EXTRA_VALUES_FILE` | unset | Optional: your own Helm values file, added before the generated one, so it cannot change what the scripts manage, such as `podAnnotations` or `expose.annotations` ([Network and annotations](#network-and-annotations)). A relative path is from this folder |
 | `S3F_BUCKET`, `S3F_ROLE`, `S3F_SG_NAME`, `ROLE_NAME`, `REPOSITORY`, `EDNS_ROLE` | `rex-s3f`, `rex-s3f-sync`, `rex-s3f-nfs`, `rex-bedrock`, `rex`, `rex-external-dns-<CLUSTER_NAME>` | The names of the AWS resources the blueprint creates |
+
+**IAM role names belong to the whole account, not to a cluster.** The blueprint's roles (`ROLE_NAME`,
+`S3F_ROLE`, and the two web search roles `rex-web-search-gw` and `rex-web-search-proxy`), its ECR
+repository, its S3 bucket (which carries the account and Region) and the AgentCore gateway
+`rex-web-search` are shared by every cluster in the account and Region. Run one Rex install per account and
+Region. A second cluster's `setup.sh` finds them marked `ManagedBy=rex`, reuses them, and its `clean.sh` then
+removes them from under the first. To run Rex on two clusters in one account, give the second its own
+`S3F_BUCKET`, `S3F_ROLE`, `S3F_SG_NAME`, `ROLE_NAME` and `REPOSITORY` in `.env`, and set `WEB_SEARCH=off`: the
+web search names are fixed. The external-dns role is the exception, since `EDNS_ROLE` already carries the cluster
+name. The Amazon EFS CSI driver roles on the home page also carry the cluster name.
 
 `setup.sh` and `start.sh` stop if `DEFAULT_MODEL` is not a Claude name or `CODEX_MODEL` is not a
 GPT name that the gateway's table serves. The chart's
@@ -1604,8 +1636,14 @@ add-on's catalog entry recommends. Here is
 ```
 
 Fill in your zone, domain and a unique owner ID, then create the role, its association and the
-add-on (from this folder, with the values of your `.env`). `EDNS_ROLE` is the role's name, the
-one `clean.sh` looks for; its default is `rex-external-dns-<CLUSTER_NAME>`:
+add-on (from this folder, with the values of your `.env`). The block reads `CLUSTER_NAME`,
+`DOMAIN` and `HOSTED_ZONE_ID` from the environment, so load `.env` first: `set -a; source .env; set +a`
+(a plain `source` sets them without exporting them, and the block runs in a subshell that does not see them).
+`EDNS_ROLE` is the role's name, the one `clean.sh` looks for; its default is `rex-external-dns-<CLUSTER_NAME>`.
+
+```bash
+set -a; source .env; set +a
+```
 
 The block stops at the first failure. It leaves an existing role that lacks the `ManagedBy=rex`
 tag, and an existing association, alone. It runs in a subshell, so a stop does not close your
@@ -1686,6 +1724,12 @@ ExternalDNS would skip such a name without a word at its default log level.
 **Step 3: Connect.** In Rex for iOS, add the host `expose.sh` prints, with a developer key. From
 an address in `SOURCE_RANGES`, a key in the developer's list logs in as `rex` and any other key is
 refused; from an address that is not in `SOURCE_RANGES`, the connection does not open.
+
+**Check the path without a client.** Before you open Rex for iOS, three reads show the address is right. The
+load balancer's target group lists the pod as `healthy` (`aws elbv2 describe-target-health`, with the target group
+of the Service's load balancer). `getent hosts dev1.<DOMAIN>` returns the same addresses as the load balancer's DNS name.
+And the pod's log, `kubectl logs -n rex rex-dev1 -c rex`, shows the SSH host key (`SHA256:...`) to compare with the one your client shows on first connect.
+None of them opens an SSH session, which needs your key and an address in `SOURCE_RANGES`.
 
 `unexpose.sh` unsets `expose`, waits for the load balancer to go, and checks the zone until
 ExternalDNS has removed the records. It needs no key file: the release keeps its other values. It
@@ -1822,6 +1866,10 @@ When it could not remove or check something, it says what with a `SKIPPED:` line
 `Clean up is incomplete: see the SKIPPED lines above.` and exits non-zero. A volume that carries
 the blueprint's mark and a claim in the namespace but belongs to no release is one of those: it
 is reported, not deleted.
+
+`clean.sh` empties the bucket's versions and delete markers, 1000 at a time, until the listing is empty, and then
+deletes the bucket. A large bucket takes several minutes: an earlier version of `clean.sh`, which stopped after 25,000 entries a run, took 3 minutes for each run and seven runs for one developer's bucket. If it has not finished after
+30 minutes (`S3F_EMPTY_SECONDS`), it prints a `SKIPPED:` line, exits non-zero and leaves the bucket; run `clean.sh` again.
 
 The web search part is removed in order: the gateway's target, then the gateway once it has no target, the proxy's Pod Identity
 association, and last the two roles. Each is removed only when it carries `ManagedBy=rex`; one that does not, or a lookup that
