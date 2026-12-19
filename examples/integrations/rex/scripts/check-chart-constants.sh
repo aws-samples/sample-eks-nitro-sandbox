@@ -1604,7 +1604,7 @@ guide_role='AmazonEKS_EFS''_CSI_NodeRole'   # held in a variable so this file do
 
 [[ $rc == 0 ]] && echo "OK: S3 Files bucket: lifecycle rule after versioning, clean up empties any size in batches of 1000 under a time limit, cluster version agrees"
 
-# 27. EXTRA_TAGS. Every AWS resource the blueprint makes carries ManagedBy=rex and the pairs of EXTRA_TAGS (auto-delete=no when it is unset,
+# 28. EXTRA_TAGS. Every AWS resource the blueprint makes carries ManagedBy=rex and the pairs of EXTRA_TAGS (auto-delete=no when it is unset,
 # none when it is empty, the reader's own otherwise). The default is the maintainers' account rule, never a requirement. A malformed pair, a key
 # that starts with aws: or eks:, ManagedBy, or a repeated key stops load_env. No script writes a tag of its own; each takes it from the one list.
 unset EXTRA_TAGS; sc_n=0
