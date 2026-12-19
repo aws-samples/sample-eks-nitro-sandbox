@@ -65,7 +65,7 @@ ws_gateway_id() {
 # ws_up: sets WS_HELM_ARGS, the values setup.sh gives the rex-platform chart. With WEB_SEARCH=off it makes nothing.
 ws_up() {
   WS_HELM_ARGS=() WS_RESTART=0
-  if [[ "$WEB_SEARCH" != on ]]; then echo "  WEB_SEARCH=off: no web search is made; clean.sh removes an earlier one"; return 0; fi
+  if [[ "$WEB_SEARCH" != on ]]; then echo "  WEB_SEARCH=off: no web search is made; an earlier one stays until clean.sh runs with WEB_SEARCH=on"; return 0; fi
   [[ " $WS_CONNECTOR_REGIONS " == *" $AWS_REGION "* ]] ||
     die "the Web Search connector is in $WS_CONNECTOR_REGIONS, not $AWS_REGION. Set WEB_SEARCH=off in .env to go without it"
   local id arn target rc try
@@ -142,10 +142,17 @@ ws_up() {
 # Returns 1 when it skipped something; a lookup that fails is "could not determine", never "gone".
 ws_skip() { skip "$*"; WS_BAD=1; }
 ws_down() {
-  local id arn mark targets t left als a found arn_role keep_gw=0 keep_proxy=0
+  local id arn mark targets t left als a found arn_role keep_gw=0 keep_proxy=0 why_proxy="a Pod Identity association may still use it" why_gw="the AgentCore gateway may still use it"
   WS_BAD=0
-  id="$(aws bedrock-agentcore-control list-gateways --query "items[?name=='$WS_GATEWAY_NAME'].gatewayId | [0]" --output text)" ||
-    { ws_skip "could not list the AgentCore gateways"; keep_gw=1; id=None; }
+  id=None
+  # The gateway and both roles have one name per account: with another install in use (SHARED_WHY from shared_use), only this
+  # namespace's own association is removed.
+  if [[ -n "${SHARED_WHY:-}" ]]; then
+    ws_skip "AgentCore gateway $WS_GATEWAY_NAME and its target stay: $SHARED_WHY"; keep_gw=1; keep_proxy=1; why_proxy="$SHARED_WHY"; why_gw="$SHARED_WHY"
+  else
+    id="$(aws bedrock-agentcore-control list-gateways --query "items[?name=='$WS_GATEWAY_NAME'].gatewayId | [0]" --output text)" ||
+      { ws_skip "could not list the AgentCore gateways"; keep_gw=1; id=None; }
+  fi
   if [[ "$id" != None ]]; then
     arn="$(ws_agentcore get-gateway --gateway-identifier "$id" --query gatewayArn --output text)" || { ws_skip "gateway $id"; keep_gw=1; arn=""; }
     if [[ -n "$arn" ]]; then
@@ -196,8 +203,8 @@ ws_down() {
       ws_skip "association $a points at $arn_role with ManagedBy=$mark, not this blueprint's; left as it is"; keep_proxy=1
     fi
   done
-  ws_delete_role "$WS_PROXY_ROLE" invoke-gateway $keep_proxy "a Pod Identity association may still use it"
-  ws_delete_role "$WS_GW_ROLE" gateway $keep_gw "the AgentCore gateway may still use it"
+  ws_delete_role "$WS_PROXY_ROLE" invoke-gateway $keep_proxy "$why_proxy"
+  ws_delete_role "$WS_GW_ROLE" gateway $keep_gw "$why_gw"
   return "$WS_BAD"
 }
 

@@ -940,7 +940,7 @@ for e in '/rollout restart deployment\/rex-search/d' 's/^ws_up$/true/' 's/^ws_up
   m="$(mutate "$DIR/scripts/setup.sh" "$e")" || { fail "setup.sh web search mutant $e is stale"; continue; }
   ! ws_script_ok "$wsh" "$m" "$DIR/scripts/clean.sh" || fail "setup.sh web search mutant not caught: $e"
 done
-m="$(mutate "$DIR/scripts/clean.sh" 's/^ws_down || rc=1/ws_down/')" && { ! ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$m" || fail "clean.sh web search mutant not caught: the result of ws_down is dropped"; } || fail "clean.sh web search mutant is stale"
+m="$(mutate "$DIR/scripts/clean.sh" 's/^  ws_down || rc=1/  ws_down/')" && { ! ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$m" || fail "clean.sh web search mutant not caught: the result of ws_down is dropped"; } || fail "clean.sh web search mutant is stale"
 # rex-websearch.sh on a scratch HOME.
 wsk="$scratch/wsk"; mkdir -p "$wsk/web-search"   # the image's skills folder: the Dockerfile renames skill-body.md to SKILL.md
 cp "$DIR/image/websearch-skills/web-search/skill-body.md" "$wsk/web-search/SKILL.md"; cp "$DIR/image/websearch-skills/VERSION" "$wsk/VERSION"
@@ -1420,6 +1420,189 @@ for e in 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 's/\^\[1-9\]\[0-
 done
 [[ $rc == 0 ]] && echo "OK: /dev/shm: 2Gi by default from pod.shm (POD_SHM), whole Mi or Gi, at most half of POD_MEMORY, defaults agree"
 
+# 27. The account-wide resources. The role rex-bedrock, the web search gateway and roles, the ECR repository and the S3 Files file
+# system, bucket and role have one name per account, so clean.sh for one namespace must leave them while another install uses them
+# (another namespace labelled part-of=rex, or another namespace's Pod Identity association of rex-gateway or rex-search), also when
+# that cannot be looked up, and must leave the web search resources alone with WEB_SEARCH=off. The last install still deletes them.
+# Run the real clean.sh of a copy of scripts/ and deploy/ against stub aws, kubectl and helm (scripts/tests/stubs), which log each call.
+sc_n=0
+shared_tree() {  # shared_tree [<file in scripts/> <sed expression>]: prints a copy of the blueprint, with that one mistake put in
+  local c="$scratch/sc$((++sc_n))/examples/integrations/rex" f
+  mkdir -p "$c"; cp -r "$DIR/scripts" "$DIR/deploy" "$c/"
+  if [[ $# -gt 0 ]]; then
+    f="$c/scripts/$1"; sed "$2" "$f" >"$f.m"; cmp -s "$f" "$f.m" && { echo "mutant did not change $1" >&2; return 1; }; mv "$f.m" "$f"
+  fi
+  echo "$c"
+}
+shared_run() {  # shared_run <tree> <other namespaces> <WEB_SEARCH> [<word that makes a stub call fail>]: sets SR_OUT, SR_RC, SR_LOG
+  SR_LOG="$scratch/sr$((++sc_n)).log"; : >"$SR_LOG"; SR_RC=0
+  SR_OUT="$(STUB_FULL=1 STUB_LOG="$SR_LOG" STUB_NS=rex-t1 STUB_OTHERS="$2" STUB_ASSOC="${5:-}" STUB_FAIL="${4:-}" PATH="$1/scripts/tests/stubs:$PATH" \
+    NAMESPACE=rex-t1 DEVELOPER=t1 WEB_SEARCH="$3" bash "$1/scripts/clean.sh" 2>&1)" || SR_RC=$?
+}
+shared_kept() {  # nothing with an account-wide name was deleted, each says so, and the clean up failed
+  [[ $SR_RC != 0 ]] && ! grep -qE 'aws (iam delete-role|ecr delete-repository|bedrock-agentcore-control delete|s3files delete|s3api delete)' "$SR_LOG" &&
+  for w in 'role rex-bedrock stays' 'AgentCore gateway rex-web-search and its target stay' 'role rex-web-search-proxy stays' 'role rex-web-search-gw stays' \
+      'ECR repository rex stays' 'the S3 Files file system, its access points, security group, role and bucket stay'; do
+    grep -qF "SKIPPED: $w" <<<"$SR_OUT" || return 1
+  done
+}
+shared_ok() {  # shared_ok <tree>
+  local t="$1"
+  # another namespace labelled part-of=rex, by label alone and by its association alone
+  shared_run "$t" rex on; shared_kept && grep -qF 'namespace(s) rex' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "" "rex-x"; shared_kept && grep -qF 'rex-gateway in rex-x' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "" "rex-y:rex-search"; shared_kept && grep -qF 'rex-search in rex-y' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "" "kube-system:efs-csi-node-sa"; [[ $SR_RC == 0 ]] || return 1   # an association of something else is no other install
+  # a lookup that fails is "in use", never "none"
+  shared_run "$t" "" on "get namespace -l"; shared_kept && grep -qF 'could not be listed' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "list-pod-identity-associations --cluster-name sandbox-demo --output json"; shared_kept && grep -qF 'could not be listed' <<<"$SR_OUT" || return 1
+  # the last install deletes them, as before; its own namespace alone is not another install
+  shared_run "$t" "" on "" "rex-t1"   # its own association of rex-gateway is no other install
+  [[ $SR_RC == 0 ]] && grep -qE 'aws iam delete-role --role-name rex-bedrock$' "$SR_LOG" && grep -qE 'aws iam delete-role --role-name rex-web-search-proxy$' "$SR_LOG" &&
+    grep -qE 'aws iam delete-role --role-name rex-web-search-gw$' "$SR_LOG" && grep -qE 'aws ecr delete-repository --repository-name rex ' "$SR_LOG" || return 1
+  # the gateway (target first), the S3 Files file system, its role and the bucket go too
+  grep -qE 'aws bedrock-agentcore-control delete-gateway-target --gateway-identifier gw-1 --target-id t-1' "$SR_LOG" && grep -qE 'aws bedrock-agentcore-control delete-gateway --gateway-identifier gw-1' "$SR_LOG" &&
+    grep -qE 'aws s3files delete-file-system --file-system-id fs-1' "$SR_LOG" && grep -qE 'aws iam delete-role --role-name rex-s3f-sync$' "$SR_LOG" && grep -qE 'aws s3api delete-bucket' "$SR_LOG" || return 1
+  # WEB_SEARCH=off: no AgentCore call and no web search role is touched, the rest still goes
+  shared_run "$t" "" off
+  [[ $SR_RC == 0 ]] && ! grep -qE 'bedrock-agentcore-control|rex-web-search' "$SR_LOG" && grep -qE 'aws ecr delete-repository' "$SR_LOG" || return 1
+}
+shared_t="$(shared_tree)" && { shared_ok "$shared_t" || fail "clean.sh deletes an account-wide resource while another install uses it or while that could not be looked up, keeps one when it is the last install, or touches web search with WEB_SEARCH=off"; } || fail "could not copy the blueprint for the shared-resource check"
+for e in 'common.sh|s/select(\. != \$ns)/select(. != "")/' \
+    'common.sh|s/SHARED_WHY="the namespaces of the other installs could not be listed"; return 0/return 0/' \
+    'common.sh|s/SHARED_WHY="the Pod Identity associations of the cluster could not be listed"; return 0/return 0/' \
+    'common.sh|s/(\.serviceAccount == \$g or/(.serviceAccount == "x" or/' 'common.sh|s/\.serviceAccount == "rex-search"/.serviceAccount == "x"/' \
+    'common.sh|s/select(\.namespace != \$ns and (/select((/' \
+    'clean.sh|s/^shared_use$/SHARED_WHY=/' \
+    'clean.sh|/^say "4\/8/,/^say "5\/8/s/-n "\$SHARED_WHY"/-z "$SHARED_WHY"/' \
+    'clean.sh|/^say "6\/8/,/^say "7\/8/s/-n "\$SHARED_WHY"/-z "$SHARED_WHY"/' \
+    'clean.sh|/^say "8\/8/,$s/-n "\$SHARED_WHY"/-z "$SHARED_WHY"/' \
+    'clean.sh|s/^if \[\[ "\$WEB_SEARCH" != on \]\]; then/if false; then/' \
+    'websearch.sh|s/if \[\[ -n "\${SHARED_WHY:-}" \]\]; then/if false; then/' \
+    'websearch.sh|s/ws_delete_role "\$WS_GW_ROLE" gateway \$keep_gw "\$why_gw"/ws_delete_role "$WS_GW_ROLE" gateway 0 "$why_gw"/' \
+    'websearch.sh|s/ws_delete_role "\$WS_PROXY_ROLE" invoke-gateway \$keep_proxy "\$why_proxy"/ws_delete_role "$WS_PROXY_ROLE" invoke-gateway 0 "$why_proxy"/'; do
+  m="$(shared_tree "${e%%|*}" "${e#*|}")" || { fail "shared-resource mutant $e is stale"; continue; }
+  ! shared_ok "$m" || fail "shared-resource mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: clean.sh keeps the account-wide resources while another install uses them or the lookup fails, deletes them for the last install, and leaves web search alone with WEB_SEARCH=off"
+
+
+# 26. The S3 Files bucket (issue 366). S3 Files needs versioning, so the bucket gets a lifecycle rule that expires old versions,
+# and clean.sh empties a bucket of any size: it loops until a listing is empty, in batches of at most 1000 (what one
+# delete-objects call takes), under a time limit, and stops on a delete that reports an error. A stub aws plays a bucket with a
+# given number of versions; s3f_down runs against it. The rule's file is checked field by field, and the Kubernetes version
+# the home page and the hello sandbox page create the cluster with must agree.
+s3f_stub="$scratch/s3fbin"; mkdir -p "$s3f_stub"
+cat >"$s3f_stub/aws" <<'STUB'
+#!/usr/bin/env bash
+# The stub bucket: $S3F_STUB_DIR/remaining counts its versions; calls.log records what was deleted.
+d="$S3F_STUB_DIR"; r="$(cat "$d/remaining")"
+case "$1 $2" in
+  "s3api head-bucket") exit 0 ;;
+  "s3api get-bucket-tagging") echo rex ;;
+  "s3api list-object-versions")
+    max=1000; while [[ $# -gt 0 ]]; do [[ "$1" == --max-items ]] && max="$2"; shift; done
+    n=$(( r < max ? r : max ))
+    # Half versions, half delete markers, with keys that hold a quote, a tab, a newline and a non-ASCII letter.
+    jq -n --argjson n "$n" '{Versions: [range(($n + 1) / 2 | floor) | {Key: "k\"\t\n é\(.)", VersionId: "v\(.)"}],
+      DeleteMarkers: [range($n / 2 | floor) | {Key: "k\"\t\n é\(.)", VersionId: "m\(.)"}]}' ;;
+  "s3api delete-objects")
+    f=""; while [[ $# -gt 0 ]]; do [[ "$1" == --delete ]] && f="${2#file://}"; shift; done
+    n="$(jq '.Objects | length' "$f")"; echo "delete $n" >>"$d/calls.log"
+    (( n <= 1000 )) || { echo "MalformedXML: more than 1000 keys" >&2; exit 255; }
+    # The request holds each key and version id exactly as listed, in the shape delete-objects takes.
+    jq -e '.Quiet == true and (.Objects | all(.Key | test("^k\"\t\n é[0-9]+$")) and all(.VersionId | test("^[vm][0-9]+$")))' "$f" >/dev/null ||
+      { echo "MalformedXML: the request is not what the listing gave" >&2; exit 255; }
+    if [[ -n "${STUB_ERRORS:-}" ]]; then echo '{"Errors":[{"Key":"k0","Code":"AccessDenied"}]}'; else echo $((r - n)) >"$d/remaining"; fi ;;   # with Quiet, a delete with no errors prints nothing
+  "s3api delete-bucket") echo delete-bucket >>"$d/calls.log"; (( r == 0 )) || exit 1 ;;
+  "s3files list-file-systems") echo None ;;
+  "eks describe-cluster") echo vpc-1 ;;
+  "ec2 describe-security-groups") echo None ;;
+  "iam get-role") echo "An error occurred (NoSuchEntity) when calling the GetRole operation" >&2; exit 254 ;;
+esac
+exit 0
+STUB
+chmod +x "$s3f_stub/aws"
+s3f_run() {  # s3f_run <s3files.sh> <versions in the bucket> <seconds allowed> [stub errors]: prints the exit code, then the calls and stderr
+  local sd; sd="$(mktemp -d "$scratch/s3fd.XXXXXX")"; echo "$2" >"$sd/remaining"; : >"$sd/calls.log"
+  local rc=0 err
+  err="$(env "S3F_STUB_DIR=$sd" "PATH=$s3f_stub:$PATH" "S3F_EMPTY_SECONDS=$3" ${4:+STUB_ERRORS=1} bash -c '
+    set -uo pipefail; source "$1/scripts/common.sh"; source "$2"
+    ACCOUNT_ID=111122223333 AWS_REGION=us-west-2 CLUSTER_NAME=check; s3f_down' _ "$DIR" "$1" 2>&1 >/dev/null)" || rc=$?
+  echo "$rc"; cat "$sd/calls.log"; echo "$err"
+}
+s3f_ok() {  # s3f_ok <s3files.sh>: 0 when the bucket is emptied whatever its size, and refused when it should be
+  local out
+  # 3500 versions: four batches, none over 1000, then the bucket goes. 60000 is past the old limit of 25000 a run.
+  out="$(s3f_run "$1" 3500 600)"
+  [[ "$(sed -n 1p <<<"$out")" == 0 && "$(grep -c '^delete [0-9]' <<<"$out")" == 4 && "$(grep -c '^delete 1000$' <<<"$out")" == 3 ]] &&
+    grep -qx 'delete 500' <<<"$out" && grep -qx delete-bucket <<<"$out" || return 1
+  out="$(s3f_run "$1" 60000 600)"
+  [[ "$(sed -n 1p <<<"$out")" == 0 && "$(grep -c '^delete 1000$' <<<"$out")" == 60 ]] && grep -qx delete-bucket <<<"$out" || return 1
+  out="$(s3f_run "$1" 0 600)"
+  [[ "$(sed -n 1p <<<"$out")" == 0 ]] && ! grep -q '^delete [0-9]' <<<"$out" && grep -qx delete-bucket <<<"$out" || return 1
+  # out of time: stops, says so, keeps the bucket
+  out="$(s3f_run "$1" 5 -1)"
+  [[ "$(sed -n 1p <<<"$out")" == 1 ]] && grep -q 'still holds object versions' <<<"$out" && ! grep -qx delete-bucket <<<"$out" || return 1
+  # a delete that reports an error: stops on it, keeps the bucket
+  out="$(s3f_run "$1" 5 3 yes)"
+  [[ "$(sed -n 1p <<<"$out")" == 1 ]] && grep -q 'SKIPPED: object versions of bucket' <<<"$out" && ! grep -qx delete-bucket <<<"$out"
+}
+lc_ok() {  # lc_ok <s3files.sh> <s3f-lifecycle.json>: versioning on, then the rule, in s3f_up, from the one file
+  local v l e g
+  v="$(grep -n 'put-bucket-versioning .*Status=Enabled' "$1" | head -1 | cut -d: -f1)"
+  l="$(grep -n 'put-bucket-lifecycle-configuration .*s3f-lifecycle.json' "$1" | head -1 | cut -d: -f1)"
+  g="$(grep -n 'aws_exists NoSuchLifecycleConfiguration s3api get-bucket-lifecycle-configuration' "$1" | head -1 | cut -d: -f1)"
+  [[ -n "$g" ]] && grep -q '== expire-old-versions \]\]' "$1" && grep -q 'has lifecycle rules of its own' "$1" || return 1   # a bucket with rules of its own is not overwritten
+  e="$(grep -n 'put-bucket-encryption' "$1" | head -1 | cut -d: -f1)"
+  [[ -n "$v" && -n "$l" && -n "$e" ]] && (( v < g && g < l && l < e )) &&
+    ! grep -q 'Status=Suspended' "$1" &&
+    jq -e '.Rules | length == 1 and (.[0] | .Status == "Enabled" and .Filter == {}
+      and .NoncurrentVersionExpiration == {NoncurrentDays: 1}
+      and .Expiration == {ExpiredObjectDeleteMarker: true}
+      and .AbortIncompleteMultipartUpload == {DaysAfterInitiation: 1})' "$2" >/dev/null
+}
+k8s_ok() {  # k8s_ok <home page> <hello sandbox page>: both create the cluster with the same Kubernetes version
+  local a b
+  a="$(sed -n 's/^eksctl create cluster .*--version \([0-9.]*\) .*/\1/p' "$1")"; b="$(sed -n 's/^eksctl create cluster .*--version \([0-9.]*\) .*/\1/p' "$2")"
+  [[ -n "$a" && "$a" == "$b" ]]
+}
+s3f_sh="$DIR/scripts/s3files.sh"; s3f_lc="$DIR/deploy/s3f-lifecycle.json"
+if command -v jq >/dev/null; then
+  s3f_ok "$s3f_sh" || fail "s3f_down does not empty a bucket of any size in batches of at most 1000, or does not stop on the time limit or on a delete that reports an error"
+  for e in 's/while ((n > 0)); do/for _ in $(seq 1 2); do/' 's/ --max-items 1000 / --max-items 500 /' 's/ --max-items 1000 / --max-items 2000 /' \
+      's/ + (\.DeleteMarkers \/\/ \[\])//' 's/{Key, VersionId}/{Key}/' 's/Quiet: true/Quiet: false/' \
+      's/((SECONDS < deadline)) ||/true ||/' 's/ == 0 \]\] ||$/ == 0 || true ]] ||/' 's/ == 0 \]\] ||$/ != 0 ]] ||/' \
+      's/{ skip "object versions of bucket \$S3F_BUCKET_NAME"; return 1; }/true/' 's/^      aws s3api delete-bucket/      true/'; do
+    m="$(mutate "$s3f_sh" "$e")" || { fail "s3files.sh mutant $e is stale"; continue; }
+    ! s3f_ok "$m" || fail "s3files.sh mutant not caught: $e"
+  done
+  lc_ok "$s3f_sh" "$s3f_lc" || fail "s3f_up does not enable versioning and then put the lifecycle rule from deploy/s3f-lifecycle.json, or the rule is not: expire noncurrent versions after 1 day, expired delete markers, abort incomplete uploads after 1 day, no filter"
+  for e in '/put-bucket-lifecycle-configuration/d' '/put-bucket-versioning/d' 's/s3f-lifecycle.json/s3f-bucket-policy.json/' 's/Status=Enabled/Status=Suspended/' \
+      's/aws_exists NoSuchLifecycleConfiguration s3api get-bucket-lifecycle-configuration/aws_exists NoSuchBucket s3api head-bucket/' 's/== expire-old-versions \]\]/== never ]]/' 's/has lifecycle rules of its own/has rules/'; do
+    m="$(mutate "$s3f_sh" "$e")" || { fail "s3files.sh lifecycle mutant $e is stale"; continue; }
+    ! lc_ok "$m" "$s3f_lc" || fail "lifecycle mutant not caught: $e"
+  done
+  for e in 's/"NoncurrentDays": 1/"NoncurrentDays": 7/' 's/"ExpiredObjectDeleteMarker": true/"ExpiredObjectDeleteMarker": false/' 's/"DaysAfterInitiation": 1/"DaysAfterInitiation": 7/' \
+      's/"Status": "Enabled"/"Status": "Disabled"/' 's/"Filter": {},/"Filter": {"Prefix": "developers\/"},/' 's/"NoncurrentDays": 1/"NoncurrentDays": 1, "NewerNoncurrentVersions": 5/' 's/"AbortIncompleteMultipartUpload"/"AbortIncompleteMultipartUploadX"/'; do
+    m="$(mutate "$s3f_lc" "$e")" || { fail "lifecycle file mutant $e is stale"; continue; }
+    ! lc_ok "$s3f_sh" "$m" || fail "lifecycle file mutant not caught: $e"
+  done
+else
+  fail "jq is not installed; the S3 Files bucket check needs it"
+fi
+home_page="$DIR/../../README.md"; hello_page="$DIR/../../getting-started/hello-sandbox/README.md"
+if [[ -f "$home_page" && -f "$hello_page" ]]; then
+  k8s_ok "$home_page" "$hello_page" || fail "the home page and the hello sandbox page create the cluster with different Kubernetes versions"
+  m="$(mutate "$hello_page" 's/^\(eksctl create cluster .*--version \)1.36/\11.37/')" || fail "Kubernetes version mutant is stale"
+  [[ -n "$m" ]] && { ! k8s_ok "$home_page" "$m" || fail "Kubernetes version mutant not caught"; }
+fi
+# The EFS CSI driver roles carry the cluster name, and the hint in s3files.sh does not name the guide's shared role.
+grep -q 'iam create-role --role-name "\$CLUSTER_NAME-efs-csi-\$r"' "$home_page" 2>/dev/null || fail "the home page's EFS CSI driver roles do not carry the cluster name"
+guide_role='AmazonEKS_EFS''_CSI_NodeRole'   # held in a variable so this file does not match itself
+! grep -rq --exclude="$(basename "${BASH_SOURCE[0]}")" "$guide_role" "$DIR/scripts" || fail "a script names the guide's account-wide EFS CSI role $guide_role"
+
+[[ $rc == 0 ]] && echo "OK: S3 Files bucket: lifecycle rule after versioning, clean up empties any size in batches of 1000 under a time limit, cluster version agrees"
 
 # 27. EXTRA_TAGS. Every AWS resource the blueprint makes carries ManagedBy=rex and the pairs of EXTRA_TAGS (auto-delete=no when it is unset,
 # none when it is empty, the reader's own otherwise). The default is the maintainers' account rule, never a requirement. A malformed pair, a key

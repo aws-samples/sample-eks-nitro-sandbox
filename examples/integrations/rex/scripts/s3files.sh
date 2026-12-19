@@ -28,7 +28,8 @@ s3f_check_driver() {
   v="${v#v}"; v="${v%%-*}"
   [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
     die "the Amazon EFS CSI driver was not found on $CLUSTER_NAME, and S3 Files needs $S3F_MIN_DRIVER or newer. Install the add-on once, then run this again:
-  aws eks create-addon --cluster-name $CLUSTER_NAME --region $AWS_REGION --addon-name aws-efs-csi-driver"
+  aws eks create-addon --cluster-name $CLUSTER_NAME --region $AWS_REGION --addon-name aws-efs-csi-driver --addon-version v3.5.1-eksbuild.1
+(the home page's \"Install the Amazon EFS CSI driver\" step has the roles and Pod Identity associations to make first)"
   [[ "$(printf '%s\n%s\n' "$S3F_MIN_DRIVER" "$v" | sort -V | head -1)" == "$S3F_MIN_DRIVER" ]] ||
     die "the Amazon EFS CSI driver is $v and S3 Files needs $S3F_MIN_DRIVER or newer. Update the add-on, then run this again:
   aws eks update-addon --cluster-name $CLUSTER_NAME --region $AWS_REGION --addon-name aws-efs-csi-driver"
@@ -37,7 +38,7 @@ s3f_check_driver() {
     die "could not list the Pod Identity associations of the driver"
   [[ "$assoc" != None ]] ||
     die "the driver's service account efs-csi-node-sa has no Pod Identity association, and S3 Files mounts with IAM. This blueprint does not change a shared install. Give the node service account a role (the Prerequisites on the page create one), then run this again:
-  NODE_ROLE_ARN=   # the role from the Prerequisites, for example arn:aws:iam::$ACCOUNT_ID:role/AmazonEKS_EFS_CSI_NodeRole
+  NODE_ROLE_ARN=   # the node role from the home page's EFS CSI driver step, for example arn:aws:iam::$ACCOUNT_ID:role/$CLUSTER_NAME-efs-csi-node
   aws eks create-pod-identity-association --cluster-name $CLUSTER_NAME --region $AWS_REGION \\
     --namespace kube-system --service-account efs-csi-node-sa --role-arn \"\$NODE_ROLE_ARN\""
   S3F_NODE_ROLE_ARN="$(aws eks describe-pod-identity-association --cluster-name "$CLUSTER_NAME" \
@@ -63,6 +64,14 @@ s3f_up() {
       --tagging "TagSet=[$TAGS_BUCKET]"
   fi
   aws s3api put-bucket-versioning --bucket "$S3F_BUCKET_NAME" --versioning-configuration Status=Enabled
+  # S3 Files needs versioning, so every sync of a changed file keeps the old version. The rule expires the old versions
+  # after a day, and the delete markers and unfinished uploads with them. Current objects stay. The bucket is the blueprint's own.
+  # The call replaces the bucket's whole lifecycle configuration, so a bucket that has rules of its own is left alone.
+  if aws_exists NoSuchLifecycleConfiguration s3api get-bucket-lifecycle-configuration --bucket "$S3F_BUCKET_NAME" --query 'Rules[].ID' --output text >"$TMP_DIR/s3f-lifecycle-ids.txt"; then
+    [[ "$(cat "$TMP_DIR/s3f-lifecycle-ids.txt")" == expire-old-versions ]] ||
+      die "bucket $S3F_BUCKET_NAME has lifecycle rules of its own ($(cat "$TMP_DIR/s3f-lifecycle-ids.txt")), and this blueprint replaces the whole configuration. Remove them, or set S3F_BUCKET to another name"
+  fi
+  aws s3api put-bucket-lifecycle-configuration --bucket "$S3F_BUCKET_NAME" --lifecycle-configuration "file://$SAMPLE_DIR/deploy/s3f-lifecycle.json" >/dev/null
   aws s3api put-bucket-encryption --bucket "$S3F_BUCKET_NAME" \
     --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
   aws s3api put-public-access-block --bucket "$S3F_BUCKET_NAME" \
@@ -259,13 +268,20 @@ s3f_down() {
     mark="$(aws s3api get-bucket-tagging --bucket "$S3F_BUCKET_NAME" --query "TagSet[?Key=='ManagedBy'].Value | [0]" --output text)" ||
       { skip "could not read the tags of bucket $S3F_BUCKET_NAME"; return 1; }
     if [[ "$mark" == "$SAMPLE" ]]; then
-      # A versioned bucket is emptied version by version, delete markers included.
-      for _ in $(seq 1 50); do
-        aws s3api list-object-versions --bucket "$S3F_BUCKET_NAME" --max-items 500 --output json |
+      # A versioned bucket is emptied version by version, delete markers included, 1000 at a time (the most one
+      # call takes), until a listing is empty or S3F_EMPTY_SECONDS (30 minutes) has passed. A bucket that S3 Files
+      # has synced for weeks can hold hundreds of thousands of them.
+      local n=1 limit="${S3F_EMPTY_SECONDS:-1800}" deadline
+      deadline=$((SECONDS + limit))
+      while ((n > 0)); do
+        ((SECONDS < deadline)) || { skip "bucket $S3F_BUCKET_NAME still holds object versions after $limit s; run clean.sh again"; return 1; }
+        aws s3api list-object-versions --bucket "$S3F_BUCKET_NAME" --max-items 1000 --output json |
           jq -c '{Objects: [((.Versions // []) + (.DeleteMarkers // []))[] | {Key, VersionId}], Quiet: true}' >"$TMP_DIR/s3f-versions.json" ||
           { skip "could not list the object versions of bucket $S3F_BUCKET_NAME"; return 1; }
-        [[ "$(jq '.Objects | length' "$TMP_DIR/s3f-versions.json")" == 0 ]] && break
-        aws s3api delete-objects --bucket "$S3F_BUCKET_NAME" --delete "file://$TMP_DIR/s3f-versions.json" >/dev/null ||
+        n="$(jq '.Objects | length' "$TMP_DIR/s3f-versions.json")" || { skip "could not read the list of object versions"; return 1; }
+        ((n > 0)) || break
+        aws s3api delete-objects --bucket "$S3F_BUCKET_NAME" --delete "file://$TMP_DIR/s3f-versions.json" --output json >"$TMP_DIR/s3f-deleted.json" &&
+          [[ "$(jq -s '(.[0].Errors // []) | length' "$TMP_DIR/s3f-deleted.json")" == 0 ]] ||
           { skip "object versions of bucket $S3F_BUCKET_NAME"; return 1; }
       done
       aws s3api delete-bucket --bucket "$S3F_BUCKET_NAME" || { skip "bucket $S3F_BUCKET_NAME"; rc=1; }
