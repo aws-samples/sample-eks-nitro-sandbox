@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Remove everything setup.sh and expose.sh created, the developer's files on S3 Files included. Touches
-# only what carries the ManagedBy=rex mark, or lives in the namespace that carries the label. Leaves
+# only what carries the ManagedBy=rex mark, or lives in the namespace that carries the label. The resources
+# with one name per account (the Bedrock role, the web search gateway and roles, the ECR repository, the S3 Files
+# file system, bucket and role) are deleted only when no other install uses them (shared_use in common.sh). Leaves
 # the shared installs (agent-sandbox, the Amazon EFS CSI driver, an ExternalDNS that is not marked) as they are. Exits non-zero when it
 # skipped something or could not check it.
 set -uo pipefail
@@ -12,6 +14,8 @@ load_env
 require_helm4
 preflight || exit 1
 rc=0
+# What still uses the account-wide resources outside this namespace (SHARED_WHY, empty when nothing does).
+shared_use
 
 say "1/8 the optional NLB, and the records ExternalDNS made for it"
 # Every developer that expose.sh exposed, not only the one in .env.
@@ -90,7 +94,9 @@ for a in $assoc; do
     skip "association $a points at $arn with ManagedBy=$mark, not this blueprint's; left as it is"; rc=1; keep_role=1
   fi
 done
-if [[ $keep_role == 1 ]]; then
+if [[ -n "$SHARED_WHY" ]]; then
+  skip "role $ROLE_NAME stays: $SHARED_WHY"; rc=1
+elif [[ $keep_role == 1 ]]; then
   skip "role $ROLE_NAME stays while an association may still use it"
 elif aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >"$TMP_DIR/role.json"; then
   if [[ "$(jq -r '.Role.Tags[]? | select(.Key=="ManagedBy") | .Value' "$TMP_DIR/role.json")" == "$SAMPLE" ]]; then
@@ -102,10 +108,16 @@ elif aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json
 fi
 
 say "5/8 web search: the AgentCore target and gateway, the proxy's association, both roles"
-ws_down || rc=1
+if [[ "$WEB_SEARCH" != on ]]; then
+  echo "  WEB_SEARCH=$WEB_SEARCH: the web search gateway, its target and both roles are left as they are; set WEB_SEARCH=on in .env to remove them"
+else
+  ws_down || rc=1
+fi
 
 say "6/8 the ECR repository"
-if aws_exists RepositoryNotFoundException ecr describe-repositories --repository-names "$REPOSITORY" \
+if [[ -n "$SHARED_WHY" ]]; then
+  skip "ECR repository $REPOSITORY stays: $SHARED_WHY"; rc=1
+elif aws_exists RepositoryNotFoundException ecr describe-repositories --repository-names "$REPOSITORY" \
     --output json >"$TMP_DIR/repo.json"; then
   arn="$(jq -r '.repositories[0].repositoryArn' "$TMP_DIR/repo.json")"
   if [[ "$(aws ecr list-tags-for-resource --resource-arn "$arn" --query "tags[?Key=='ManagedBy'].Value | [0]" --output text)" == "$SAMPLE" ]]; then
@@ -127,7 +139,11 @@ elif [[ "$sc_mark" == "$SAMPLE" ]]; then kc delete storageclass "$OWN_STORAGE_CL
 elif [[ "$sc_mark" != SKIP ]]; then skip "storageclass $OWN_STORAGE_CLASS is not marked $SAMPLE; left as it is"; rc=1; fi
 
 say "8/8 S3 Files: access point, mount targets, file system, security group, role, bucket"
-s3f_down || rc=1
+if [[ -n "$SHARED_WHY" ]]; then
+  skip "the S3 Files file system, its access points, security group, role and bucket stay: $SHARED_WHY"; rc=1
+else
+  s3f_down || rc=1
+fi
 [[ $rc == 0 ]] && { rm -f "$STATE_FILE"; echo; echo "Everything the blueprint created is gone. agent-sandbox and the Amazon EFS CSI driver stay."; }
 [[ $rc == 0 ]] || echo "Clean up is incomplete: see the SKIPPED lines above." >&2
 exit $rc

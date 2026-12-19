@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# A stub of helm for check-chart-constants.sh (section 26): version 4, and no releases. Logs every call to $STUB_LOG.
+echo "helm $*" >>"$STUB_LOG"
+case " $* " in
+  *" version "*) echo v4.0.0 ;;
+  *" list "*) echo '[]' ;;
+  *) echo "stub helm: not expected: $*" >&2; exit 1 ;;
+esac

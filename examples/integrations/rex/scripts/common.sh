@@ -284,6 +284,29 @@ ns_label() {
   printf '%s\n' "${out:-NONE}"
 }
 
+# shared_use: the role rex-bedrock, the AgentCore gateway and the web search roles, the ECR repository and the S3 Files file
+# system, bucket and role have one name per account, not one per namespace. Sets SHARED_WHY to what still uses them outside
+# NAMESPACE, or to "" when nothing does. A lookup that fails counts as "in use": it is never "none".
+# shortcut: another cluster of the same account that uses these names is not visible from here; upgrade when installs span clusters.
+shared_use() {
+  local nss assoc found=""
+  SHARED_WHY=""
+  if ! nss="$(kc get namespace -l "app.kubernetes.io/part-of=$SAMPLE" -o json | jq -r --arg ns "$NAMESPACE" '[.items[].metadata.name | select(. != $ns)] | join(" ")')"; then
+    SHARED_WHY="the namespaces of the other installs could not be listed"; return 0
+  fi
+  [[ -z "$nss" ]] || found+=" namespace(s) $nss (labelled app.kubernetes.io/part-of=$SAMPLE)"
+  # A namespace whose label is gone still shows in its Pod Identity associations of the gateway and the search proxy.
+  # The API takes a service account only together with a namespace, so every association of the cluster is listed and filtered here.
+  if ! assoc="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --output json |
+      jq -r --arg ns "$NAMESPACE" --arg g "$GATEWAY" '[.associations[] | select(.namespace != $ns and (.serviceAccount == $g or .serviceAccount == "rex-search"))
+        | "\(.serviceAccount) in \(.namespace)"] | join(", ")')"; then
+    SHARED_WHY="the Pod Identity associations of the cluster could not be listed"; return 0
+  fi
+  [[ -z "$assoc" ]] || found+="${found:+;} a Pod Identity association of $assoc"
+  [[ -z "$found" ]] || SHARED_WHY="another install still uses it:${found}"
+  return 0
+}
+
 # kc_present <kubectl get args>: 0 when the object exists, 1 when kubectl succeeds and finds nothing.
 kc_present() {
   local out
