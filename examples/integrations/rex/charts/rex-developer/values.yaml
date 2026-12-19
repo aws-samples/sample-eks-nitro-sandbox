@@ -58,3 +58,5 @@ expose:
   # Annotations added to the load balancer's Service, as strings. The chart sets the aws-load-balancer-scheme,
   # -nlb-target-type and -additional-resource-tags annotations and external-dns's hostname; the same key here replaces it.
   annotations: {}
+  # Tags the load balancer carries besides ManagedBy=rex: key=value pairs, comma separated. expose.sh passes EXTRA_TAGS from .env.
+  tags: ""

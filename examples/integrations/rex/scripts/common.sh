@@ -11,6 +11,40 @@ mkdir -p "$TMP_DIR"
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 skip() { printf 'SKIPPED: %s\n' "$*" >&2; }
+
+# EXTRA_TAGS (.env): comma-separated key=value pairs that go on every AWS resource the blueprint makes, next to the fixed
+# ManagedBy=rex. Unset gives the default below; set empty for none. The default is the maintainers' own account rule, not a
+# requirement of AWS or of the blueprint: replace it with your organization's tags. A key (up to 128) or value (up to 256) is
+# letters, digits and _ . : / @ + - (no space, comma or =); a key may not start with aws: or eks: (AWS reserves them), be
+# ManagedBy, or repeat; a value is not empty; at most 20 pairs.
+# shortcut: no spaces in a tag, because the CLI shorthand and the StorageClass parameters take one unquoted word; upgrade when a reader needs them.
+EXTRA_TAGS_DEFAULT=auto-delete=no
+# build_tags: checks EXTRA_TAGS and builds the forms each service takes: TAG_PAIRS (k=v, ManagedBy first), TAGS_IAM and
+# TAGS_S3F (arrays of arguments for --tags), TAGS_MAP (ManagedBy=rex,k=v), TAGS_EXTRA (the extra pairs only, comma separated),
+# TAGS_BUCKET and TAGS_EC2 (the lists inside --tagging TagSet=[...] and --tag-specifications).
+build_tags() {
+  local item k v lower seen=" " items
+  TAG_PAIRS=("ManagedBy=$SAMPLE") TAGS_EXTRA=""
+  TAGS_IAM=("Key=ManagedBy,Value=$SAMPLE") TAGS_S3F=("key=ManagedBy,value=$SAMPLE")
+  TAGS_MAP="ManagedBy=$SAMPLE" TAGS_BUCKET="{Key=ManagedBy,Value=$SAMPLE}" TAGS_EC2="{Key=ManagedBy,Value=$SAMPLE}"
+  [[ -n "$EXTRA_TAGS" ]] || return 0
+  [[ "$EXTRA_TAGS" != ,* && "$EXTRA_TAGS" != *, && "$EXTRA_TAGS" != *,,* ]] || die "EXTRA_TAGS '$EXTRA_TAGS' has an empty entry; use key=value,key=value"
+  [[ "$EXTRA_TAGS" != *$'\n'* ]] || die "EXTRA_TAGS must be on one line"
+  IFS=, read -r -a items <<<"$EXTRA_TAGS"   # an array, so a * in a value is never expanded to file names
+  (( ${#items[@]} <= 20 )) || die "EXTRA_TAGS has ${#items[@]} pairs; at most 20 (a resource holds 50 tags, and AWS and the driver add some)"
+  for item in "${items[@]}"; do
+    [[ "$item" =~ ^([A-Za-z0-9_.:/@+-]{1,128})=([A-Za-z0-9_.:/@+-]{1,256})$ ]] ||
+      die "EXTRA_TAGS entry '$item' is not key=value (letters, digits and _ . : / @ + - only; key up to 128, value up to 256 characters)"
+    k="${BASH_REMATCH[1]}" v="${BASH_REMATCH[2]}"
+    lower="$(printf '%s' "$k" | tr '[:upper:]' '[:lower:]')"
+    [[ "$lower" != aws:* && "$lower" != eks:* ]] || die "EXTRA_TAGS key '$k' starts with aws: or eks:, which AWS reserves"
+    [[ "$k" != "ManagedBy" ]] || die "EXTRA_TAGS may not set ManagedBy: the blueprint fixes it to $SAMPLE"
+    [[ "$seen" != *" $k "* ]] || die "EXTRA_TAGS repeats the key '$k'"
+    seen+="$k "
+    TAG_PAIRS+=("$k=$v") TAGS_IAM+=("Key=$k,Value=$v") TAGS_S3F+=("key=$k,value=$v")
+    TAGS_MAP+=",$k=$v" TAGS_EXTRA+="${TAGS_EXTRA:+,}$k=$v" TAGS_BUCKET+=",{Key=$k,Value=$v}" TAGS_EC2+=",{Key=$k,Value=$v}"
+  done
+}
 # A memory quantity in whole Mi or Gi, in Mi. 10# keeps a leading zero from being read as octal.
 to_mi() { local n="${1%[MG]i}"; if [[ "$1" == *Gi ]]; then echo $((10#$n * 1024)); else echo $((10#$n)); fi; }
 
@@ -24,6 +58,7 @@ load_env() {
   : "${DEFAULT_MODEL:=sonnet}" "${CODEX_MODEL:=gpt-5.6-terra}"
   : "${POD_DISK:=10Gi}" "${POD_CACHE_DISK:=20Gi}" "${POD_DOCKER_DISK:=40Gi}"
   : "${POD_CPU:=2}" "${POD_MEMORY:=8Gi}" "${POD_SHM:=2Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
+  : "${EXTRA_TAGS=$EXTRA_TAGS_DEFAULT}"
   : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}" "${EDNS_ROLE:=rex-external-dns-$CLUSTER_NAME}" "${WEB_SEARCH:=on}"
   [[ "$WEB_SEARCH" =~ ^(on|off)$ ]] || die "WEB_SEARCH '$WEB_SEARCH' is not on or off"
   [[ -z "${MODEL_ID:-}" ]] ||
@@ -56,6 +91,7 @@ load_env() {
   for disk in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK; do
     [[ "${!disk}" =~ ^[1-9][0-9]*(Gi|Ti)$ ]] || die "$disk '${!disk}' is not a size in whole Gi or Ti, such as 40Gi"
   done
+  build_tags
   export CLUSTER_NAME AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION" NAMESPACE DEVELOPER
   SANDBOX="rex-$DEVELOPER"; PV="rex-$NAMESPACE-$DEVELOPER"
   # The blueprint's gateway: its Gateway, and the Deployment, Service and ServiceAccount the controller
@@ -151,34 +187,61 @@ require_mark() { [[ "$2" == "$SAMPLE" ]] || die "$1 exists and is not marked Man
 
 # The EBS StorageClass of /cache and /var/lib/docker (a generic ephemeral volume per folder). A StorageClass is
 # chosen, never changed: STORAGE_CLASS from .env, else the one default class that fits, else the blueprint's own
-# (deploy/storage-class.yaml), created with kubectl create only when absent. "Fits": EBS CSI, gp3, encrypted,
-# reclaimPolicy Delete (the volume goes with the pod) and WaitForFirstConsumer (it is made in the pod's zone).
+# (deploy/storage-class.yaml, rendered with EXTRA_TAGS), created with kubectl create only when absent. "Fits": EBS CSI,
+# gp3, encrypted, reclaimPolicy Delete (the volume goes with the pod), WaitForFirstConsumer (it is made in the pod's
+# zone), and a tagSpecification_N parameter for ManagedBy=rex and for each pair of EXTRA_TAGS, because the driver, not
+# this blueprint, writes the tags on the volumes. The blueprint's own class must carry exactly those tags.
 EBS_PROVISIONER=ebs.csi.eks.amazonaws.com
 OWN_STORAGE_CLASS=rex-gp3
+class_tags_jq() {  # a jq filter for one class, true when it carries every tag of $req (and no other when $exact)
+  echo '([.parameters // {} | to_entries[] | select(.key | test("^tagSpecification_[0-9]+$")) | .value]) as $t
+    | all($req[]; . as $r | any($t[]; . == $r)) and (if $exact then ($t | sort) == ($req | sort) else true end)'
+}
+# storage_class_manifest: deploy/storage-class.yaml with one tagSpecification_N line per pair of EXTRA_TAGS.
+storage_class_manifest() {
+  local line i=2 p
+  while IFS= read -r line; do
+    if [[ "$line" == *"# <EXTRA_TAG_SPECS>"* ]]; then
+      if (( ${#TAG_PAIRS[@]} > 1 )); then
+        for p in "${TAG_PAIRS[@]:1}"; do printf '  tagSpecification_%d: "%s"\n' "$i" "$p"; i=$((i + 1)); done
+      fi
+    else
+      printf '%s\n' "$line"
+    fi
+  done <"$SAMPLE_DIR/deploy/storage-class.yaml"
+}
 choose_storage_class() {
-  local all fits pick n
+  local all fits pick n req tags_ok missing
   all="$(kc get storageclass -o json)" || die "could not list the StorageClasses"
+  req="$(printf '%s\n' "${TAG_PAIRS[@]}" | jq -R . | jq -sc .)"
+  tags_ok="$(class_tags_jq)"
   fits='select(.provisioner==$p and .reclaimPolicy=="Delete" and .volumeBindingMode=="WaitForFirstConsumer" and ((.parameters.type // "gp3")=="gp3") and (.parameters.encrypted=="true"))'
   if [[ -n "${STORAGE_CLASS:-}" ]]; then
     pick="$(jq -r --arg p "$EBS_PROVISIONER" --arg n "$STORAGE_CLASS" ".items[] | select(.metadata.name==\$n) | $fits | .metadata.name" <<<"$all")"
     [[ -n "$pick" ]] || die "STORAGE_CLASS $STORAGE_CLASS is not a StorageClass that fits: provisioner $EBS_PROVISIONER, gp3, encrypted, reclaimPolicy Delete, WaitForFirstConsumer"
+    missing="$(jq -r --argjson req "$req" --arg n "$pick" '.items[] | select(.metadata.name==$n) | ([.parameters // {} | to_entries[] | select(.key | test("^tagSpecification_[0-9]+$")) | .value]) as $t
+      | [$req[] | select(. as $r | any($t[]; . == $r) | not)] | join(" ")' <<<"$all")"
+    [[ -z "$missing" ]] || die "STORAGE_CLASS $pick does not carry the tags $missing (a tagSpecification_N parameter for each). The volumes would not be marked, and a class is never changed here. Add them to a class of your own, or set EXTRA_TAGS in .env to the tags it carries"
   else
-    pick="$(jq -r --arg p "$EBS_PROVISIONER" ".items[] | select(.metadata.annotations[\"storageclass.kubernetes.io/is-default-class\"]==\"true\") | $fits | .metadata.name" <<<"$all")"
+    pick="$(jq -r --arg p "$EBS_PROVISIONER" --argjson req "$req" --argjson exact false "
+      .items[] | select(.metadata.annotations[\"storageclass.kubernetes.io/is-default-class\"]==\"true\") | $fits | select($tags_ok) | .metadata.name" <<<"$all")"
     n="$(grep -c . <<<"$pick" || true)"
     if [[ "$n" != 1 ]]; then
       pick="$OWN_STORAGE_CLASS"
       if [[ "$(jq -r --arg n "$pick" '.items[] | select(.metadata.name==$n) | .metadata.labels["app.kubernetes.io/managed-by"] // "NONE"' <<<"$all")" == "" ]]; then
-        kc create -f "$SAMPLE_DIR/deploy/storage-class.yaml" >/dev/null || die "could not create storageclass/$pick"
-        echo "  no single default StorageClass fits; created the blueprint's own storageclass/$pick"
+        storage_class_manifest | kc create -f - >/dev/null || die "could not create storageclass/$pick"
+        echo "  no single default StorageClass fits and carries the tags ${TAG_PAIRS[*]}; created the blueprint's own storageclass/$pick"
       else
         [[ "$(jq -r --arg n "$pick" '.items[] | select(.metadata.name==$n) | .metadata.labels["app.kubernetes.io/managed-by"]' <<<"$all")" == "$SAMPLE" ]] ||
           die "storageclass/$pick exists and is not marked app.kubernetes.io/managed-by=$SAMPLE; not using it. Set STORAGE_CLASS in .env"
         [[ -n "$(jq -r --arg p "$EBS_PROVISIONER" --arg n "$pick" ".items[] | select(.metadata.name==\$n) | $fits | .metadata.name" <<<"$all")" ]] ||
           die "storageclass/$pick is marked as the blueprint's but no longer fits (EBS CSI, gp3, encrypted, reclaimPolicy Delete, WaitForFirstConsumer); it is never changed here. Delete it, or set STORAGE_CLASS in .env"
+        [[ -n "$(jq -r --arg n "$pick" --argjson req "$req" --argjson exact true ".items[] | select(.metadata.name==\$n) | select($tags_ok) | .metadata.name" <<<"$all")" ]] ||
+          die "storageclass/$pick is marked as the blueprint's but its tags are not ${TAG_PAIRS[*]} (the ones in .env). Class parameters cannot be edited and it is never changed here: delete it with kubectl --context $KUBE_CONTEXT delete storageclass $pick, then run this again"
         echo "  reusing the blueprint's own storageclass/$pick"
       fi
     else
-      echo "  using the cluster's default storageclass/$pick (it fits); creating no class"
+      echo "  using the cluster's default storageclass/$pick (it fits and carries the tags ${TAG_PAIRS[*]}); creating no class"
     fi
   fi
   state_put STORAGE_CLASS "$pick"
@@ -400,10 +463,10 @@ write_values() {
   VALUES_FILE="$TMP_DIR/values-$DEVELOPER.json"
   jq -n --arg name "$DEVELOPER" --arg image "$img" --arg fs "$(state_get S3F_FS_ID)" --arg ap "$ap" \
     --arg cpu "$POD_CPU" --arg mem "$POD_MEMORY" --arg shm "$POD_SHM" --arg dsk "$POD_DISK" --arg cdsk "$POD_CACHE_DISK" --arg ddsk "$POD_DOCKER_DISK" --arg sc "$sc" --arg dm "$DEFAULT_MODEL" --arg cm "$CODEX_MODEL" \
-    --arg dom "$dom" --arg rng "$rng" --argjson ws "$([[ "$WEB_SEARCH" == on ]] && echo true || echo false)" \
+    --arg dom "$dom" --arg rng "$rng" --arg tags "$TAGS_EXTRA" --argjson ws "$([[ "$WEB_SEARCH" == on ]] && echo true || echo false)" \
     --argjson susp "$1" --rawfile keys "$SSH_PUBLIC_KEY_FILE" '
     {name: $name, image: $image, suspended: $susp, defaultModel: $dm, codexModel: $cm, webSearch: {enabled: $ws},
-     expose: (if $dom == "" then {enabled: false} else {enabled: true, domain: $dom, sourceRanges: ($rng | split(","))} end),
+     expose: (if $dom == "" then {enabled: false} else {enabled: true, domain: $dom, sourceRanges: ($rng | split(",")), tags: $tags} end),
      sshKeys: ($keys | split("\n") | map(select(length > 0))),
      s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem, shm: $shm},
      disk: {size: $dsk, cache: $cdsk, docker: $ddsk, storageClass: $sc}}' >"$VALUES_FILE"

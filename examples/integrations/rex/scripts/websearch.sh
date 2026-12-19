@@ -3,7 +3,7 @@
 #
 # One Amazon Bedrock AgentCore gateway (MCP, AWS_IAM) with the Web Search connector as its one target, its service role, and
 # a second role for the blueprint's search proxy (rex-search, made by the rex-platform chart) that may invoke that one
-# gateway and nothing else. Every resource is tagged ManagedBy=rex and auto-delete=no, and is reused or deleted only when it
+# gateway and nothing else. Every resource is tagged ManagedBy=rex and the EXTRA_TAGS (auto-delete=no by default), and is reused or deleted only when it
 # carries the mark. The AgentCore pricing page sets what a query costs; nothing here measures it.
 WS_CONNECTOR_REGIONS="us-west-2 eu-central-1 ap-southeast-1"   # where the Web Search connector exists (AgentCore Gateway documentation)
 WS_GATEWAY_NAME=rex-web-search
@@ -30,7 +30,7 @@ ws_role() {
     echo "  reusing role $role"
   else
     aws iam create-role --role-name "$role" --assume-role-policy-document "file://$trust" \
-      --tags Key=ManagedBy,Value="$SAMPLE" Key=auto-delete,Value=no >/dev/null
+      --tags "${TAGS_IAM[@]}" >/dev/null
     echo "  created role $role"
   fi
   aws iam put-role-policy --role-name "$role" --policy-name "$pname" --policy-document "file://$pfile"
@@ -81,7 +81,7 @@ ws_up() {
     for try in 1 2 3 4 5; do
       rc=0
       id="$(ws_agentcore create-gateway --name "$WS_GATEWAY_NAME" --protocol-type MCP --authorizer-type AWS_IAM \
-        --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$WS_GW_ROLE" --tags ManagedBy="$SAMPLE",auto-delete=no \
+        --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$WS_GW_ROLE" --tags "$TAGS_MAP" \
         --query gatewayId --output text 2>"$TMP_DIR/gw.err")" || rc=$?
       [[ $rc == 0 ]] && break
       [[ $try -lt 5 ]] || { cat "$TMP_DIR/gw.err" >&2; die "could not create the AgentCore gateway $WS_GATEWAY_NAME"; }
@@ -119,7 +119,7 @@ ws_up() {
     for try in 1 2 3 4 5 6 7; do
       rc=0
       aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" --service-account "$WS_PROXY_SA" \
-        --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$WS_PROXY_ROLE" --tags ManagedBy="$SAMPLE",auto-delete=no >/dev/null 2>"$TMP_DIR/assoc.err" || rc=$?
+        --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$WS_PROXY_ROLE" --tags "$TAGS_MAP" >/dev/null 2>"$TMP_DIR/assoc.err" || rc=$?
       [[ $rc == 0 ]] && break
       grep -q 'Cross-account pass role is not allowed' "$TMP_DIR/assoc.err" && [[ $try -lt 7 ]] ||
         { cat "$TMP_DIR/assoc.err" >&2; die "could not associate $NAMESPACE/$WS_PROXY_SA with role $WS_PROXY_ROLE"; }

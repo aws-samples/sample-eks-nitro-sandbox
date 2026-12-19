@@ -20,4 +20,4 @@ parameters:
   encrypted: "true"
   # The EBS volumes carry the blueprint's marks from the moment they are created.
   tagSpecification_1: "ManagedBy=rex"
-  tagSpecification_2: "auto-delete=no"
+  # <EXTRA_TAG_SPECS> setup.sh puts tagSpecification_2, _3, ... here, one per pair of EXTRA_TAGS in .env (none when it is empty)

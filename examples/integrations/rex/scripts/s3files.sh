@@ -5,7 +5,6 @@
 # The Amazon EFS CSI driver (3.5.1 or newer, with a Pod Identity association on efs-csi-node-sa)
 # is a shared install: this file reads it and never changes it.
 S3F_MIN_DRIVER=3.5.1
-S3F_TAGS="Key=ManagedBy,Value=rex Key=auto-delete,Value=no"
 
 # The names come from .env, which load_env has read by the time this runs (this file is sourced first).
 s3f_names() {
@@ -62,7 +61,7 @@ s3f_up() {
   else
     aws s3api create-bucket --bucket "$S3F_BUCKET_NAME" --create-bucket-configuration "LocationConstraint=$AWS_REGION" >/dev/null
     aws s3api put-bucket-tagging --bucket "$S3F_BUCKET_NAME" \
-      --tagging "TagSet=[{Key=ManagedBy,Value=$SAMPLE},{Key=auto-delete,Value=no}]"
+      --tagging "TagSet=[$TAGS_BUCKET]"
   fi
   aws s3api put-bucket-versioning --bucket "$S3F_BUCKET_NAME" --versioning-configuration Status=Enabled
   # S3 Files needs versioning, so every sync of a changed file keeps the old version. The rule expires the old versions
@@ -85,7 +84,7 @@ s3f_up() {
   else
     s3f_render "$SAMPLE_DIR/deploy/s3f-sync-trust.json" >"$TMP_DIR/s3f-trust.json"
     aws iam create-role --role-name "$S3F_ROLE" --assume-role-policy-document "file://$TMP_DIR/s3f-trust.json" \
-      --tags $S3F_TAGS >/dev/null
+      --tags "${TAGS_IAM[@]}" >/dev/null
   fi
   s3f_render "$SAMPLE_DIR/deploy/s3f-sync-policy.json" >"$TMP_DIR/s3f-sync-policy.json"
   aws iam put-role-policy --role-name "$S3F_ROLE" --policy-name s3f-sync --policy-document "file://$TMP_DIR/s3f-sync-policy.json"
@@ -96,7 +95,7 @@ s3f_up() {
     if [[ "$S3F_FS_ID" == None ]]; then
       sleep 10   # a new role takes a few seconds to be usable by S3 Files
       S3F_FS_ID="$(aws s3files create-file-system --bucket "arn:aws:s3:::$S3F_BUCKET_NAME" \
-        --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$S3F_ROLE" --tags key=ManagedBy,value="$SAMPLE" key=auto-delete,value=no \
+        --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$S3F_ROLE" --tags "${TAGS_S3F[@]}" \
         --query fileSystemId --output text)"
     fi
     state_put S3F_FS_ID "$S3F_FS_ID"
@@ -117,7 +116,7 @@ s3f_up() {
   if [[ "$sg" == None ]]; then
     sg="$(aws ec2 create-security-group --group-name "$S3F_SG_NAME" --vpc-id "$vpc" \
       --description "NFS from the EKS cluster security group, rex blueprint" \
-      --tag-specifications "ResourceType=security-group,Tags=[{Key=Name,Value=$S3F_SG_NAME},{Key=ManagedBy,Value=$SAMPLE},{Key=auto-delete,Value=no}]" \
+      --tag-specifications "ResourceType=security-group,Tags=[{Key=Name,Value=$S3F_SG_NAME},$TAGS_EC2]" \
       --query GroupId --output text)"
     aws ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp --port 2049 --source-group "$cluster_sg" >/dev/null
   else
@@ -176,7 +175,7 @@ s3f_developer() {
     die "could not list the access points"
   if [[ "$ap" == None ]]; then
     aws s3files create-access-point --file-system-id "$S3F_FS_ID" --client-token "$name-$(date +%s)" \
-      --tags "key=Name,value=$name" key=ManagedBy,value="$SAMPLE" key=auto-delete,value=no \
+      --tags "key=Name,value=$name" "${TAGS_S3F[@]}" \
       --posix-user uid=1000,gid=1000 \
       --root-directory "path=/developers/$DEVELOPER,creationPermissions={ownerUid=1000,ownerGid=1000,permissions=0700}" >/dev/null
     ap="$(aws s3files list-access-points --file-system-id "$S3F_FS_ID" \
