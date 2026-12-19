@@ -9,68 +9,41 @@
 FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:b95915f6d5c4980d07be5ed2f7daf886a6b4888096d408e5bd50b098f4038e60
 
 ARG TARGETARCH=amd64
-ARG MISE_VERSION=2026.12.6
-ARG MISE_SHA256_AMD64=78c52668fc94bc7e4b82a902f9a192f80296edd7a04990c4ff4da47d174ccdef
-ARG MISE_SHA256_ARM64=1ce80ad2b79f13e322c33ae25ecb221b1951fc25c85d5c52a19d05d5d6772395
-ARG REX_VERSION=1.0.1
-ARG REX_COMMIT=fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
-ARG REX_SHA256_AMD64=5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac
-ARG REX_SHA256_ARM64=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea
-ARG KIRO_CLI_VERSION=3.10.2
-ARG KIRO_CLI_SHA256_AMD64=af99870412f40defdf81024a55464e7a6844d22840cc206fa87edb552d5e22d0
-ARG KIRO_CLI_SHA256_ARM64=c4fbbb7e18632c3fa054afcf00da84b0be42ef1fd82fc17dc37204d36e91424e
-# Oh My Pi's binary, which mise installs from its GitHub release (the version is in mise.toml): the
-# SHA-256 of the release assets omp-linux-x64 and omp-linux-arm64 of v19.7.0, checked after mise install.
-ARG OMP_SHA256_AMD64=105989583211dddb13a9c56c0e671f380e33f15ab7f7e4a04250e7eaa441a216
-ARG OMP_SHA256_ARM64=00f305e4c1f233ff96893ed0c2483a00caa2b73277da087e3d6284c4c9372435
-# bun's binary, which mise installs from the GitHub release (the version is in mise.toml): the SHA-256 of
-# the bun file inside bun-linux-x64.zip and bun-linux-aarch64.zip of v1.4.5 (the zips are listed in the
-# release's SHASUMS256.txt), checked after mise install.
-ARG BUN_SHA256_AMD64=f05d28a3862f4b84395c7fa32480b835dd47482e80b7e7a49a115227f0c06083
-ARG BUN_SHA256_ARM64=04778f1f42399a69d086853e9c7af4acf574b2f21a43d0dc673853d8b84a2923
-# terminal-browser's release tarballs: the SHA-256 of terminal-browser-linux-x64 and -linux-arm64 for v0.19.0
-# (the values its own installer checks, https://terminal-browser.sh/install).
-ARG TB_VERSION=0.19.0
-ARG TB_SHA256_AMD64=9244661b7905c52df1d54a7b1e8647b316ac81e3173c8b2971b6579772d1da7b
-ARG TB_SHA256_ARM64=3788d15c0c80c9db25e0acc4532a7f250b0c692079a8c9aaa517c4bf2d2d644f
-# The Playwright CLI (@playwright/cli) the playwright-cli skill drives. The integrity is the registry's
-# dist.integrity for this version, checked after install against the one npm recorded.
-ARG PLAYWRIGHT_CLI_VERSION=0.1.26
-# The playwright-core the CLI brings (its own dependency, not the version in mise.toml); the build stops when it moves.
-ARG PLAYWRIGHT_CLI_CORE=1.66.0-alpha-2026-12-10
-ARG PLAYWRIGHT_CLI_INTEGRITY=sha512-8MtcuWmPapsavTuDiT1Es1f4IQmxKPUoUIhyutUjVNfz2hSoB6xti9PV8TLqV8qw2QH0STv+4MbS75AF4shBCA==
-# pipx, as the release's single-file application pipx.pyz (the same file for amd64 and arm64), run by the
-# image's Python through its `#!/usr/bin/env python3` line.
-ARG PIPX_VERSION=1.21.5
-ARG PIPX_SHA256=e9e7b6e179824caac1cc97210d357f1d65a4bb697d0c1d934bda3d0a418a1655
-# agent-browser (github.com/vercel-labs/agent-browser): the npm package (skill and skill guides) and the
-# platform package that holds its native binary. The integrities are the registry's dist.integrity for these
-# versions, checked after install against the ones npm recorded.
-ARG AGENT_BROWSER_VERSION=0.45.1
-ARG AGENT_BROWSER_INTEGRITY=sha512-Uqhols+f/lDzeUCIfbqlAFuDg2i0BoPRLruFN+hoXJVsGENUVfB77Cgs0MI5WgtqIw3Jp+dWFqsgsI+MyaM/6Q==
-ARG AGENT_BROWSER_INTEGRITY_AMD64=sha512-Qx8QtvN/t893L5IlOCPhM5N36k0687ER++Ha+z/80i7k9WiFbEwYM/uPbBuJIRntuoc6mHI5TSxeBNFm4RaQvA==
-ARG AGENT_BROWSER_INTEGRITY_ARM64=sha512-9vX0bkQ/HbkJ5fkt/i2Yie2wM8uKZLE2jMn8PhhQwh/J8hTdSJu6yCmmmha2KJFHbefGtAfTu/AYk+8eN4T56A==
-ARG DOCKER_VERSION=29.9.2
-ARG BUILDX_VERSION=0.39.1
-# Docker's release key (https://docs.docker.com/engine/install/ubuntu/)
-ARG DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 
+# Each ARG is declared right above the step that reads it, and the steps run from the ones that change least
+# to the ones that change most: apt, Docker, the user, mise and terminal-browser first, then mise.toml and the mise tools
+# (which a version bump reruns), then pipx and the browser tools, and last Kiro CLI and Rex (bumped most often, and cheap
+# to repeat). Docker reruns a changed step and every step below it, so a Rex bump does not rerun `mise install` and a
+# mise.toml edit does not download terminal-browser again. (A changed ARG default reruns every step below its
+# declaration, used or not, so only TARGETARCH sits at the top.)
+
+# pipefail is on, so a version check never pipes into grep -q: grep exits at the first match, the command can still be
+# writing, dies of SIGPIPE and the step fails with exit 141 on a busy builder. Capture the output, then test it.
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
 # System packages: sshd and the ssh client, git, a C toolchain for native modules and Rust crates,
-# tini as PID 1, sudo for the developer (the sudoers file is below), and what the tools below need to unpack.
+# tini as PID 1, sudo for the developer (the sudoers file is below), dig and nslookup (bind9-dnsutils), and what the tools below need to unpack.
+# No locales package: the image runs on LANG=C.UTF-8, which glibc has built in, and nothing here calls locale-gen.
+# The host keys the openssh-server package makes at install are removed, so one private key is not shared by every pod made
+# from this image. The entrypoint makes the pod's own key under the state directory and points sshd at that one only.
 RUN apt-get update; \
     apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg git openssh-server openssh-client tini procps less vim-tiny \
-      build-essential pkg-config libssl-dev unzip xz-utils zstd jq tmux locales sudo; \
+      build-essential pkg-config libssl-dev unzip xz-utils zstd jq tmux sudo bind9-dnsutils; \
+    rm -f /etc/ssh/ssh_host_*; \
     rm -rf /var/lib/apt/lists/*
 
 # Docker CLI and Buildx from Docker's own packages. No daemon here: it runs in the dind sidecar and is
 # reached through the Unix socket in DOCKER_HOST.
+ARG DOCKER_VERSION=29.9.2
+ARG BUILDX_VERSION=0.39.1
+# Docker's release key (https://docs.docker.com/engine/install/ubuntu/)
+ARG DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 RUN install -d -m 0755 /etc/apt/keyrings; \
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker.asc; \
-    test "$(gpg --show-keys --with-colons /tmp/docker.asc | awk -F: '/^fpr/{print $10; exit}')" = "$DOCKER_KEY_FINGERPRINT"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker.asc; \
+    k="$(gpg --show-keys --with-colons /tmp/docker.asc)"; \
+    test "$(awk -F: '/^fpr/{print $10; exit}' <<<"$k")" = "$DOCKER_KEY_FINGERPRINT"; \
     gpg --dearmor -o /etc/apt/keyrings/docker.gpg /tmp/docker.asc; rm /tmp/docker.asc; \
     echo "deb [arch=$TARGETARCH signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu noble stable" \
       > /etc/apt/sources.list.d/docker.list; \
@@ -95,9 +68,41 @@ RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { g
     echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c
 
 # mise, checked against its release's SHA-256.
+ARG MISE_VERSION=2026.12.6
+ARG MISE_SHA256_AMD64=78c52668fc94bc7e4b82a902f9a192f80296edd7a04990c4ff4da47d174ccdef
+ARG MISE_SHA256_ARM64=1ce80ad2b79f13e322c33ae25ecb221b1951fc25c85d5c52a19d05d5d6772395
 RUN case "$TARGETARCH" in amd64) a=x64 s=$MISE_SHA256_AMD64 ;; arm64) a=arm64 s=$MISE_SHA256_ARM64 ;; esac; \
-    curl -fsSL -o /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-$a"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-$a"; \
     echo "$s  /usr/local/bin/mise" | sha256sum -c -; chmod 0755 /usr/local/bin/mise; mise --version
+
+# terminal-browser: a browser that opens in a Rex pane. It is an Electron app that carries its own
+# Chromium, and Playwright drives Chromium builds, not an Electron app, so the image keeps the headless
+# shell for Playwright and this for the pane. The release tarball is checked against its SHA-256 and
+# unpacked under /opt; the installer script is not used. libgtk-3-0t64, libnss3, libgbm1 and libasound2t64 are
+# the system libraries its Electron binary needs that the image lacks (the last three used to arrive with Playwright's
+# `--with-deps`, which now runs after this step; the ldd check stops the build if another is missing).
+# Telemetry is off. Crash-report upload was not tested.
+# The SHA-256 of terminal-browser-linux-x64 and -linux-arm64 for v0.19.0
+# (the values its own installer checks, https://terminal-browser.sh/install).
+ARG TB_VERSION=0.19.0
+ARG TB_SHA256_AMD64=9244661b7905c52df1d54a7b1e8647b316ac81e3173c8b2971b6579772d1da7b
+ARG TB_SHA256_ARM64=3788d15c0c80c9db25e0acc4532a7f250b0c692079a8c9aaa517c4bf2d2d644f
+RUN case "$TARGETARCH" in amd64) a=x64 s=$TB_SHA256_AMD64 ;; arm64) a=arm64 s=$TB_SHA256_ARM64 ;; esac; \
+    apt-get update; apt-get install -y --no-install-recommends libgtk-3-0t64 libnss3 libgbm1 libasound2t64; rm -rf /var/lib/apt/lists/*; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o /tmp/tb.tgz "https://terminal-browser.sh/install/dl/stable/v${TB_VERSION}/terminal-browser-linux-$a.tar.gz"; \
+    echo "$s  /tmp/tb.tgz" | sha256sum -c -; \
+    mkdir -p /opt/terminal-browser; tar -xzf /tmp/tb.tgz -C /opt/terminal-browser --strip-components 1; rm /tmp/tb.tgz; \
+    ln -s /opt/terminal-browser/bin/terminal-browser /usr/local/bin/terminal-browser; \
+    chmod -R a+rX /opt/terminal-browser; \
+    if ldd /opt/terminal-browser/electron/pixel | grep 'not found'; then exit 1; fi; \
+    test "$(terminal-browser --version)" = "terminal-browser v${TB_VERSION}"
+# Chromium's own sandbox needs unprivileged user namespaces or a root-owned setuid helper. The pod has
+# neither: the sandbox's guest kernel allows no user namespaces, and the image has no setuid sandbox
+# helper (sudo does not add one), so Electron aborts at start. ELECTRON_DISABLE_SANDBOX
+# starts it without that inner sandbox, as Playwright starts its Chromium by default; the boundary is
+# the pod's Nitro sandbox. It is in the image, not set per command, because terminal-browser starts the
+# browser in a new Rex pane, which gets the server's environment, not the caller's.
+ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1
 
 # Where mise keeps the tools (read-only at run time), and the variables every tool reads at run time.
 # HOME is local to the pod and empty on each start; nothing below points at /workspace (S3 Files).
@@ -126,25 +131,51 @@ ENV MISE_DATA_DIR=/opt/mise \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
     PATH=/opt/mise/shims:/opt/rustup-cargo/bin:/cache/go/bin:/cache/cargo/bin:/usr/local/bin:/usr/bin:/bin
 
-# Every tool in mise.toml, in the image. The build stops if one is missing afterwards.
+# Every tool in mise.toml, in the image, installed in three steps from one mise.toml: a failed download repeats one
+# step, not all of them, and each step's files are the only new layer while it runs. A change to mise.toml reruns all
+# three (the file is copied once). Each step clears the download cache in its own RUN, or the cache would stay in the layer.
 COPY mise.toml /etc/mise/config.toml
+# 1. Languages and package managers. The Java jmods folder (only for jlink) and src.zip (only for an IDE's source lookup) are
+# left out, about 140 MB.
 RUN mkdir -p /cache; \
-    mise install; \
+    mise install go python uv java maven gradle rust node bun pnpm "npm:yarn" "npm:playwright"; \
+    j="$(mise where java)"; rm -rf "$j/jmods" "$j/lib/src.zip"; \
+    rm -rf /cache/* /root/.cache
+# 2. The coding CLIs.
+RUN mise install claude codex opencode pi "github:can1357/oh-my-pi"; \
+    rm -rf /cache/* /root/.cache
+# 3. Everything else in mise.toml (the GitHub CLI, search tools and the AWS and EKS IaC tools), then the checks: the build
+# stops if a tool is missing or a binary does not match its SHA-256.
+# Oh My Pi's binary, which mise installs from its GitHub release (the version is in mise.toml): the
+# SHA-256 of the release assets omp-linux-x64 and omp-linux-arm64 of v19.7.0, checked after mise install.
+ARG OMP_SHA256_AMD64=105989583211dddb13a9c56c0e671f380e33f15ab7f7e4a04250e7eaa441a216
+ARG OMP_SHA256_ARM64=00f305e4c1f233ff96893ed0c2483a00caa2b73277da087e3d6284c4c9372435
+# bun's binary, which mise installs from the GitHub release (the version is in mise.toml): the SHA-256 of
+# the bun file inside bun-linux-x64.zip and bun-linux-aarch64.zip of v1.4.5 (the zips are listed in the
+# release's SHASUMS256.txt), checked after mise install.
+ARG BUN_SHA256_AMD64=f05d28a3862f4b84395c7fa32480b835dd47482e80b7e7a49a115227f0c06083
+ARG BUN_SHA256_ARM64=04778f1f42399a69d086853e9c7af4acf574b2f21a43d0dc673853d8b84a2923
+RUN mise install; \
     test -z "$(mise ls --missing)" || { mise ls --missing; exit 1; }; \
     mise reshim; mise ls; \
     case "$TARGETARCH" in amd64) s=$OMP_SHA256_AMD64 ;; arm64) s=$OMP_SHA256_ARM64 ;; esac; \
     echo "$s  $(mise which omp)" | sha256sum -c -; omp --version; \
     case "$TARGETARCH" in amd64) s=$BUN_SHA256_AMD64 ;; arm64) s=$BUN_SHA256_ARM64 ;; esac; \
     echo "$s  $(mise which bun)" | sha256sum -c -; bun --version; pnpm --version; yarn --version; gh --version; \
+    kubectl version --client; helm version --short; terraform version; v="$(aws --version)"; grep -q '^aws-cli/2' <<<"$v"; \
     # omp reports its resume command with the path it finds itself at on PATH. /opt/rex/shims comes
     # first on PATH, so the path is this link, whatever the version: init.lua's rule names it.
     mkdir -p /opt/rex/shims; ln -s "$(mise which omp)" /opt/rex/shims/omp; \
     rm -rf /cache/* /root/.cache
 
-# pipx, checked against its release's SHA-256. It runs on the Python from mise.toml, which is first on PATH.
-RUN curl -fsSL -o /usr/local/bin/pipx "https://github.com/pypa/pipx/releases/download/${PIPX_VERSION}/pipx.pyz"; \
+# pipx, as the release's single-file application pipx.pyz (the same file for amd64 and arm64), run by the
+# image's Python through its `#!/usr/bin/env python3` line, checked against its release's SHA-256. It runs on the Python
+# from mise.toml, which is first on PATH.
+ARG PIPX_VERSION=1.21.5
+ARG PIPX_SHA256=e9e7b6e179824caac1cc97210d357f1d65a4bb697d0c1d934bda3d0a418a1655
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o /usr/local/bin/pipx "https://github.com/pypa/pipx/releases/download/${PIPX_VERSION}/pipx.pyz"; \
     echo "$PIPX_SHA256  /usr/local/bin/pipx" | sha256sum -c -; chmod 0755 /usr/local/bin/pipx; \
-    pipx --version | grep -qx "$PIPX_VERSION"
+    v="$(pipx --version)"; grep -qx "$PIPX_VERSION" <<<"$v"
 
 # Headless Chromium for Playwright, with the system libraries it needs.
 RUN apt-get update; \
@@ -159,6 +190,12 @@ RUN apt-get update; \
 RUN ln -s "$(mise where npm:playwright)/node_modules" /node_modules; \
     cd /tmp; node -e "require('playwright')"; node --input-type=module -e "import 'playwright'"
 
+# The Playwright CLI (@playwright/cli) the playwright-cli skill drives. The integrity is the registry's
+# dist.integrity for this version, checked after install against the one npm recorded.
+ARG PLAYWRIGHT_CLI_VERSION=0.1.26
+# The playwright-core the CLI brings (its own dependency, not the version in mise.toml); the build stops when it moves.
+ARG PLAYWRIGHT_CLI_CORE=1.66.0-alpha-2026-12-10
+ARG PLAYWRIGHT_CLI_INTEGRITY=sha512-8MtcuWmPapsavTuDiT1Es1f4IQmxKPUoUIhyutUjVNfz2hSoB6xti9PV8TLqV8qw2QH0STv+4MbS75AF4shBCA==
 # The Playwright CLI and the two skills the coding CLIs get at start (rex-browser.sh): playwright-cli, the
 # skill for this CLI, and playwright-trace, which reads the trace files it records. Both are taken from the
 # packages, so they match the pinned versions. The CLI brings its own playwright-core (checked below),
@@ -176,29 +213,13 @@ RUN npm install --prefix /opt/playwright-cli --no-audit --no-fund "@playwright/c
     chmod -R a+rX /opt/playwright-cli /opt/rex/skills; \
     test -f /opt/rex/skills/playwright-cli/SKILL.md; test -f /opt/rex/skills/playwright-trace/SKILL.md
 
-# terminal-browser: a browser that opens in a Rex pane. It is an Electron app that carries its own
-# Chromium, and Playwright drives Chromium builds, not an Electron app, so the image keeps the headless
-# shell for Playwright and this for the pane. The release tarball is checked against its SHA-256 and
-# unpacked under /opt; the installer script is not used. libgtk-3-0t64 is the one system library its
-# Electron binary needs that the image lacks (the ldd check stops the build if another is missing).
-# Telemetry is off. Crash-report upload was not tested.
-RUN case "$TARGETARCH" in amd64) a=x64 s=$TB_SHA256_AMD64 ;; arm64) a=arm64 s=$TB_SHA256_ARM64 ;; esac; \
-    apt-get update; apt-get install -y --no-install-recommends libgtk-3-0t64; rm -rf /var/lib/apt/lists/*; \
-    curl -fsSL -o /tmp/tb.tgz "https://terminal-browser.sh/install/dl/stable/v${TB_VERSION}/terminal-browser-linux-$a.tar.gz"; \
-    echo "$s  /tmp/tb.tgz" | sha256sum -c -; \
-    mkdir -p /opt/terminal-browser; tar -xzf /tmp/tb.tgz -C /opt/terminal-browser --strip-components 1; rm /tmp/tb.tgz; \
-    ln -s /opt/terminal-browser/bin/terminal-browser /usr/local/bin/terminal-browser; \
-    chmod -R a+rX /opt/terminal-browser; \
-    if ldd /opt/terminal-browser/electron/pixel | grep 'not found'; then exit 1; fi; \
-    test "$(terminal-browser --version)" = "terminal-browser v${TB_VERSION}"
-# Chromium's own sandbox needs unprivileged user namespaces or a root-owned setuid helper. The pod has
-# neither: the sandbox's guest kernel allows no user namespaces, and the image has no setuid sandbox
-# helper (sudo does not add one), so Electron aborts at start. ELECTRON_DISABLE_SANDBOX
-# starts it without that inner sandbox, as Playwright starts its Chromium by default; the boundary is
-# the pod's Nitro sandbox. It is in the image, not set per command, because terminal-browser starts the
-# browser in a new Rex pane, which gets the server's environment, not the caller's.
-ENV TERMINAL_BROWSER_NO_TELEMETRY=1 ELECTRON_DISABLE_SANDBOX=1
-
+# agent-browser (github.com/vercel-labs/agent-browser): the npm package (skill and skill guides) and the
+# platform package that holds its native binary. The integrities are the registry's dist.integrity for these
+# versions, checked after install against the ones npm recorded.
+ARG AGENT_BROWSER_VERSION=0.45.1
+ARG AGENT_BROWSER_INTEGRITY=sha512-Uqhols+f/lDzeUCIfbqlAFuDg2i0BoPRLruFN+hoXJVsGENUVfB77Cgs0MI5WgtqIw3Jp+dWFqsgsI+MyaM/6Q==
+ARG AGENT_BROWSER_INTEGRITY_AMD64=sha512-Qx8QtvN/t893L5IlOCPhM5N36k0687ER++Ha+z/80i7k9WiFbEwYM/uPbBuJIRntuoc6mHI5TSxeBNFm4RaQvA==
+ARG AGENT_BROWSER_INTEGRITY_ARM64=sha512-9vX0bkQ/HbkJ5fkt/i2Yie2wM8uKZLE2jMn8PhhQwh/J8hTdSJu6yCmmmha2KJFHbefGtAfTu/AYk+8eN4T56A==
 # agent-browser, a native CLI that drives Chromium over the DevTools protocol, and its skill. npm runs no install
 # script (--ignore-scripts): the package's postinstall can download the binary from the GitHub release, and here
 # the binary comes from the platform package, whose integrity is checked like the main package's. The launcher
@@ -222,8 +243,11 @@ RUN case "$TARGETARCH" in amd64) a=x64 s=$AGENT_BROWSER_INTEGRITY_AMD64 ;; arm64
 
 # Kiro CLI, pinned, checked against the SHA-256 in its release manifest. It signs in with the
 # developer's own Kiro account, not through Amazon Bedrock.
+ARG KIRO_CLI_VERSION=3.12.1
+ARG KIRO_CLI_SHA256_AMD64=8e84fdacfdf1d31547d216ec2598121a676340f68947b1edc1cfddd475d1d7a8
+ARG KIRO_CLI_SHA256_ARM64=78c9c18d8294787a74cdaf82ccef8d1ff8cab5916ae00b0214b8a0002e0ec4ee
 RUN case "$TARGETARCH" in amd64) a=x86_64 s=$KIRO_CLI_SHA256_AMD64 ;; arm64) a=aarch64 s=$KIRO_CLI_SHA256_ARM64 ;; esac; \
-    curl -fsSL -o /tmp/kiro.tgz "https://prod.download.cli.kiro.dev/stable/${KIRO_CLI_VERSION}/kirocli-$a-linux.tar.gz"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o /tmp/kiro.tgz "https://prod.download.cli.kiro.dev/stable/${KIRO_CLI_VERSION}/kirocli-$a-linux.tar.gz"; \
     echo "$s  /tmp/kiro.tgz" | sha256sum -c -; \
     mkdir /tmp/kiro; tar -xzf /tmp/kiro.tgz -C /tmp/kiro; \
     find /tmp/kiro -type f -name 'kiro-cli*' -perm -u+x -exec install -m 0755 {} /usr/local/bin/ \; ; \
@@ -231,11 +255,15 @@ RUN case "$TARGETARCH" in amd64) a=x86_64 s=$KIRO_CLI_SHA256_AMD64 ;; arm64) a=a
 
 # Rex, checked against the SHA-256 in its release list
 # (https://blob.superlogical.com/api/releases/rex/stable).
+ARG REX_VERSION=1.0.1
+ARG REX_COMMIT=fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
+ARG REX_SHA256_AMD64=5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac
+ARG REX_SHA256_ARM64=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea
 RUN case "$TARGETARCH" in amd64) s=$REX_SHA256_AMD64 ;; arm64) s=$REX_SHA256_ARM64 ;; esac; \
-    curl -fsSL -o /tmp/rex.tgz "https://blob.superlogical.com/download/rex/stable/${REX_COMMIT}/rex-linux-${TARGETARCH}.tar.gz"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o /tmp/rex.tgz "https://blob.superlogical.com/download/rex/stable/${REX_COMMIT}/rex-linux-${TARGETARCH}.tar.gz"; \
     echo "$s  /tmp/rex.tgz" | sha256sum -c -; \
     tar -xzf /tmp/rex.tgz -C /usr/local/bin rex; rm /tmp/rex.tgz; \
-    rex version | grep -qx "rex ${REX_VERSION}"
+    v="$(rex version)"; grep -qx "rex ${REX_VERSION}" <<<"$v"
 
 # The Rex configuration, checked here: a rule with a mistake is left out with a warning, so any
 # warning stops the build.
@@ -255,10 +283,17 @@ COPY --chmod=0644 profile.sh /etc/profile.d/rex-pod.sh
 RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt
 COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs
 COPY --chmod=0755 entrypoint.sh ready.sh rex-trust.sh rex-browser.sh /opt/rex/
+COPY --chmod=0755 rex-websearch.sh /opt/rex/
 COPY --chmod=0755 playwright-cli.sh /usr/local/bin/playwright-cli
 COPY --chmod=0755 rex-kiro-engine.sh /opt/rex/
 COPY --chmod=0755 opencode-resume.sh /opt/rex/opencode-resume
 COPY --chmod=0755 agent-browser.sh /usr/local/bin/agent-browser
+# Web search (rex-websearch.sh at start): the helper for a CLI with no MCP client, and the skill that names it.
+COPY --chmod=0755 web-search.sh /usr/local/bin/web-search
+COPY websearch-skills/ /opt/rex/websearch-skills/
+# The skill's text is skill-body.md in the repository, because check-agent-files.sh keeps every SKILL.md in .agents/skills.
+RUN mv /opt/rex/websearch-skills/web-search/skill-body.md /opt/rex/websearch-skills/web-search/SKILL.md; \
+    chmod -R a+rX /opt/rex/websearch-skills; test -f /opt/rex/websearch-skills/web-search/SKILL.md
 COPY --chmod=0755 claude-shim.sh /opt/rex/shims/claude
 RUN ln -s claude /opt/rex/shims/kiro-cli
 COPY --chmod=0644 gradle/ /opt/rex/gradle/

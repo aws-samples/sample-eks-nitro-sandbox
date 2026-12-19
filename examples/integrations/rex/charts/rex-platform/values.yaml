@@ -29,3 +29,9 @@ models:
   - {name: gpt-5.4, match: "gpt-5.4", label: short, target: openai.gpt-5.4-2026-03-05, mantle: true}
   - {name: gpt-5-4-2026-03-05, match: "gpt-5.4-2026-03-05", label: long, target: openai.gpt-5.4-2026-03-05, mantle: true}
   - {name: openai-gpt-5-4-2026-03-05, match: "openai.gpt-5.4-2026-03-05", label: long, target: openai.gpt-5.4-2026-03-05, mantle: true}
+
+# Web search for the coding CLIs: a second proxy to an AgentCore gateway that has the Web Search connector. scripts/setup.sh
+# makes that gateway and its roles when WEB_SEARCH=on (the default) and sets these two values.
+webSearch:
+  enabled: false
+  gatewayId: ""   # the AgentCore gateway's id, such as rex-web-search-ab12cd34ef

@@ -13,7 +13,7 @@ metadata:
     {{- include "rex.annotations" (list (dict
       "service.beta.kubernetes.io/aws-load-balancer-scheme" "internet-facing"
       "service.beta.kubernetes.io/aws-load-balancer-nlb-target-type" "ip"
-      "service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags" "ManagedBy=rex,auto-delete=no"
+      "service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags" (printf "ManagedBy=rex%s" (ternary "" (printf ",%s" .Values.expose.tags) (empty .Values.expose.tags)))
       "external-dns.alpha.kubernetes.io/hostname" (printf "%s.%s" .Values.name .Values.expose.domain)) .Values.expose.annotations) | nindent 4 }}
 spec:
   type: LoadBalancer

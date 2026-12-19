@@ -5,6 +5,9 @@
 set -euo pipefail
 DIR="$(cd "${1:-$(dirname "${BASH_SOURCE[0]}")/..}" && pwd)"
 rc=0
+# The pod's size is not the caller's: every load_env below starts from the defaults (an exported POD_MEMORY of 2Gi would fail the
+# POD_SHM rule, which refuses a /dev/shm not smaller than the pod's memory).
+unset POD_MEMORY POD_SHM
 fail() { echo "FAIL: $*" >&2; rc=1; }
 
 # 1. The old user name. The pattern is held in a variable so this file does not match itself.
@@ -27,9 +30,9 @@ if command -v helm >/dev/null; then
     fail "the rendered Sandbox does not mount the home volume at the chart's rex.home ($chart_home)"
   # 10. terminal-browser keeps its frames in /dev/shm, which is 64 MiB in a container unless the pod mounts its own.
   [[ "$(grep -c '{name: shm, mountPath: /dev/shm}' <<<"$rendered")" == 2 ]] &&
-    grep -q '{name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}' <<<"$rendered" &&
+    grep -q '{name: shm, emptyDir: {medium: Memory, sizeLimit: 2Gi}}' <<<"$rendered" &&
     grep -qF '["chmod", "01777", "/tmp", "/dev/shm"]' <<<"$rendered" ||
-    fail "the rendered Sandbox does not give the rex container a 1Gi in-memory /dev/shm with mode 1777"
+    fail "the rendered Sandbox does not give the rex container a 2Gi in-memory /dev/shm with mode 1777"
 else
   fail "helm is not installed; it renders the developer chart for this check"
 fi
@@ -543,10 +546,10 @@ m="$(sed 's# \&\& chmod 700 "\$KEEP/config/gh"##' <<<"$modblk")"; [[ "$m" != "$m
 # is there. Each condition also runs on a copy with one mistake put in, which must fail.
 pipx_ok() {  # pipx_ok <Dockerfile> <entrypoint>
   # The download, the check and the version test are one RUN, in this order, and nothing else writes the pipx file.
-  local blk; blk="$(sed -n '/^RUN curl -fsSL -o \/usr\/local\/bin\/pipx /,/^$/p' "$1")"
+  local blk; blk="$(sed -n '/^RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o \/usr\/local\/bin\/pipx /,/^$/p' "$1")"
   [[ "$blk" == *'releases/download/${PIPX_VERSION}/pipx.pyz"; \
     echo "$PIPX_SHA256  /usr/local/bin/pipx" | sha256sum -c -; chmod 0755 /usr/local/bin/pipx; \
-    pipx --version | grep -qx "$PIPX_VERSION"'* ]] && [[ "$(grep -c '/usr/local/bin/pipx' "$1")" == 2 ]] &&
+    v="$(pipx --version)"; grep -qx "$PIPX_VERSION" <<<"$v"'* ]] && [[ "$(grep -c '/usr/local/bin/pipx' "$1")" == 2 ]] &&
   grep -q '^ARG PIPX_VERSION=[0-9][0-9.]*$' "$1" && grep -q '^ARG PIPX_SHA256=[0-9a-f]\{64\}$' "$1" &&
   grep -q '^    PIPX_HOME=/workspace/.home/pipx \\$' "$1" && grep -q '^    PIPX_BIN_DIR=\$HOME/.local/bin \\$' "$1" &&
   grep -qF '|GH_CONFIG_DIR|PIPX_HOME|PIPX_BIN_DIR)$' "$2" && grep -qF 'for n in bin lib; do persist "local/$n"' "$2"
@@ -554,10 +557,10 @@ pipx_ok() {  # pipx_ok <Dockerfile> <entrypoint>
 pipx_ok "$df" "$ep" || fail "the image does not install a pinned, checked pipx, or PIPX_HOME and PIPX_BIN_DIR are not the kept folders passed to SSH shells"
 ! grep -qE 'pip3? install .*pipx|install-pipx|pipx\.pypa\.io/.*install' "$df" || fail "the Dockerfile installs pipx some other way than the checked pipx.pyz"
 for e in '/^ARG PIPX_SHA256=/d' 's/sha256sum -c -; chmod 0755 \/usr\/local\/bin\/pipx/true; chmod 0755 \/usr\/local\/bin\/pipx/' \
-    's/^ARG PIPX_VERSION=.*/ARG PIPX_VERSION=latest/' '/^    pipx --version | grep/a RUN curl -fsSL -o /usr/local/bin/pipx https://example.invalid/pipx.pyz' \
+    's/^ARG PIPX_VERSION=.*/ARG PIPX_VERSION=latest/' '/^    v="$(pipx --version)"; grep/a RUN curl -fsSL -o /usr/local/bin/pipx https://example.invalid/pipx.pyz' \
     's#^    echo "\$PIPX_SHA256 .*#    true; chmod 0755 /usr/local/bin/pipx; \\#' \
-    's#^    pipx --version | grep -qx "\$PIPX_VERSION"#    pipx --version | grep -qx "$PIPX_VERSION"; cp /dev/null /usr/local/bin/pipx#' 's/^    PIPX_HOME=.*/    PIPX_X=1 \\/' 's#^    PIPX_HOME=.*#    PIPX_HOME=/home/rex/.local/pipx \\#' \
-    's/^    PIPX_BIN_DIR=.*/    PIPX_X=2 \\/' 's/^    PIPX_BIN_DIR=.*/    PIPX_BIN_DIR=\/cache\/bin \\/' '/pipx --version | grep/d'; do
+    's#^    v="\$(pipx --version)"; grep -qx "\$PIPX_VERSION" <<<"\$v"#    v="$(pipx --version)"; grep -qx "$PIPX_VERSION" <<<"$v"; cp /dev/null /usr/local/bin/pipx#' 's/^    PIPX_HOME=.*/    PIPX_X=1 \\/' 's#^    PIPX_HOME=.*#    PIPX_HOME=/home/rex/.local/pipx \\#' \
+    's/^    PIPX_BIN_DIR=.*/    PIPX_X=2 \\/' 's/^    PIPX_BIN_DIR=.*/    PIPX_BIN_DIR=\/cache\/bin \\/' '/pipx --version)"; grep/d'; do
   m="$(mutate "$df" "$e")" || { fail "pipx mutant $e is stale"; continue; }
   ! pipx_ok "$m" "$ep" || fail "pipx mutant not caught: $e"
 done
@@ -776,8 +779,8 @@ ubuntu_ok() {  # ubuntu_ok <Dockerfile>
   grep -qE '^FROM public\.ecr\.aws/ubuntu/ubuntu:24\.04@sha256:[0-9a-f]{64}$' "$1" && [[ "$(grep -c '^FROM ' "$1")" == 1 ]] &&
   grep -qF 'https://download.docker.com/linux/ubuntu/gpg' "$1" && grep -qF 'linux/ubuntu noble stable' "$1" &&
   [[ "$(grep -cF '~ubuntu.24.04~noble"' "$1")" == 2 ]] &&
-  grep -qF 'apt-get install -y --no-install-recommends libgtk-3-0t64;' "$1" &&
-  grep -qE 'jq tmux locales sudo; \\$' "$1" &&
+  grep -qF 'apt-get install -y --no-install-recommends libgtk-3-0t64 libnss3 libgbm1 libasound2t64;' "$1" &&
+  grep -qE 'jq tmux sudo bind9-dnsutils; \\$' "$1" &&
   grep -qE '^RUN \{ getent passwd 1000 \|\| true; \} \| cut -d: -f1 \| xargs -r -n1 userdel -r; \{ getent group 1000 \|\| true; \} \| cut -d: -f1 \| xargs -r -n1 groupdel; \\$' "$1" &&
   awk '/xargs -r -n1 userdel -r/{u=NR} /groupadd -g 1000 rex/{g=NR} END{exit !(g && u < g)}' "$1" &&
   grep -qF "echo 'rex ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/rex; chmod 0440 /etc/sudoers.d/rex; visudo -c" "$1" &&
@@ -785,8 +788,8 @@ ubuntu_ok() {  # ubuntu_ok <Dockerfile>
 }
 ubuntu_ok "$df" || fail "the image is not Ubuntu 24.04 pinned by digest with Ubuntu's Docker repository and GTK package, the ubuntu user removed before rex, and a checked sudoers rule for rex"
 for e in 's#^FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:#FROM public.ecr.aws/ubuntu/ubuntu:24.04\n\# @sha256:#' 's#ubuntu/ubuntu:24.04@#ubuntu/ubuntu:latest@#' 's#@sha256:[0-9a-f]\{64\}$#@sha256:abc#' \
-    's#linux/ubuntu noble stable#linux/debian bookworm stable#' 's#linux/ubuntu/gpg#linux/debian/gpg#' 's#~ubuntu.24.04~noble"; \\#~debian.12~bookworm"; \\#' 's#libgtk-3-0t64;#libgtk-3-0;#' \
-    's# locales sudo; # locales; #' 's#^RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { getent group 1000 || true; } | cut -d: -f1 | xargs -r -n1 groupdel; \\#RUN true; \\#' \
+    's#linux/ubuntu noble stable#linux/debian bookworm stable#' 's#linux/ubuntu/gpg#linux/debian/gpg#' 's#~ubuntu.24.04~noble"; \\#~debian.12~bookworm"; \\#' 's#libgtk-3-0t64 libnss3#libgtk-3-0 libnss3#' 's# libgbm1 # #' \
+    's# tmux sudo bind9-dnsutils; # tmux; #' 's#^RUN { getent passwd 1000 || true; } | cut -d: -f1 | xargs -r -n1 userdel -r; { getent group 1000 || true; } | cut -d: -f1 | xargs -r -n1 groupdel; \\#RUN true; \\#' \
     's#NOPASSWD: ALL#ALL#' 's#; chmod 0440 /etc/sudoers.d/rex; visudo -c#; chmod 0440 /etc/sudoers.d/rex#' 's#^FROM \(.*\)$#FROM \1\nFROM scratch#' \
     's#^RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt#RUN true#' 's#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex-pkgs#COPY --chmod=0755 rex-pkgs.sh /usr/local/bin/rex#'; do
   m="$(mutate "$df" "$e")" || { fail "ubuntu mutant $e is stale"; continue; }
@@ -858,5 +861,830 @@ for e in 's#comm -13 "\$base"#comm -12 "$base"#' 's#t = (\$0 ~ /\^\\\[tools\\\]\
 done
 [[ $rc == 0 ]] && echo "OK: Ubuntu 24.04 pinned by digest with the ubuntu user removed and a checked sudoers rule for rex; the rex container escalates, has a writable root and the six measured capabilities only; the developer's mise installs go to local disk with their config on S3 Files, beside the image's read-only tools"
 
-[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 1Gi; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
+# 21. Web search for the six CLIs through the blueprint's search proxy. The platform chart makes Gateway rex-search (its own proxy, a
+# ClusterIP Service, listener for HTTPRoute only) with a backend that signs for AgentCore, only when webSearch.enabled; the developer chart
+# sets REX_SEARCH_URL only then. rex-websearch.sh writes each CLI's entry on a scratch HOME: Claude Code, OpenCode, Oh My Pi and Kiro CLI a
+# JSON entry, Codex a marked TOML table, Pi a skill; a second start changes nothing, a developer's own entry, edited skill or file that is not
+# JSON stays, and web search off removes only what the script wrote. The two IAM documents name only the actions the page shows.
+ws_chart_ok() {  # ws_chart_ok <platform chart folder>
+  local on off
+  on="$(helm template p "$1" --set webSearch.enabled=true --set webSearch.gatewayId=rex-web-search-abc 2>&1)" || return 1
+  off="$(helm template p "$1" 2>&1)" || return 1
+  ! grep -q 'rex-search' <<<"$off" && ! grep -q 'AgentgatewayBackend' <<<"$off" &&
+  grep -q '^  name: rex-search$' <<<"$on" && [[ "$(grep -c '^kind: Gateway$' <<<"$on")" == 2 ]] &&
+  [[ "$(awk '/^kind: AgentgatewayParameters$/{f=1} f&&/name: rex-search/{g=1} g&&/type: ClusterIP/{print "x"; exit}' <<<"$on")" == x ]] &&
+  grep -q 'host: rex-web-search-abc.gateway.bedrock-agentcore.us-west-2.amazonaws.com' <<<"$on" &&
+  grep -q 'prefixMode: Never' <<<"$on" && grep -q 'sessionRouting: Stateless' <<<"$on" && grep -q 'serviceName: bedrock-agentcore' <<<"$on" &&
+  grep -q 'path: /mcp' <<<"$on" && grep -q 'value: /mcp' <<<"$on" && grep -q 'kind: HTTPRoute' <<<"$on" &&
+  ! grep -qE 'type: (LoadBalancer|NodePort)|kind: Ingress' <<<"$on" &&
+  ! helm template p "$1" --set webSearch.enabled=true >/dev/null 2>&1
+}
+ws_chart_ok "$DIR/charts/rex-platform" || fail "the rex-platform chart does not make the search proxy (ClusterIP, HTTPRoute listener, stateless MCP backend with SigV4 for bedrock-agentcore) only when webSearch.enabled, or accepts it without a gateway id"
+for e in 's/type: ClusterIP/type: LoadBalancer/' 's/prefixMode: Never/prefixMode: Always/' 's/sessionRouting: Stateless/sessionRouting: Stateful/' 's/serviceName: bedrock-agentcore/serviceName: bedrock/' \
+    's/^{{- if .Values.webSearch.enabled }}$/{{- if true }}/' 's/^{{- if not (regexMatch .*$/{{- if false }}/' 's/value: \/mcp/value: \/other/' 's/kind: HTTPRoute$/kind: GRPCRoute/'; do
+  c="$scratch/wschart.$RANDOM"; cp -r "$DIR/charts/rex-platform" "$c"; sed -i "$e" "$c/templates/websearch.yaml"
+  cmp -s "$c/templates/websearch.yaml" "$DIR/charts/rex-platform/templates/websearch.yaml" && { fail "web search chart mutant $e is stale"; continue; }
+  ! ws_chart_ok "$c" || fail "web search chart mutant not caught: $e"
+done
+ws_dev_ok() {  # ws_dev_ok <developer chart folder>
+  local on off
+  on="$(helm template dev1 "$1" -f "$1/ci/lint-values.yaml" --set webSearch.enabled=true 2>&1)" || return 1
+  off="$(helm template dev1 "$1" -f "$1/ci/lint-values.yaml" 2>&1)" || return 1
+  grep -qF 'name: REX_SEARCH_URL, value: "http://rex-search.default.svc.cluster.local/mcp"' <<<"$on" && ! grep -q 'REX_SEARCH_URL' <<<"$off" &&
+  ! helm template dev1 "$1" -f "$1/ci/lint-values.yaml" --set webSearch.enabled=yes >/dev/null 2>&1
+}
+ws_dev_ok "$DIR/charts/rex-developer" || fail "the developer chart does not set REX_SEARCH_URL (the rex-search Service) only when webSearch.enabled"
+for e in 's/{{- if .Values.webSearch.enabled }}/{{- if true }}/' 's/rex-search\./rex-gateway./'; do
+  c="$scratch/wsdev.$RANDOM"; cp -r "$DIR/charts/rex-developer" "$c"; sed -i "$e" "$c/templates/sandbox.yaml"
+  cmp -s "$c/templates/sandbox.yaml" "$DIR/charts/rex-developer/templates/sandbox.yaml" && { fail "web search developer chart mutant $e is stale"; continue; }
+  ! ws_dev_ok "$c" || fail "web search developer chart mutant not caught: $e"
+done
+# The IAM documents: the proxy's role may invoke one gateway and nothing else; the gateway's role, its own account's gateways and the one search tool.
+ws_iam_ok() {  # ws_iam_ok <proxy policy> <gateway policy> <gateway trust>
+  [[ "$(jq -c '[.Statement[] | [.Action, .Resource]]' "$1")" == '[["bedrock-agentcore:InvokeGateway","<WS_GATEWAY_ARN>"]]' ]] &&
+  [[ "$(jq -c '[.Statement[] | [.Action, .Resource]]' "$2")" == '[["bedrock-agentcore:InvokeGateway","arn:aws:bedrock-agentcore:<AWS_REGION>:<ACCOUNT_ID>:gateway/*"],["bedrock-agentcore:InvokeWebSearch","arn:aws:bedrock-agentcore:<AWS_REGION>:aws:tool/web-search.v1"]]' ]] &&
+  [[ "$(jq -c '.Statement[0] | [.Principal.Service, .Condition.StringEquals["aws:SourceAccount"], .Condition.ArnLike["aws:SourceArn"]]' "$3")" == '["bedrock-agentcore.amazonaws.com","<ACCOUNT_ID>","arn:aws:bedrock-agentcore:<AWS_REGION>:<ACCOUNT_ID>:gateway/*"]' ]]
+}
+ws_iam_ok "$DIR/deploy/websearch-proxy-policy.json" "$DIR/deploy/websearch-gateway-policy.json" "$DIR/deploy/websearch-gateway-trust.json" ||
+  fail "the web search IAM documents are not: proxy role InvokeGateway on the one gateway; gateway role InvokeGateway on the account's gateways and InvokeWebSearch on the tool; trust limited to this account's gateways"
+for e in 's/"bedrock-agentcore:InvokeGateway"/["bedrock-agentcore:InvokeGateway", "bedrock-agentcore:*"]/' 's/<WS_GATEWAY_ARN>/*/'; do
+  m="$(mutate "$DIR/deploy/websearch-proxy-policy.json" "$e")" || { fail "web search policy mutant $e is stale"; continue; }
+  ! ws_iam_ok "$m" "$DIR/deploy/websearch-gateway-policy.json" "$DIR/deploy/websearch-gateway-trust.json" || fail "web search policy mutant not caught: $e"
+done
+for e in 's/"bedrock-agentcore:InvokeWebSearch"/["bedrock-agentcore:InvokeWebSearch", "bedrock-agentcore:*"]/' 's/tool\/web-search.v1/tool\/*/' 's/gateway\/\*/*/'; do
+  m="$(mutate "$DIR/deploy/websearch-gateway-policy.json" "$e")" || { fail "web search gateway policy mutant $e is stale"; continue; }
+  ! ws_iam_ok "$DIR/deploy/websearch-proxy-policy.json" "$m" "$DIR/deploy/websearch-gateway-trust.json" || fail "web search gateway policy mutant not caught: $e"
+done
+for e in 's/"aws:SourceAccount": "<ACCOUNT_ID>"/"aws:SourceAccount": "x"/' 's/"ArnLike": {"aws:SourceArn": "[^"]*"}/"ArnLike": {}/'; do
+  m="$(mutate "$DIR/deploy/websearch-gateway-trust.json" "$e")" || { fail "web search trust mutant $e is stale"; continue; }
+  ! ws_iam_ok "$DIR/deploy/websearch-proxy-policy.json" "$DIR/deploy/websearch-gateway-policy.json" "$m" || fail "web search trust mutant not caught: $e"
+done
+# The scripts: every AWS resource is marked, the target goes before the gateway and the association before the roles, and a skipped step fails the clean up.
+wsh="$DIR/scripts/websearch.sh"
+ws_script_ok() {  # ws_script_ok <websearch.sh> <setup.sh> <clean.sh>
+  [[ "$(grep -c -e '--tags "\$TAGS_MAP"' -e '--tags "\${TAGS_IAM\[@\]}"' "$1")" == 3 ]] &&
+  grep -q 'require_mark "role \$role"' "$1" && grep -q 'require_mark "AgentCore gateway \$id"' "$1" && grep -q 'require_mark "Pod Identity association \$assoc"' "$1" &&
+  awk '/ws_agentcore delete-gateway-target/{t=NR} /ws_agentcore delete-gateway --gateway-identifier/{g=NR} /aws eks delete-pod-identity-association/{a=NR} /ws_delete_role "\$WS_PROXY_ROLE"/{p=NR} /ws_delete_role "\$WS_GW_ROLE"/{r=NR} END{exit !(t && g && a && p && r && t < g && g < a && a < p && p < r)}' "$1" &&
+  grep -q 'return "\$WS_BAD"' "$1" && grep -qF 'WS_CONNECTOR_REGIONS="us-west-2 eu-central-1 ap-southeast-1"' "$1" &&
+  grep -qF 'ws_delete_role "$WS_GW_ROLE" gateway $keep_gw' "$1" && grep -qF '| sed "s|gateway/\*|gateway/$id|" >"$TMP_DIR/websearch-gateway-trust-exact' "$1" && grep -qF '[[ "$id" == None ]] || sed -i "s|gateway/\*|gateway/$id|"' "$1" && grep -qF 'is still being deleted"; keep_proxy=1' "$1" && grep -qF 'ws_delete_role "$WS_PROXY_ROLE" invoke-gateway $keep_proxy' "$1" && grep -q 'in .env to go without it' "$1" &&
+  grep -qF 'rollout restart deployment/rex-search' "$2" && grep -qF 'WS_RESTART=1' "$1" &&
+  awk '/^ws_up$/{u=NR} /hm_install "\$PLATFORM_RELEASE"/{h=NR} END{exit !(u && h && u < h)}' "$2" && grep -q 'ws_down || rc=1' "$3"
+}
+ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" || fail "websearch.sh, setup.sh or clean.sh: a web search resource is not marked ManagedBy=rex and auto-delete=no, is reused or deleted without the mark, is made after the proxy release, is deleted out of order (target, gateway, association, roles), or a skipped step does not fail the clean up"
+for e in 's#| sed "s|gateway/[^|]*|gateway/$id|" >"$TMP_DIR/websearch-gateway-trust-exact#| cat >"$TMP_DIR/websearch-gateway-trust-exact#' '/^  \[\[ "\$id" == None \]\] || sed -i/d' '/is still being deleted"; keep_proxy=1/s/keep_proxy=1/true/' '/--tags "\$TAGS_MAP"/s/"\$TAGS_MAP"/ManagedBy=rex,auto-delete=no/' '/--tags "\${TAGS_IAM\[@\]}"/s/"\${TAGS_IAM\[@\]}"/Key=ManagedBy,Value=rex Key=auto-delete,Value=no/' 's/require_mark "AgentCore gateway \$id" "\$mark"/true/' 's/require_mark "role \$role"/true "role"/' 's/^  ws_delete_role "\$WS_GW_ROLE" gateway \$keep_gw/  ws_delete_role "$WS_GW_ROLE" gateway 0/' 's/return "\$WS_BAD"/return 0/' \
+    's/^WS_CONNECTOR_REGIONS=.*/WS_CONNECTOR_REGIONS="$AWS_REGION"/'; do
+  m="$(mutate "$wsh" "$e")" || { fail "websearch.sh mutant $e is stale"; continue; }
+  ! ws_script_ok "$m" "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" || fail "websearch.sh mutant not caught: $e"
+done
+for e in '/rollout restart deployment\/rex-search/d' 's/^ws_up$/true/' 's/^ws_up$/ws_up; true/;/hm_install "\$PLATFORM_RELEASE"/{h;d};$G'; do
+  m="$(mutate "$DIR/scripts/setup.sh" "$e")" || { fail "setup.sh web search mutant $e is stale"; continue; }
+  ! ws_script_ok "$wsh" "$m" "$DIR/scripts/clean.sh" || fail "setup.sh web search mutant not caught: $e"
+done
+m="$(mutate "$DIR/scripts/clean.sh" 's/^  ws_down || rc=1/  ws_down/')" && { ! ws_script_ok "$wsh" "$DIR/scripts/setup.sh" "$m" || fail "clean.sh web search mutant not caught: the result of ws_down is dropped"; } || fail "clean.sh web search mutant is stale"
+# rex-websearch.sh on a scratch HOME.
+wsk="$scratch/wsk"; mkdir -p "$wsk/web-search"   # the image's skills folder: the Dockerfile renames skill-body.md to SKILL.md
+cp "$DIR/image/websearch-skills/web-search/skill-body.md" "$wsk/web-search/SKILL.md"; cp "$DIR/image/websearch-skills/VERSION" "$wsk/VERSION"
+ws_run() {  # ws_run <script> <REX_SEARCH_URL>
+  ( cd "$scratch" && HOME="$wsr/home" CLAUDE_CONFIG_DIR="$wsr/cl" KEEP="$wsr/keep" SK="$wsk" REX_SEARCH_URL="$2" bash "$1" >/dev/null 2>&1 )
+}
+ws_sum() { find "$wsr" -type f -not -name '*.lock' -printf '%P %m\n' | sort | xargs -I{} sh -c 'echo "{}"; cat "$1/$(echo "{}" | cut -d" " -f1)"' _ "$wsr" 2>/dev/null | sha256sum; }
+ws_entries_ok() {  # ws_entries_ok <rex-websearch.sh>
+  local u=http://rex-search.rex.svc.cluster.local/mcp other=http://example.com/mcp
+  wsr="$scratch/wsr.$RANDOM"; mkdir -p "$wsr/home/.codex" "$wsr/home/.config/opencode" "$wsr/cl" "$wsr/keep/omp/agent"
+  echo '{"hasCompletedOnboarding": true}' >"$wsr/cl/.claude.json"; echo '{"model": "x"}' >"$wsr/home/.config/opencode/opencode.json"
+  printf 'model = "m"\n[tools]\nweb_search = false\n' >"$wsr/home/.codex/config.toml"
+  ws_run "$1" "$u" || return 1
+  [[ "$(jq -c '.mcpServers.websearch' "$wsr/cl/.claude.json")" == "{\"type\":\"http\",\"url\":\"$u\"}" && "$(jq -c .permissions.deny "$wsr/cl/settings.json")" == '["WebSearch"]' &&
+     "$(jq -c '[.mcp.websearch, .websearch, .model]' "$wsr/home/.config/opencode/opencode.json")" == "[{\"type\":\"remote\",\"url\":\"$u\",\"enabled\":true},false,\"x\"]" &&
+     "$(jq -c '.mcpServers.websearch' "$wsr/keep/omp/agent/mcp.json")" == "{\"type\":\"http\",\"url\":\"$u\"}" &&
+     ! -e "$wsr/home/.kiro/settings/mcp.json" &&
+     "$(grep -c '^\[mcp_servers.websearch\]$' "$wsr/home/.codex/config.toml")" == 1 ]] && grep -qx "url = \"$u\"" "$wsr/home/.codex/config.toml" && [[
+     "$(head -3 "$wsr/home/.codex/config.toml")" == $'model = "m"\n[tools]\nweb_search = false' && -z "$(sed -n 4p "$wsr/home/.codex/config.toml")" && "$(sed -n 5p "$wsr/home/.codex/config.toml")" == '# >>> rex-pod-websearch:'* &&
+     "$(cut -d' ' -f1 "$wsr/home/.pi/agent/skills/web-search/.rex-image-skill")" == "$(cat "$DIR/image/websearch-skills/VERSION")" ]] || return 1
+  local s1; s1="$(ws_sum)"; ws_run "$1" "$u" || return 1; [[ "$(ws_sum)" == "$s1" ]] || return 1       # a second start changes nothing
+  ws_run "$1" "${u/rex/dev2}" || return 1; ws_run "$1" "${u/rex./rex-b.}"                               # another namespace replaces our entries only
+  [[ "$(jq -r '.mcpServers.websearch.url' "$wsr/cl/.claude.json")" == "http://rex-search.rex-b.svc.cluster.local/mcp" && "$(grep -c '^url = ' "$wsr/home/.codex/config.toml")" == 1 ]] || return 1
+  ws_run "$1" "$u" || return 1
+  # off: our entries go, the developer's other settings stay
+  ws_run "$1" "" || return 1
+  [[ "$(jq -c '.mcpServers' "$wsr/cl/.claude.json")" == '{}' && "$(jq -c 'has("mcp") and (.mcp | has("websearch"))' "$wsr/home/.config/opencode/opencode.json")" == false &&
+     "$(jq -c '.mcpServers' "$wsr/keep/omp/agent/mcp.json")" == '{}' ]] && ! grep -q 'mcp_servers' "$wsr/home/.codex/config.toml" && [[ ! -e "$wsr/home/.pi/agent/skills/web-search" ]] || return 1
+  # the developer's own entries, a skill with no marker and an edited skill, a file that is not JSON, and their own Codex table: all stay, on and off
+  wsr="$scratch/wsd.$RANDOM"; mkdir -p "$wsr/home/.codex" "$wsr/home/.config/opencode" "$wsr/home/.pi/agent/skills/web-search" "$wsr/cl" "$wsr/keep/omp/agent"
+  echo "{\"mcpServers\": {\"websearch\": {\"type\": \"http\", \"url\": \"$other\"}}}" >"$wsr/cl/.claude.json"
+  echo "{\"mcp\": {\"websearch\": {\"type\": \"remote\", \"url\": \"$other\"}}, \"websearch\": true}" >"$wsr/home/.config/opencode/opencode.json"
+  echo 'not json' >"$wsr/keep/omp/agent/mcp.json"
+  printf '[mcp_servers.websearch]\nurl = "%s"\n' "$other" >"$wsr/home/.codex/config.toml"; echo mine >"$wsr/home/.pi/agent/skills/web-search/SKILL.md"
+  ws_run "$1" "$u" || return 1
+  [[ "$(jq -r '.mcpServers.websearch.url' "$wsr/cl/.claude.json")" == "$other" && "$(jq -r '.mcp.websearch.url, .websearch' "$wsr/home/.config/opencode/opencode.json" | tr '\n' ' ')" == "$other true " &&
+     "$(cat "$wsr/keep/omp/agent/mcp.json")" == 'not json' &&
+     "$(cat "$wsr/home/.codex/config.toml")" == "$(printf '[mcp_servers.websearch]\nurl = "%s"' "$other")" && "$(cat "$wsr/home/.pi/agent/skills/web-search/SKILL.md")" == mine ]] || return 1
+  ws_run "$1" "" || return 1
+  [[ "$(jq -r '.mcpServers.websearch.url' "$wsr/cl/.claude.json")" == "$other" && "$(cat "$wsr/keep/omp/agent/mcp.json")" == 'not json' &&
+     "$(cat "$wsr/home/.pi/agent/skills/web-search/SKILL.md")" == mine ]] || return 1
+  # an installed skill the developer then edited stays, on and off
+  rm -r "$wsr/home/.pi/agent/skills/web-search"; ws_run "$1" "$u" || return 1; echo edited >>"$wsr/home/.pi/agent/skills/web-search/SKILL.md"
+  local ed; ed="$(cat "$wsr/home/.pi/agent/skills/web-search/SKILL.md")"; ws_run "$1" "" || return 1
+  [[ "$(cat "$wsr/home/.pi/agent/skills/web-search/SKILL.md")" == "$ed" ]] || return 1
+  # a Codex file with one marker line and no other is left as it is
+  wsr="$scratch/wsm.$RANDOM"; mkdir -p "$wsr/home/.codex" "$wsr/cl"; echo '{}' >"$wsr/cl/.claude.json"
+  printf 'model = "m"\n# >>> rex-pod-websearch: x\n' >"$wsr/home/.codex/config.toml"
+  ws_run "$1" "$u" || return 1; [[ "$(cat "$wsr/home/.codex/config.toml")" == $'model = "m"\n# >>> rex-pod-websearch: x' ]] || return 1
+  printf 'model = "m"\n# <<< rex-pod-websearch <<<\n' >"$wsr/home/.codex/config.toml"
+  ws_run "$1" "$u" || return 1; [[ "$(cat "$wsr/home/.codex/config.toml")" == $'model = "m"\n# <<< rex-pod-websearch <<<' ]] || return 1
+  # a Codex file with a multi-line string is left as it is, even when the string holds a marker-like line
+  printf 'note = """\n# >>> rex-pod-websearch: x\n# <<< rex-pod-websearch <<<\n"""\n' >"$wsr/home/.codex/config.toml"; local ml; ml="$(cat "$wsr/home/.codex/config.toml")"
+  ws_run "$1" "$u" || return 1; [[ "$(cat "$wsr/home/.codex/config.toml")" == "$ml" ]] || return 1
+  # a value that is not a rex-search address writes nothing
+  wsr="$scratch/wsx.$RANDOM"; mkdir -p "$wsr/cl"; echo '{}' >"$wsr/cl/.claude.json"
+  ws_run "$1" "$other"; [[ "$(cat "$wsr/cl/.claude.json")" == '{}' && ! -e "$wsr/cl/settings.json" ]]
+}
+ws_entries_ok "$DIR/image/rex-websearch.sh" || fail "rex-websearch.sh does not write the six CLIs' web search entries, changes something on a second start, changes a developer's own entry, skill or file, or does not remove only its own when web search is off"
+for e in 's/elif \$cur == null or \$ours then setpath(\$p; \$w)/elif true then setpath($p; $w)/' 's/| if \$w == null then (if \$ours then delpaths(\[\$p\]) else . end)/| if $w == null then delpaths([$p])/' \
+    's/^\[\[ -z "\$URL" || "\$URL" =~ \$OURS \]\] || /true || /' "s/^OURS='.*/OURS='.'/" 's/jq .\.websearch = false. "\$oc_real"/jq . "$oc_real"/' \
+    's/ and (has("websearch") | not)//' 's/\[\[ -n "\$mark" \&\& "\${mark#\* }" == "\$(skill_hash "\$to")" \]\] \&\& rm -rf/[[ -n "$mark" ]] \&\& rm -rf/' \
+   's/if grep -q .\^\[\[:space:\]\]\*\\\[mcp_servers\\\.websearch\[\]\.\]. <<<"\$rest"; then/if false; then/' \
+    's#\*\$.\\n\\n.) sep= ;;#*) sep= ;;#' 's#"\$s" == "\$e" \&\& "\$s" -le 1#"$s" -le 1#' '/^  entry "\$cl\/.claude.json" /d'; do
+  m="$(mutate "$DIR/image/rex-websearch.sh" "$e")" || { fail "rex-websearch.sh mutant $e is stale"; continue; }
+  ! ws_entries_ok "$m" || fail "rex-websearch.sh mutant not caught: $e"
+done
+# The wiring: the image carries the script, the helper and the skill; the entrypoint runs the script after the CLIs' own configuration and the browser tools.
+ws_wire_ok() {  # ws_wire_ok <Dockerfile> <entrypoint>
+  grep -q '^COPY --chmod=0755 rex-websearch.sh /opt/rex/$' "$1" && grep -q '^COPY --chmod=0755 web-search.sh /usr/local/bin/web-search$' "$1" &&
+  grep -q '^COPY websearch-skills/ /opt/rex/websearch-skills/$' "$1" && grep -q 'mv /opt/rex/websearch-skills/web-search/skill-body.md /opt/rex/websearch-skills/web-search/SKILL.md' "$1" && grep -qF "printf 'web_search:\\n  enabled: false\\n' >>\"\$PI_CONFIG_FILES\"" "$2" &&
+  awk '/^\/opt\/rex\/rex-browser.sh$/{b=NR} /^\/opt\/rex\/rex-websearch.sh$/{w=NR} /^\/usr\/sbin\/sshd /{s=NR} END{exit !(b && w && s && b < w && w < s)}' "$2"
+}
+ws_wire_ok "$df" "$ep" || fail "the image does not carry rex-websearch.sh, web-search and the web-search skill, or the entrypoint does not run rex-websearch.sh after rex-browser.sh and before sshd"
+for e in '/^COPY --chmod=0755 rex-websearch.sh/d' '/^COPY --chmod=0755 web-search.sh/d' '/^COPY websearch-skills\//d' 's#web-search/skill-body.md /opt#web-search/skill.md /opt#'; do
+  m="$(mutate "$df" "$e")" || { fail "web search image mutant $e is stale"; continue; }
+  ! ws_wire_ok "$m" "$ep" || fail "web search image mutant not caught: $e"
+done
+m="$(mutate "$ep" "/^\[\[ -z \"\${REX_SEARCH_URL:-}\" \]\] || printf 'web_search/d")" && { ! ws_wire_ok "$df" "$m" || fail "web search entrypoint mutant not caught: omp's own search stays on"; } || fail "web search omp mutant is stale"
+m="$(mutate "$ep" '/^\/opt\/rex\/rex-websearch.sh$/d')" && { ! ws_wire_ok "$df" "$m" || fail "web search entrypoint mutant not caught: the script is not run"; } || fail "web search entrypoint mutant is stale"
+# web-search with a stub curl: one tools/call to REX_SEARCH_URL, results as text, an error is an error, and no URL is a clear stop.
+ws_helper_ok() {  # ws_helper_ok <web-search.sh>
+  local r="$scratch/wsh.$RANDOM" out; mkdir -p "$r/bin"
+  printf '#!/bin/sh\ncat "%s/reply"\necho "$*" >"%s/args"\n' "$r" "$r" >"$r/bin/curl"; chmod +x "$r/bin/curl"
+  printf 'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"results\\":[{\\"title\\":\\"T1\\",\\"url\\":\\"https://x.test/1\\",\\"text\\":\\"a\\\\nb\\"}]}"}]}}\n' >"$r/reply"
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" "q one" 3 2>&1)" || return 1
+  [[ "$out" == $'- T1\n  https://x.test/1\n  a b' ]] && grep -q 'web-search___WebSearch' "$r/args" && grep -q '"maxResults":3' "$r/args" && grep -q 'http://s/mcp' "$r/args" || return 1
+  printf 'data: {"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"denied"}]}}\n' >"$r/reply"
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 2>&1)" && return 1; grep -q 'web-search: denied' <<<"$out" || return 1
+  out="$(env -u REX_SEARCH_URL PATH="$r/bin:$PATH" sh "$1" q 2>&1)" && return 1; grep -q 'REX_SEARCH_URL is not set' <<<"$out" || return 1
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 'x;y' 2>&1)" && return 1; grep -q 'must be a number' <<<"$out" || return 1
+  for n in 0 26; do out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q "$n" 2>&1)" && return 1; grep -q 'from 1 to 25' <<<"$out" || return 1; done
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" "$(printf 'x%.0s' $(seq 1 201))" 2>&1)" && return 1; grep -q 'longer than 200' <<<"$out" || return 1
+  grep -q -- '-- http://s/mcp' "$r/args" || return 1
+  # a "data:" line with no space after the colon is read; an empty reply is an error, not zero results
+  printf 'data:{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"results\\":[{\\"title\\":\\"T2\\",\\"url\\":\\"u\\"}]}"}]}}\n' >"$r/reply"
+  out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 2>&1)" || return 1; grep -q '^- T2$' <<<"$out" || return 1
+  : >"$r/reply"; out="$(PATH="$r/bin:$PATH" REX_SEARCH_URL=http://s/mcp sh "$1" q 2>&1)" && return 1; grep -q 'sent no result' <<<"$out"
+}
+ws_helper_ok "$DIR/image/web-search.sh" || fail "web-search.sh does not post one tools/call for web-search___WebSearch to REX_SEARCH_URL, print the results, stop on an error, or stop with no URL"
+for e in 's/web-search___WebSearch/web-search/' 's/maxResults: \$n/maxResults: 5/' 's/\[ -n "\${REX_SEARCH_URL:-}" \] || //' 's/elif .result.isError then.*$/elif false then "x" | halt_error(1)/' "s/\\\\[0:300\\]/.[0:3]/" '/^\[ "\$n" -ge 1 \]/d' 's#data: \*//p#data: //p#' '/^\[ -n "\$json" \]/d' '/^\[ "\${#q}" -le 200 \]/d' 's/--data "\$body" -- "\$REX_SEARCH_URL"/--data "$body" "$REX_SEARCH_URL"/'; do
+  m="$(mutate "$DIR/image/web-search.sh" "$e")" || { fail "web-search.sh mutant $e is stale"; continue; }
+  ! ws_helper_ok "$m" || fail "web-search.sh mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: web search: the search proxy and its IAM documents, the scripts' marks and order, the entries written, kept and removed, the skill and the helper"
+
+
+# 22. The pod's disks. The developer's Sandbox sizes the guest's own disk with the rex container's ephemeral-storage (measured:
+# emptyDir.sizeLimit is not enforced in the guest, ephemeral-storage is), gives /cache and /var/lib/docker a block volume of
+# their own (a generic ephemeral volume of the sizes in values) and keeps the other folders on the guest's disk. The sizes are
+# whole Gi or Ti in the chart's schema and in common.sh, with the same defaults in values.yaml, common.sh and .env.example; the
+# StorageClass is chosen, never changed. Each condition also runs on a copy with one mistake put in, which must fail.
+disk_chart_ok() {  # disk_chart_ok <chart folder>
+  local c="$1" lv="$1/ci/lint-values.yaml" out v
+  out="$(helm template dev1 "$c" -f "$lv" --set disk.size=3Gi --set disk.cache=7Gi --set disk.docker=9Gi --set disk.storageClass=my-gp3 2>&1)" || return 1
+  [[ "$(grep -c 'ephemeral-storage: 3Gi' <<<"$out")" == 2 ]] || return 1       # request and limit of the rex container
+  [[ "$(awk '/^        - name: cache$/{f=1;next} /^        - /{f=0} f' <<<"$out" | grep -c 'storage: 7Gi')" == 1 ]] || return 1
+  [[ "$(awk '/^        - name: docker-data$/{f=1;next} /^        - /{f=0} f' <<<"$out" | grep -c 'storage: 9Gi')" == 1 ]] || return 1
+  [[ "$(grep -c 'storageClassName: "my-gp3"' <<<"$out")" == 2 && "$(grep -c 'accessModes: \[ReadWriteOnce\]' <<<"$out")" == 2 ]] || return 1
+  # the small folders stay emptyDirs on the guest's disk, and nothing but /dev/shm has a sizeLimit (the guest does not enforce one)
+  for v in data home tmp docker-run docker-sock docker-config; do grep -q "{name: $v, emptyDir: {}}" <<<"$out" || return 1; done
+  [[ "$(grep -c 'sizeLimit' <<<"$out")" == 1 ]] || return 1
+  # the defaults
+  out="$(helm template dev1 "$c" -f "$lv" 2>&1)" || return 1
+  grep -q 'ephemeral-storage: 10Gi' <<<"$out" && grep -q 'storage: 20Gi' <<<"$out" && grep -q 'storage: 40Gi' <<<"$out" || return 1
+  # a size that is not whole Gi or Ti, and a missing or malformed class, are refused; Ti is accepted
+  for v in disk.size disk.cache disk.docker; do
+    for bad in 40GB 1.5Gi 0Gi -1Gi 10G 10 Gi ""; do ! helm template dev1 "$c" -f "$lv" --set-string "$v=$bad" >/dev/null 2>&1 || return 1; done
+    helm template dev1 "$c" -f "$lv" --set-string "$v=2Ti" >/dev/null 2>&1 || return 1
+  done
+  ! helm template dev1 "$c" -f "$lv" --set disk.storageClass=null >/dev/null 2>&1 || return 1
+  ! helm template dev1 "$c" -f "$lv" --set-string disk.storageClass=Bad_Name >/dev/null 2>&1 || return 1
+  ! helm template dev1 "$c" -f "$lv" --set disk.unknown=1Gi >/dev/null 2>&1 || return 1
+}
+if command -v helm >/dev/null; then
+  disk_chart_ok "$DIR/charts/rex-developer" || fail "the developer chart does not size the guest's disk with ephemeral-storage, back /cache and /var/lib/docker with volumes of their own, keep the other folders on the guest's disk, or accepts a bad size"
+  for e in 'templates/sandbox.yaml|s/, ephemeral-storage: {{ .Values.disk.size }}}$/}/' 'templates/sandbox.yaml|s/requests: {storage: {{ .Values.disk.cache }}}/requests: {storage: {{ .Values.disk.docker }}}/' \
+      'templates/sandbox.yaml|s/requests: {storage: {{ .Values.disk.docker }}}/requests: {storage: {{ .Values.disk.cache }}}/' \
+      'templates/sandbox.yaml|s/^        - name: cache$/        - {name: cache, emptyDir: {}}\n        - name: cache-unused/' 'templates/sandbox.yaml|s/{name: tmp, emptyDir: {}}/{name: tmp, emptyDir: {sizeLimit: 1Gi}}/' \
+      'templates/sandbox.yaml|s/storageClassName: {{ .Values.disk.storageClass | quote }}/storageClassName: ""/' \
+      'values.yaml|s/^  size: 10Gi$/  size: 5Gi/' 'values.yaml|s/^  cache: 20Gi$/  cache: 10Gi/' 'values.yaml|s/^  docker: 40Gi$/  docker: 30Gi/' \
+      'values.schema.json|s/\^\[1-9\]\[0-9\]\*(Gi|Ti)\$/^[0-9]+(Gi|G|Ti)$/' 'values.schema.json|/"disk": {/,/"properties"/s/"additionalProperties": false/"additionalProperties": true/' \
+      'values.schema.json|s/"required": \["storageClass"\],//' \
+      'values.schema.json|s/\^\[a-z0-9\](\[a-z0-9.-\]{0,251}\[a-z0-9\])?\$/^[A-Za-z0-9_]*$/'; do
+    m="$(chart_copy "${e%%|*}" "${e#*|}")" || { fail "disk mutant $e is stale"; continue; }
+    ! disk_chart_ok "$m" || fail "disk mutant not caught: $e"
+  done
+fi
+# the defaults agree in values.yaml, common.sh and .env.example
+disk_defaults_ok() {  # disk_defaults_ok <values.yaml> <common.sh> <.env.example>
+  local k
+  for k in size:POD_DISK cache:POD_CACHE_DISK docker:POD_DOCKER_DISK; do
+    local v c e
+    v="$(sed -n "/^disk:/,/^$/s/^  ${k%%:*}: \(.*\)$/\1/p" "$1")"
+    c="$(sed -n "s/.*\${${k#*:}:=\([^}]*\)}.*/\1/p" "$2")"
+    e="$(sed -n "s/^${k#*:}=\(.*\)$/\1/p" "$3")"
+    [[ -n "$v" && "$v" == "$c" && "$v" == "$e" ]] || return 1
+  done
+}
+disk_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$DIR/scripts/common.sh" "$DIR/.env.example" || fail "the disk defaults differ between values.yaml, common.sh and .env.example"
+for e in 's/^POD_CACHE_DISK=20Gi$/POD_CACHE_DISK=21Gi/' 's/^POD_DOCKER_DISK=40Gi$/POD_DOCKER_DISK=41Gi/' 's/^POD_DISK=10Gi$/POD_DISK=11Gi/'; do
+  m="$(mutate "$DIR/.env.example" "$e")" || { fail "disk default mutant $e is stale"; continue; }
+  ! disk_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$DIR/scripts/common.sh" "$m" || fail "disk default mutant not caught: $e"
+done
+# common.sh: a bad size stops load_env before anything is created, the good ones pass, and the sizes reach the chart's values
+place_common() {  # place_common <file>: a copy of common.sh where its folder arithmetic works; prints the path
+  local d="$scratch/pc.$RANDOM"; mkdir -p "$d/a/rex/scripts"; cp "$1" "$d/a/rex/scripts/common.sh"; echo "$d/a/rex/scripts/common.sh"
+}
+disk_env_ok() {  # disk_env_ok <common.sh>
+  local cs bad v
+  cs="$(place_common "$1")"
+  for v in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK; do
+    for bad in 40GB 1.5Gi 0Gi 10 -1Gi; do
+      out="$(env "$v=$bad" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" 2>&1)" && return 1
+      grep -q "$v '$bad' is not a size in whole Gi or Ti" <<<"$out" || return 1
+    done
+    env "$v=2Ti" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" >/dev/null 2>&1 || return 1
+  done
+  bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" >/dev/null 2>&1 || return 1
+  grep -q 'disk: {size: \$dsk, cache: \$cdsk, docker: \$ddsk, storageClass: \$sc}' "$1" &&
+    grep -q -- '--arg dsk "\$POD_DISK" --arg cdsk "\$POD_CACHE_DISK" --arg ddsk "\$POD_DOCKER_DISK" --arg sc "\$sc"' "$1"
+}
+disk_env_ok "$DIR/scripts/common.sh" || fail "common.sh does not refuse a bad POD_DISK, POD_CACHE_DISK or POD_DOCKER_DISK, or does not pass the sizes to the chart"
+for e in 's/\^\[1-9\]\[0-9\]\*(Gi|Ti)\$/^[0-9]+(Gi|Ti|GB)$/' 's/for disk in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK/for disk in POD_DISK POD_CACHE_DISK/' 's/for disk in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK/for disk in POD_CACHE_DISK POD_DOCKER_DISK/' \
+    's/cache: \$cdsk, docker: \$ddsk/cache: $ddsk, docker: $cdsk/' 's/size: \$dsk, cache/size: $cdsk, cache/'; do
+  m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "disk size mutant $e is stale"; continue; }
+  ! disk_env_ok "$m" || fail "disk size mutant not caught: $e"
+done
+# The StorageClass choice, with kc stubbed: one fitting default is used and nothing is created; otherwise the blueprint's own class,
+# created once when absent, reused when it carries its label, refused when it does not; STORAGE_CLASS must fit.
+sc_fit='{"metadata":{"name":"auto-ebs-sc","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"ebs.csi.eks.amazonaws.com","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer","parameters":{"type":"gp3","encrypted":"true","tagSpecification_1":"ManagedBy=rex","tagSpecification_2":"auto-delete=no"}}'
+sc_extra=auto-delete=no
+sc_run() {  # sc_run <common.sh> <jq edit of the fitting class> [extra items json] [STORAGE_CLASS]: prints "<chosen> <creates>"; fails when it stopped
+  local cs items
+  cs="$(place_common "$1")"
+  items="[$(jq -c "$2" <<<"$sc_fit")${3:+,$3}]"
+  printf '{"items":%s}\n' "$items" >"$scratch/sc.json"; : >"$scratch/sc.created"
+  rm -f "$scratch/sc.manifest"
+  ( source "$cs"; STATE_FILE="$scratch/sc.state"; : >"$STATE_FILE"; STORAGE_CLASS="${4:-}"; KUBE_CONTEXT=stub
+    EXTRA_TAGS="$sc_extra"; build_tags; SAMPLE_DIR="$DIR"   # the tags of the run; sc_extra is set by the caller
+    kc() { if [[ "$1 $2 $3" == "get storageclass -o" ]]; then cat "$scratch/sc.json"; elif [[ "$1" == create ]]; then echo created >>"$scratch/sc.created"; cat >"$scratch/sc.manifest"; else return 1; fi; }
+    choose_storage_class >/dev/null 2>"$scratch/sc.err" || exit 1
+    echo "$(state_get STORAGE_CLASS) $(grep -c created "$scratch/sc.created" || true)" )
+}
+sc_own='{"metadata":{"name":"rex-gp3","labels":{"app.kubernetes.io/managed-by":"rex"}},"provisioner":"ebs.csi.eks.amazonaws.com","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer","parameters":{"type":"gp3","encrypted":"true","tagSpecification_1":"ManagedBy=rex","tagSpecification_2":"auto-delete=no"}}'
+sc_ok() {  # sc_ok <common.sh>
+  [[ "$(sc_run "$1" '.')" == "auto-ebs-sc 0" ]] || return 1
+  for edit in '.reclaimPolicy="Retain"' '.volumeBindingMode="Immediate"' '.parameters.type="io2"' '.parameters.encrypted="false"' 'del(.parameters.encrypted)' \
+      '.provisioner="ebs.csi.aws.com"' 'del(.metadata.annotations)'; do
+    [[ "$(sc_run "$1" "$edit")" == "rex-gp3 1" ]] || return 1               # nothing fits: the blueprint's own class, created once
+  done
+  [[ "$(sc_run "$1" '.parameters.type=null | del(.parameters.type)')" == "auto-ebs-sc 0" ]] || return 1    # no type means gp3
+  [[ "$(sc_run "$1" '.' "$(jq -c '.metadata.name="other-sc"' <<<"$sc_fit")")" == "rex-gp3 1" ]] || return 1   # two fitting defaults: not guessed
+  [[ "$(sc_run "$1" '.reclaimPolicy="Retain"' "$sc_own")" == "rex-gp3 0" ]] || return 1                    # own class present and marked: reused
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.metadata.labels={}' <<<"$sc_own")" >/dev/null && return 1   # present, not ours: stop
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.reclaimPolicy="Retain"' <<<"$sc_own")" >/dev/null && return 1   # ours but drifted: stop, never changed
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.parameters.encrypted="false"' <<<"$sc_own")" >/dev/null && return 1
+  sc_run "$1" '.' '' my-class >/dev/null && return 1                                                      # named by the reader, absent
+  [[ "$(sc_run "$1" 'del(.metadata.annotations)' '' auto-ebs-sc)" == "auto-ebs-sc 0" ]] || return 1       # named by the reader, fits
+  sc_run "$1" '.reclaimPolicy="Retain"' '' auto-ebs-sc >/dev/null && return 1                                # named by the reader, does not fit
+  # The tags: a class counts as a fit only when it carries ManagedBy=rex and every EXTRA_TAGS pair (more is fine for a default class).
+  for edit in 'del(.parameters.tagSpecification_2)' 'del(.parameters.tagSpecification_1)' '.parameters.tagSpecification_2="auto-delete=yes"' \
+      '.parameters.tagSpecification_1="ManagedBy=other"'; do
+    [[ "$(sc_run "$1" "$edit")" == "rex-gp3 1" ]] || return 1               # a default class without the tags: the blueprint's own class
+  done
+  [[ "$(sc_run "$1" '.parameters.tagSpecification_3="x=y"')" == "auto-ebs-sc 0" ]] || return 1                  # more tags than needed still fits
+  # the blueprint's own class must carry exactly the tags: fewer or more is refused, and the message says how to go on
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c '.parameters.tagSpecification_3="x=y"' <<<"$sc_own")" >/dev/null && return 1
+  sc_run "$1" '.reclaimPolicy="Retain"' "$(jq -c 'del(.parameters.tagSpecification_2)' <<<"$sc_own")" >/dev/null && return 1
+  grep -qF 'delete storageclass rex-gp3' "$scratch/sc.err" || return 1
+  # named by the reader and lacking a tag: refused, and the message says which
+  sc_run "$1" 'del(.parameters.tagSpecification_2)' '' auto-ebs-sc >/dev/null && return 1
+  grep -qF 'auto-delete=no' "$scratch/sc.err" || return 1
+  [[ "$(sc_run "$1" '.' '' auto-ebs-sc)" == "auto-ebs-sc 0" ]] || return 1
+  # The created class carries ManagedBy=rex as tagSpecification_1 and each pair after it, in order.
+  [[ "$(sc_run "$1" 'del(.metadata.annotations)')" == "rex-gp3 1" ]] || return 1
+  grep -qF 'tagSpecification_1: "ManagedBy=rex"' "$scratch/sc.manifest" && grep -qF 'tagSpecification_2: "auto-delete=no"' "$scratch/sc.manifest" &&
+    ! grep -q 'tagSpecification_3\|EXTRA_TAG_SPECS' "$scratch/sc.manifest" || return 1
+  sc_extra="owner=team-a,cost-center=42"
+  [[ "$(sc_run "$1" '.')" == "rex-gp3 1" ]] || { sc_extra=auto-delete=no; return 1; }                           # the default class lacks them
+  grep -qF 'tagSpecification_2: "owner=team-a"' "$scratch/sc.manifest" && grep -qF 'tagSpecification_3: "cost-center=42"' "$scratch/sc.manifest" &&
+    ! grep -q 'auto-delete' "$scratch/sc.manifest" || { sc_extra=auto-delete=no; return 1; }
+  [[ "$(sc_run "$1" '.parameters.tagSpecification_2="owner=team-a" | .parameters.tagSpecification_3="cost-center=42"')" == "auto-ebs-sc 0" ]] || { sc_extra=auto-delete=no; return 1; }
+  sc_extra=""                                                                                                   # no extra tags: ManagedBy=rex alone
+  [[ "$(sc_run "$1" 'del(.parameters.tagSpecification_2)')" == "auto-ebs-sc 0" ]] || { sc_extra=auto-delete=no; return 1; }
+  [[ "$(sc_run "$1" 'del(.metadata.annotations)')" == "rex-gp3 1" ]] && ! grep -q 'tagSpecification_2' "$scratch/sc.manifest" || { sc_extra=auto-delete=no; return 1; }
+  sc_extra=auto-delete=no
+  return 0
+}
+sc_ok "$DIR/scripts/common.sh" || fail "common.sh does not choose the StorageClass as documented (the one fitting default, else its own class, created once and only when marked)"
+for e in 's/ and .reclaimPolicy=="Delete"//' 's/ and .volumeBindingMode=="WaitForFirstConsumer"//' 's/ and (.parameters.encrypted=="true")//;s/\.volumeBindingMode=="WaitForFirstConsumer")/.volumeBindingMode=="WaitForFirstConsumer")/' \
+    's/ and ((.parameters.type \/\/ "gp3")=="gp3")//' 's/\[\[ "\$n" != 1 \]\]/[[ "$n" -lt 1 ]]/' 's/ == "\$SAMPLE" \]\] ||$/ != "" ]] ||/' 's/kc create -f/kc get -f/' 's/^          die "storageclass\/$pick is marked.*$/          true/' \
+    's/all(\$req\[\]; \. as \$r | any(\$t\[\]; \. == \$r))/true/' 's/ and (if \$exact then (\$t | sort) == (\$req | sort) else true end)//' \
+    's/\[\[ -z "\$missing" \]\] || die/true || die/' 's/for p in "\${TAG_PAIRS\[@\]:1}"/for p in/' 's/local line i=2 p/local line i=3 p/' \
+    's/\^tagSpecification_\[0-9\]+\$/^tagSpecification_1$/'; do
+  m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "StorageClass mutant $e is stale"; continue; }
+  ! sc_ok "$m" || fail "StorageClass mutant not caught: $e"
+done
+# the scripts that use it: setup chooses it, clean removes only a marked own class and says so when it cannot read it, the class is not a
+# default and carries the label and the tags of its volumes
+sc_files_ok() {  # sc_files_ok <setup.sh> <clean.sh> <storage-class.yaml>
+  grep -q '^choose_storage_class$' "$1" || return 1
+  ! grep -q 'is-default-class' "$3" || return 1
+  grep -q 'managed-by: rex' "$3" && grep -q 'tagSpecification_1: "ManagedBy=rex"' "$3" && grep -q '# <EXTRA_TAG_SPECS>' "$3" && ! grep -q 'auto-delete' "$3" || return 1
+  grep -q 'elif \[\[ "\$sc_mark" == "\$SAMPLE" \]\]; then kc delete storageclass "\$OWN_STORAGE_CLASS"' "$2" || return 1
+  grep -q 'could not read it)"; rc=1; sc_mark=SKIP' "$2" || return 1
+  grep -q 'elif \[\[ "\$sc_mark" != SKIP \]\]; then skip "storageclass \$OWN_STORAGE_CLASS is not marked' "$2"
+}
+sc_files_ok "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" "$DIR/deploy/storage-class.yaml" || fail "setup.sh, clean.sh or deploy/storage-class.yaml do not choose, mark and remove the blueprint's StorageClass as documented"
+m="$(mutate "$DIR/scripts/setup.sh" '/^choose_storage_class$/d')" && { ! sc_files_ok "$m" "$DIR/scripts/clean.sh" "$DIR/deploy/storage-class.yaml" || fail "setup.sh StorageClass mutant not caught"; }
+for e in 's/\[\[ "\$sc_mark" == "\$SAMPLE" \]\]; then kc delete/[[ -n "$sc_mark" ]]; then kc delete/' 's/ sc_mark=SKIP; }/ }/' 's/elif \[\[ "\$sc_mark" != SKIP \]\]; then skip/elif false; then skip/'; do
+  m="$(mutate "$DIR/scripts/clean.sh" "$e")" || { fail "clean.sh StorageClass mutant $e is stale"; continue; }
+  ! sc_files_ok "$DIR/scripts/setup.sh" "$m" "$DIR/deploy/storage-class.yaml" || fail "clean.sh StorageClass mutant not caught: $e"
+done
+for e in '/EXTRA_TAG_SPECS/d' 's/EXTRA_TAG_SPECS/EXTRA/' '/tagSpecification_1/d' '$a  tagSpecification_2: "auto-delete=no"' '/managed-by: rex/d' 's/^provisioner:/  annotations: {storageclass.kubernetes.io\/is-default-class: "true"}\nprovisioner:/'; do
+  m="$(mutate "$DIR/deploy/storage-class.yaml" "$e")" || { fail "storage-class.yaml mutant $e is stale"; continue; }
+  ! sc_files_ok "$DIR/scripts/setup.sh" "$DIR/scripts/clean.sh" "$m" || fail "storage-class.yaml mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: pod disks: guest disk sized by ephemeral-storage, /cache and /var/lib/docker on volumes of their own, sizes validated as whole Gi or Ti, defaults agree, StorageClass chosen and never changed"
+
+# 17. The AWS and EKS IaC tools: the 21 entries in mise.toml are each pinned to one version (aws-cli from the aqua backend, the
+# v2 line, not the PyPI v1 package; the three Python tools from PyPI), tfenv is not installed (mise pins terraform), dig and
+# nslookup come from bind9-dnsutils, and the image build prints the versions of kubectl, helm and terraform and stops when
+# the AWS CLI is not v2. Each condition also runs on a copy with one mistake put in, which must fail.
+iac_keys=(kubectl helm kustomize kubectx kubens kubelogin k9s kubebuilder argocd flux2 eksctl aws-iam-authenticator '"aqua:aws/aws-cli"' '"aqua:aws/aws-sam-cli"' terraform tflint terraform-docs pre-commit '"pypi:cfn-lint"' '"pypi:cloudformation-cli"' '"pypi:checkov"')
+iac_ok() {  # iac_ok <Dockerfile> <mise.toml>
+  local k
+  for k in "${iac_keys[@]}"; do grep -qE "^$k = \"[0-9]+\.[0-9]+\.[0-9]+\"( |$)" "$2" || return 1; done
+  [[ "$(grep -cE '^(kubectl|helm|kustomize|kubectx|kubens|kubelogin|k9s|kubebuilder|argocd|flux2|eksctl|aws-iam-authenticator|terraform|tflint|terraform-docs|pre-commit|"aqua:aws/aws-cli"|"aqua:aws/aws-sam-cli"|"pypi:cfn-lint"|"pypi:cloudformation-cli"|"pypi:checkov") = ' "$2")" == 21 ]] &&
+  ! sed 's/#.*//' "$2" | grep -qi 'tfenv\|awscli' &&
+  grep -qE ' sudo bind9-dnsutils; \\$' "$1" &&
+  grep -qF "v=\"\$(aws --version)\"; grep -q '^aws-cli/2' <<<\"\$v\"" "$1" && grep -qF 'kubectl version --client; helm version --short; terraform version;' "$1"
+}
+iac_ok "$df" "$ml" || fail "mise.toml does not pin the 21 AWS and EKS IaC tools (one version each, AWS CLI v2 from aqua), or the Dockerfile lacks bind9-dnsutils or the AWS CLI v2 check"
+for k in "${iac_keys[@]}"; do
+  m="$(mutate "$ml" "\\#^$k = #d")" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: $k removed from mise.toml"; }
+  m="$(mutate "$ml" "s#^$k = \"[0-9.]*\"#$k = \"latest\"#")" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: $k not pinned"; }
+done
+m="$(mutate "$ml" 's/^"aqua:aws\/aws-cli"/"pypi:awscli"/')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: AWS CLI from PyPI"; }
+m="$(mutate "$ml" 's#^kubectl = "\([0-9.]*\)"#kubectl = "\1latest"#')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: a suffix after the version"; }
+m="$(mutate "$ml" 's/^terraform = /tfenv = /')" && { ! iac_ok "$df" "$m" || fail "iac mutant not caught: tfenv instead of terraform"; }
+for e in 's# sudo bind9-dnsutils; # sudo; #' "s#grep -q '^aws-cli/2' <<<\"\$v\"#true#" 's#kubectl version --client; ##'; do
+  m="$(mutate "$df" "$e")" || { fail "iac mutant $e is stale"; continue; }
+  ! iac_ok "$m" "$ml" || fail "iac mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: AWS and EKS IaC tools: 21 pinned mise entries, AWS CLI v2, no tfenv, dig and nslookup from bind9-dnsutils"
+
+# 23. No early-closing pipe in the image build. The Dockerfile runs under pipefail, and `cmd | grep -q` (or `| head`) makes the
+# reader exit while cmd can still be writing: cmd dies of SIGPIPE and the step fails with exit 141, on a busy builder only (rex,
+# pipx and aws each had this form; 2 of 5 builds failed). The three version checks capture the output first and test a here-string.
+# Each condition also runs on a copy with the pipe put back, which must fail.
+pipe_ok() {  # pipe_ok <Dockerfile>
+  ! grep -qE '\|[[:space:]]*(grep[^|;&]*[[:space:]]-[A-Za-z]*q|grep[^|;&]*--quiet|head([][:space:];&|)]|$))' "$1" &&
+  grep -qF 'v="$(rex version)"; grep -qx "rex ${REX_VERSION}" <<<"$v"' "$1" &&
+  grep -qF 'v="$(pipx --version)"; grep -qx "$PIPX_VERSION" <<<"$v"' "$1" &&
+  grep -qF "v=\"\$(aws --version)\"; grep -q '^aws-cli/2' <<<\"\$v\"" "$1"
+}
+pipe_ok "$df" || fail "the image build pipes a command into grep -q or head (SIGPIPE under pipefail), or a version check does not capture its output first"
+for e in 's#v="\$(rex version)"; grep -qx "rex \${REX_VERSION}" <<<"\$v"#rex version | grep -qx "rex ${REX_VERSION}"#' \
+    's#v="\$(pipx --version)"; grep -qx "\$PIPX_VERSION" <<<"\$v"#pipx --version | grep -qx "$PIPX_VERSION"#' \
+    "s#v=\"\$(aws --version)\"; grep -q '^aws-cli/2' <<<\"\$v\"#aws --version | grep -q '^aws-cli/2'#" \
+    's#; kiro-cli --version$#; kiro-cli --version | head -1#' 's#; kiro-cli --version$#; kiro-cli --version | head -1; true#' \
+    's#; kiro-cli --version$#; kiro-cli --version | grep -qE kiro#' 's#; kiro-cli --version$#; kiro-cli --version | grep -qi kiro#' \
+    's#; kiro-cli --version$#; kiro-cli --version | grep -q kiro#' \
+    's#; kiro-cli --version$#; kiro-cli --version | grep --quiet kiro#'; do
+  m="$(mutate "$df" "$e")" || { fail "pipe mutant $e is stale"; continue; }
+  ! pipe_ok "$m" || fail "pipe mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: no version check pipes into grep -q or head in the image build (rex, pipx and aws capture the output first)"
+
+# 24. The image build reuses its cache and ships no shared key. Each ARG (all but TARGETARCH) sits right above the instruction that
+# reads it, so a changed default reruns that step and the ones below it. The steps that change least come first: apt, Docker, user,
+# mise, terminal-browser, then mise.toml and the three mise installs, then pipx, Playwright and agent-browser, then Kiro CLI, Rex and
+# the Rex config check (bumped most often, cheap to repeat), and the apt-mark baseline after the last apt install. Measured: a Rex
+# bump placed above `mise install` reran it (125 s); placed last it reruns only itself and the small steps after it (5 s). The mise
+# tools install in exactly three steps with the stated tools, each clearing /cache once. Every curl retries, the Docker key check does
+# not pipe gpg into an awk that exits, the sshd host keys the package made are removed in the apt step and nothing makes them again,
+# and nothing needs the locales package or the Java jmods. Each condition also runs on a copy with one mistake put in, which must fail.
+curl_retry='--retry 5 --retry-all-errors --retry-delay 2'
+dockerfile_instrs() {  # dockerfile_instrs <Dockerfile>: one instruction per line, continuation lines joined, comments and blank lines dropped
+  awk '
+    function flush() { if (ins != "") print ins; ins = "" }
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    { l = $0; c = (l ~ /\\$/); sub(/[[:space:]]*\\$/, "", l); gsub(/[[:space:]]+/, " ", l); sub(/^ /, "", l); if (!cont) { flush(); ins = l } else ins = ins " " l; cont = c }
+    END { flush() }' "$1"
+}
+opt_ok() {  # opt_ok <Dockerfile>
+  local f="$1" n prev=0 s k ins mise_n=0 g1='' g2='' g3='' apt_n=0
+  # ARG placement: the first instruction after an ARG (any kind) must read every ARG declared since the last instruction.
+  dockerfile_instrs "$f" | awk '
+    /^ARG [A-Za-z0-9_]+(=| |$)/ { n=$2; sub(/=.*/, "", n); if (n != "TARGETARCH") pend[n]=1; next }
+    { for (n in pend) if ($0 !~ ("[$][{]?" n "([^A-Za-z0-9_]|$)")) bad=1; delete pend }
+    END { for (n in pend) bad=1; exit bad }' || return 1
+  # Order of the steps.
+  for s in 'rm -f /etc/ssh/ssh_host_*' 'docker buildx version' 'visudo -c' 'mise --version' \
+      'terminal-browser --version' 'COPY mise.toml' 'ln -s "$(mise which omp)"' 'pipx --version' 'playwright install --with-deps' \
+      'npm install --prefix /opt/agent-browser' 'kiro-cli --version' 'grep -qx "rex ${REX_VERSION}"' '! grep -qi warning' 'apt-mark showmanual'; do
+    n="$(dockerfile_instrs "$f" | grep -nF -- "$s" | head -1 | cut -d: -f1)"; [[ -n "$n" && "$n" -gt "$prev" ]] || return 1; prev="$n"
+  done
+  # Exactly three mise installs, in order: the languages, the coding CLIs, then the rest with the checks; each clears /cache once.
+  while IFS= read -r ins; do
+    [[ "$ins" == RUN\ * && "$ins" == *'mise install'* ]] || continue
+    mise_n=$((mise_n + 1))
+    [[ "$(grep -o 'rm -rf /cache/\* /root/.cache' <<<"$ins" | wc -l)" == 1 ]] || return 1
+    case "$mise_n" in 1) g1="$ins" ;; 2) g2="$ins" ;; 3) g3="$ins" ;; esac
+  done < <(dockerfile_instrs "$f")
+  [[ "$mise_n" == 3 && "$(dockerfile_instrs "$f" | grep '^RUN ' | grep -o 'mise install' | wc -l)" == 3 ]] || return 1
+  for k in go python uv java maven gradle rust node bun pnpm '"npm:yarn"' '"npm:playwright"'; do
+    [[ "$g1" == *"mise install"*" $k"* ]] || return 1
+  done
+  [[ "$g1" == *'mise install go python uv java maven gradle rust node bun pnpm "npm:yarn" "npm:playwright";'* ]] || return 1
+  [[ "$g2" == *'mise install claude codex opencode pi "github:can1357/oh-my-pi";'* ]] || return 1
+  [[ "$g3" == *'mise install; test -z "$(mise ls --missing)"'* ]] || return 1
+  # Retries on every download, no early-closing awk, nothing for locales or jmods.
+  [[ "$(grep -c 'curl -' <(grep -v '^#' "$f"))" == "$(grep -c "curl -fsSL $curl_retry " "$f")" && "$(grep -c "curl -fsSL $curl_retry " "$f")" == 6 ]] || return 1
+  ! grep -qE '\|[[:space:]]*awk[^|]*exit' "$f" && grep -qF 'k="$(gpg --show-keys --with-colons /tmp/docker.asc)"' "$f" || return 1
+  ! grep -qE 'locales|locale-gen' <(dockerfile_instrs "$f") && [[ "$(dockerfile_instrs "$f" | grep -cE 'jmods|src[.]zip')" == 1 ]] && grep -qF 'rm -rf "$j/jmods" "$j/lib/src.zip"' "$f" || return 1
+  # The host keys: removed inside the one instruction that installs openssh-server, after the install, and nothing later makes keys.
+  while IFS= read -r ins; do
+    if [[ "$ins" == *openssh-server* ]]; then
+      apt_n=$((apt_n + 1))
+      [[ "$ins" == *'apt-get install'*'openssh-server'*'; rm -f /etc/ssh/ssh_host_*;'* ]] || return 1
+    elif [[ "$apt_n" -gt 0 ]] && grep -qE 'ssh-keygen|ssh_host_|dpkg-reconfigure' <<<"$ins"; then
+      return 1
+    fi
+  done < <(dockerfile_instrs "$f")
+  [[ "$apt_n" == 1 ]]
+}
+opt_ok "$df" || fail "the image build declares an ARG away from the instruction that reads it, runs its steps out of order, installs mise tools in other than three steps, lacks a curl retry, pipes gpg into awk exit, keeps or remakes the sshd host keys, or still ships locales or the Java jmods"
+for e in '/^ARG TARGETARCH=amd64/a ARG UNUSED_X=1' '/^ARG PIPX_VERSION=/d;/^ARG TARGETARCH=amd64/a ARG PIPX_VERSION=1.21.5' \
+    '/^ARG REX_COMMIT=/d;/^ARG TARGETARCH=amd64/a ARG REX_COMMIT=x' '/^ARG BUN_SHA256_AMD64=/d;/^ARG TARGETARCH=amd64/a ARG BUN_SHA256_AMD64=x' \
+    's#^ARG MISE_VERSION=.*#&\nARG KIRO_X=1#' 's#^ARG DOCKER_VERSION=.*#ARG DOCKER_X=1\n&#' \
+    's#^ARG TB_VERSION=.*#&\nARG ENV_X=1\nENV ENV_Y=2#' 's#^ARG PIPX_VERSION=.*#&\nCOPY mise.toml /etc/mise/other.toml#' \
+    's# '"$curl_retry"'##' 's# --retry-all-errors##' 's# --retry 5 # #' \
+    "s# $curl_retry -o /tmp/rex.tgz# -o /tmp/rex.tgz#" "s# $curl_retry -o /tmp/kiro.tgz# -o /tmp/kiro.tgz#" "s# $curl_retry -o /tmp/tb.tgz# -o /tmp/tb.tgz#" \
+    "s# $curl_retry -o /usr/local/bin/mise# -o /usr/local/bin/mise#" "s# $curl_retry -o /usr/local/bin/pipx# -o /usr/local/bin/pipx#" \
+    "s# $curl_retry https://download.docker.com# https://download.docker.com#" \
+    '/^    rm -f \/etc\/ssh\/ssh_host_\*; \\$/d' 's#rm -f /etc/ssh/ssh_host_\*; #true; #' \
+    's#^RUN apt-mark showmanual.*#&\nRUN rm -f /etc/ssh/ssh_host_*#' 's#^RUN apt-mark showmanual.*#&\nRUN ssh-keygen -A#' \
+    's#test "\$(awk -F: #test "$(gpg --show-keys --with-colons /tmp/docker.asc | awk -F: #' 's#^    k="\$(gpg --show-keys --with-colons /tmp/docker.asc)"; \\#    true; \\#' \
+    's# tmux sudo # tmux locales sudo #' 's#rm -rf "\$j/jmods" "\$j/lib/src.zip"#true#' \
+    '/^COPY mise.toml /d;/^ARG TARGETARCH=amd64/a COPY mise.toml /etc/mise/config.toml' '/^RUN apt-mark showmanual/d;/^ARG TARGETARCH=amd64/a RUN apt-mark showmanual | sort >/opt/rex/apt-manual-baseline.txt' \
+    's#^RUN apt-mark showmanual.*#&\nCOPY ssh_host_rsa_key /etc/ssh/ssh_host_rsa_key#' 's#^RUN apt-mark showmanual.*#&\nRUN mkdir /opt/mise/installs/java/x/jmods#' \
+    '/^ARG PIPX_VERSION=/d;/^ARG TARGETARCH=amd64/a ARG PIPX_VERSION' \
+    's#^RUN apt-mark showmanual.*#\# apt-mark showmanual\nRUN true#' \
+    '0,/^    rm -rf \/cache\/\* \/root\/.cache$/s##    true#' 's#^RUN mise install; \\#RUN mise install go; \\#' \
+    's#^RUN mise install claude codex opencode pi "github:can1357/oh-my-pi"; \\#RUN mise install claude codex opencode pi; \\#' \
+    's# "npm:playwright"; \\# ; \\#' 's#^    mise install go python#    mise install python#' \
+    's#^RUN mise install; \\#RUN mise install; mise install; \\#' 's#^RUN mise install; \\#RUN mise install gh; \\#'; do
+  m="$(mutate "$df" "$e")" || { fail "image build mutant $e is stale"; continue; }
+  ! opt_ok "$m" || fail "image build mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: image build cache and keys: each ARG beside the instruction that reads it, steps in order, mise installed in three steps, curl retries, no gpg-into-awk pipe, no baked or remade sshd host keys, no locales package or Java jmods"
+
+# 25. The pod's /dev/shm. It is an in-memory emptyDir whose size is the chart value pod.shm (2Gi by default, POD_SHM in .env), so the
+# admin sets it without editing the chart. The value is a whole number of Mi or Gi in the chart's schema and in common.sh, the
+# defaults agree in values.yaml, common.sh and .env.example, and common.sh refuses a size that is not smaller than POD_MEMORY (the
+# memory it is counted in), comparing the two in Mi. Each condition also runs on a copy with one mistake put in, which must fail.
+shm_chart_ok() {  # shm_chart_ok <chart folder>
+  local c="$1" lv="$1/ci/lint-values.yaml" out bad
+  out="$(helm template dev1 "$c" -f "$lv" 2>&1)" || return 1
+  [[ "$(grep -c 'sizeLimit: 2Gi' <<<"$out")" == 1 && "$(grep -c 'sizeLimit' <<<"$out")" == 1 ]] || return 1
+  out="$(helm template dev1 "$c" -f "$lv" --set-string pod.shm=4Gi 2>&1)" || return 1
+  grep -q '{name: shm, emptyDir: {medium: Memory, sizeLimit: 4Gi}}' <<<"$out" && ! grep -q 'sizeLimit: 2Gi' <<<"$out" || return 1
+  helm template dev1 "$c" -f "$lv" --set-string pod.shm=512Mi >/dev/null 2>&1 || return 1
+  helm template dev1 "$c" -f "$lv" --set-string pod.shm=9999999Gi >/dev/null 2>&1 || return 1
+  ! helm template dev1 "$c" -f "$lv" --set pod.shm=null >/dev/null 2>&1 || return 1       # the key may not be deleted: the volume would have no size limit
+  for bad in 0Gi 1.5Gi 2G 2 -1Gi 02Gi 512MB 2Gix "2Gi " 2Ki 2Ti 99999999Gi Gi ""; do ! helm template dev1 "$c" -f "$lv" --set-string "pod.shm=$bad" >/dev/null 2>&1 || return 1; done
+}
+shm_defaults_ok() {  # shm_defaults_ok <values.yaml> <common.sh> <.env.example>
+  local v c e
+  v="$(sed -n '/^pod:/,/^$/s/^  shm: \(.*\)$/\1/p' "$1")"
+  c="$(sed -n 's/.*\${POD_SHM:=\([^}]*\)}.*/\1/p' "$2")"
+  e="$(sed -n 's/^POD_SHM=\(.*\)$/\1/p' "$3")"
+  [[ -n "$v" && "$v" == "$c" && "$v" == "$e" ]]
+}
+shm_env_ok() {  # shm_env_ok <common.sh>
+  local cs bad out
+  cs="$(place_common "$1")"
+  for bad in 0Gi 1.5Gi 2G 2 -1Gi 02Gi 512MB 2Gix "2Gi " 2Ki 2Ti 99999999Gi 9999999999999999Gi; do
+    out="$(env "POD_SHM=$bad" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" 2>&1)" && return 1
+    grep -q "POD_SHM '$bad' is not a size in whole Mi or Gi" <<<"$out" || return 1
+  done
+  # more than half of POD_MEMORY: half plus one Mi, equal, bigger, and the same sizes written in the other unit
+  for bad in "8Gi 8Gi" "9Gi 8Gi" "7Gi 8Gi" "4097Mi 8Gi" "4Gi 4096Mi" "3Gi 4096Mi" "4096Mi 4Gi" "5Gi 08Gi" "9999999Gi 8Gi"; do
+    out="$(env "POD_SHM=${bad% *}" "POD_MEMORY=${bad#* }" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" 2>&1)" && return 1
+    grep -q "is more than half of POD_MEMORY" <<<"$out" || return 1
+  done
+  # accepted: the default, exactly half (in both units), one Mi under half, Mi units, and a leading zero in POD_MEMORY (not octal)
+  for bad in "2Gi 8Gi" "4Gi 8Gi" "4096Mi 8Gi" "4095Mi 8Gi" "512Mi 4Gi" "2Gi 4Gi" "2048Mi 4Gi" "2Gi 08Gi" "4Gi 08Gi" "4999999Gi 9999999Gi"; do
+    env "POD_SHM=${bad% *}" "POD_MEMORY=${bad#* }" bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" >/dev/null 2>&1 || return 1
+  done
+  bash -c 'set -euo pipefail; source "$1"; load_env' _ "$cs" >/dev/null 2>&1 || return 1
+  grep -q 'pod: {cpu: \$cpu, memory: \$mem, shm: \$shm}' "$1" && grep -q -- '--arg mem "\$POD_MEMORY" --arg shm "\$POD_SHM"' "$1"
+}
+if command -v helm >/dev/null; then
+  shm_chart_ok "$DIR/charts/rex-developer" || fail "the developer chart does not size /dev/shm from pod.shm (2Gi by default), or accepts a bad size"
+  for e in 'templates/sandbox.yaml|s/sizeLimit: {{ .Values.pod.shm }}/sizeLimit: 1Gi/' 'templates/sandbox.yaml|s/sizeLimit: {{ .Values.pod.shm }}/sizeLimit: {{ .Values.pod.memory }}/' \
+      'values.yaml|s/^  shm: 2Gi$/  shm: 1Gi/' 'values.yaml|/^  shm: 2Gi$/d' \
+      'values.schema.json|s/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 'values.schema.json|s/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]*(Mi|Gi)$/' \
+      'values.schema.json|s/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]{0,6}(Mi|Gi)/' 'values.schema.json|s/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]{0,6}(Mi|Gi|Ti)$/' \
+      'values.schema.json|s/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]*(Mi|Gi)$/' 'values.schema.json|/"pod": {/,/"properties"/s/"required": \["shm"\],//'; do
+    m="$(chart_copy "${e%%|*}" "${e#*|}")" || { fail "shm mutant $e is stale"; continue; }
+    ! shm_chart_ok "$m" || fail "shm mutant not caught: $e"
+  done
+fi
+shm_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$DIR/scripts/common.sh" "$DIR/.env.example" || fail "the /dev/shm default differs between values.yaml, common.sh and .env.example"
+m="$(mutate "$DIR/.env.example" 's/^POD_SHM=2Gi$/POD_SHM=3Gi/')" && { ! shm_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$DIR/scripts/common.sh" "$m" || fail "shm default mutant not caught: .env.example"; }
+m="$(mutate "$DIR/scripts/common.sh" 's/\${POD_SHM:=2Gi}/${POD_SHM:=1Gi}/')" && { ! shm_defaults_ok "$DIR/charts/rex-developer/values.yaml" "$m" "$DIR/.env.example" || fail "shm default mutant not caught: common.sh"; }
+shm_env_ok "$DIR/scripts/common.sh" || fail "common.sh does not refuse a bad POD_SHM or one over half of POD_MEMORY, accepts a good one, or does not pass it to the chart"
+for e in 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]+(Mi|Gi|MB)$/' 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[0-9]*(Mi|Gi)$/' 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]{0,6}(Mi|Gi)/' 's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]{0,6}(Mi|Gi|Ti)$/' \
+    's/\^\[1-9\]\[0-9\]{0,6}(Mi|Gi)\$/^[1-9][0-9]*(Mi|Gi)$/' 's/^  (( \$(to_mi "\$POD_SHM") \* 2 <= /  (( 1 || $(to_mi "$POD_SHM") * 2 <= /' \
+    's/to_mi "\$POD_SHM") \* 2 <= /to_mi "$POD_SHM") * 2 < /' 's/to_mi "\$POD_SHM") \* 2 <= /to_mi "$POD_SHM") * 1 <= /' 's/to_mi "\$POD_SHM") \* 2 <= /to_mi "$POD_SHM") * 3 <= /' \
+    's/to_mi "\$POD_SHM") \* 2 <= /to_mi "$POD_SHM") <= /' 's/ \* 1024))/))/' 's/10#\$n/$n/g' 's/, shm: \$shm}/, shm: $mem}/' 's/--arg shm "\$POD_SHM"/--arg shm "$POD_MEMORY"/'; do
+  m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "shm env mutant $e is stale"; continue; }
+  ! shm_env_ok "$m" || fail "shm env mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: /dev/shm: 2Gi by default from pod.shm (POD_SHM), whole Mi or Gi, at most half of POD_MEMORY, defaults agree"
+
+# 27. The account-wide resources. The role rex-bedrock, the web search gateway and roles, the ECR repository and the S3 Files file
+# system, bucket and role have one name per account, so clean.sh for one namespace must leave them while another install uses them
+# (another namespace labelled part-of=rex, or another namespace's Pod Identity association of rex-gateway or rex-search), also when
+# that cannot be looked up, and must leave the web search resources alone with WEB_SEARCH=off. The last install still deletes them.
+# Run the real clean.sh of a copy of scripts/ and deploy/ against stub aws, kubectl and helm (scripts/tests/stubs), which log each call.
+sc_n=0
+shared_tree() {  # shared_tree [<file in scripts/> <sed expression>]: prints a copy of the blueprint, with that one mistake put in
+  local c="$scratch/sc$((++sc_n))/examples/integrations/rex" f
+  mkdir -p "$c"; cp -r "$DIR/scripts" "$DIR/deploy" "$c/"
+  if [[ $# -gt 0 ]]; then
+    f="$c/scripts/$1"; sed "$2" "$f" >"$f.m"; cmp -s "$f" "$f.m" && { echo "mutant did not change $1" >&2; return 1; }; mv "$f.m" "$f"
+  fi
+  echo "$c"
+}
+shared_run() {  # shared_run <tree> <other namespaces> <WEB_SEARCH> [<word that makes a stub call fail>]: sets SR_OUT, SR_RC, SR_LOG
+  SR_LOG="$scratch/sr$((++sc_n)).log"; : >"$SR_LOG"; SR_RC=0
+  SR_OUT="$(STUB_FULL=1 STUB_LOG="$SR_LOG" STUB_NS=rex-t1 STUB_OTHERS="$2" STUB_ASSOC="${5:-}" STUB_FAIL="${4:-}" PATH="$1/scripts/tests/stubs:$PATH" \
+    NAMESPACE=rex-t1 DEVELOPER=t1 WEB_SEARCH="$3" bash "$1/scripts/clean.sh" 2>&1)" || SR_RC=$?
+}
+shared_kept() {  # nothing with an account-wide name was deleted, each says so, and the clean up failed
+  [[ $SR_RC != 0 ]] && ! grep -qE 'aws (iam delete-role|ecr delete-repository|bedrock-agentcore-control delete|s3files delete|s3api delete)' "$SR_LOG" &&
+  for w in 'role rex-bedrock stays' 'AgentCore gateway rex-web-search and its target stay' 'role rex-web-search-proxy stays' 'role rex-web-search-gw stays' \
+      'ECR repository rex stays' 'the S3 Files file system, its access points, security group, role and bucket stay'; do
+    grep -qF "SKIPPED: $w" <<<"$SR_OUT" || return 1
+  done
+}
+shared_ok() {  # shared_ok <tree>
+  local t="$1"
+  # another namespace labelled part-of=rex, by label alone and by its association alone
+  shared_run "$t" rex on; shared_kept && grep -qF 'namespace(s) rex' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "" "rex-x"; shared_kept && grep -qF 'rex-gateway in rex-x' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "" "rex-y:rex-search"; shared_kept && grep -qF 'rex-search in rex-y' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "" "kube-system:efs-csi-node-sa"; [[ $SR_RC == 0 ]] || return 1   # an association of something else is no other install
+  # a lookup that fails is "in use", never "none"
+  shared_run "$t" "" on "get namespace -l"; shared_kept && grep -qF 'could not be listed' <<<"$SR_OUT" || return 1
+  shared_run "$t" "" on "list-pod-identity-associations --cluster-name sandbox-demo --output json"; shared_kept && grep -qF 'could not be listed' <<<"$SR_OUT" || return 1
+  # the last install deletes them, as before; its own namespace alone is not another install
+  shared_run "$t" "" on "" "rex-t1"   # its own association of rex-gateway is no other install
+  [[ $SR_RC == 0 ]] && grep -qE 'aws iam delete-role --role-name rex-bedrock$' "$SR_LOG" && grep -qE 'aws iam delete-role --role-name rex-web-search-proxy$' "$SR_LOG" &&
+    grep -qE 'aws iam delete-role --role-name rex-web-search-gw$' "$SR_LOG" && grep -qE 'aws ecr delete-repository --repository-name rex ' "$SR_LOG" || return 1
+  # the gateway (target first), the S3 Files file system, its role and the bucket go too
+  grep -qE 'aws bedrock-agentcore-control delete-gateway-target --gateway-identifier gw-1 --target-id t-1' "$SR_LOG" && grep -qE 'aws bedrock-agentcore-control delete-gateway --gateway-identifier gw-1' "$SR_LOG" &&
+    grep -qE 'aws s3files delete-file-system --file-system-id fs-1' "$SR_LOG" && grep -qE 'aws iam delete-role --role-name rex-s3f-sync$' "$SR_LOG" && grep -qE 'aws s3api delete-bucket' "$SR_LOG" || return 1
+  # WEB_SEARCH=off: no AgentCore call and no web search role is touched, the rest still goes
+  shared_run "$t" "" off
+  [[ $SR_RC == 0 ]] && ! grep -qE 'bedrock-agentcore-control|rex-web-search' "$SR_LOG" && grep -qE 'aws ecr delete-repository' "$SR_LOG" || return 1
+}
+shared_t="$(shared_tree)" && { shared_ok "$shared_t" || fail "clean.sh deletes an account-wide resource while another install uses it or while that could not be looked up, keeps one when it is the last install, or touches web search with WEB_SEARCH=off"; } || fail "could not copy the blueprint for the shared-resource check"
+for e in 'common.sh|s/select(\. != \$ns)/select(. != "")/' \
+    'common.sh|s/SHARED_WHY="the namespaces of the other installs could not be listed"; return 0/return 0/' \
+    'common.sh|s/SHARED_WHY="the Pod Identity associations of the cluster could not be listed"; return 0/return 0/' \
+    'common.sh|s/(\.serviceAccount == \$g or/(.serviceAccount == "x" or/' 'common.sh|s/\.serviceAccount == "rex-search"/.serviceAccount == "x"/' \
+    'common.sh|s/select(\.namespace != \$ns and (/select((/' \
+    'clean.sh|s/^shared_use$/SHARED_WHY=/' \
+    'clean.sh|/^say "4\/8/,/^say "5\/8/s/-n "\$SHARED_WHY"/-z "$SHARED_WHY"/' \
+    'clean.sh|/^say "6\/8/,/^say "7\/8/s/-n "\$SHARED_WHY"/-z "$SHARED_WHY"/' \
+    'clean.sh|/^say "8\/8/,$s/-n "\$SHARED_WHY"/-z "$SHARED_WHY"/' \
+    'clean.sh|s/^if \[\[ "\$WEB_SEARCH" != on \]\]; then/if false; then/' \
+    'websearch.sh|s/if \[\[ -n "\${SHARED_WHY:-}" \]\]; then/if false; then/' \
+    'websearch.sh|s/ws_delete_role "\$WS_GW_ROLE" gateway \$keep_gw "\$why_gw"/ws_delete_role "$WS_GW_ROLE" gateway 0 "$why_gw"/' \
+    'websearch.sh|s/ws_delete_role "\$WS_PROXY_ROLE" invoke-gateway \$keep_proxy "\$why_proxy"/ws_delete_role "$WS_PROXY_ROLE" invoke-gateway 0 "$why_proxy"/'; do
+  m="$(shared_tree "${e%%|*}" "${e#*|}")" || { fail "shared-resource mutant $e is stale"; continue; }
+  ! shared_ok "$m" || fail "shared-resource mutant not caught: $e"
+done
+[[ $rc == 0 ]] && echo "OK: clean.sh keeps the account-wide resources while another install uses them or the lookup fails, deletes them for the last install, and leaves web search alone with WEB_SEARCH=off"
+
+
+# 26. The S3 Files bucket (issue 366). S3 Files needs versioning, so the bucket gets a lifecycle rule that expires old versions,
+# and clean.sh empties a bucket of any size: it loops until a listing is empty, in batches of at most 1000 (what one
+# delete-objects call takes), under a time limit, and stops on a delete that reports an error. A stub aws plays a bucket with a
+# given number of versions; s3f_down runs against it. The rule's file is checked field by field, and the Kubernetes version
+# the home page and the hello sandbox page create the cluster with must agree.
+s3f_stub="$scratch/s3fbin"; mkdir -p "$s3f_stub"
+cat >"$s3f_stub/aws" <<'STUB'
+#!/usr/bin/env bash
+# The stub bucket: $S3F_STUB_DIR/remaining counts its versions; calls.log records what was deleted.
+d="$S3F_STUB_DIR"; r="$(cat "$d/remaining")"
+case "$1 $2" in
+  "s3api head-bucket") exit 0 ;;
+  "s3api get-bucket-tagging") echo rex ;;
+  "s3api list-object-versions")
+    max=1000; while [[ $# -gt 0 ]]; do [[ "$1" == --max-items ]] && max="$2"; shift; done
+    n=$(( r < max ? r : max ))
+    # Half versions, half delete markers, with keys that hold a quote, a tab, a newline and a non-ASCII letter.
+    jq -n --argjson n "$n" '{Versions: [range(($n + 1) / 2 | floor) | {Key: "k\"\t\n é\(.)", VersionId: "v\(.)"}],
+      DeleteMarkers: [range($n / 2 | floor) | {Key: "k\"\t\n é\(.)", VersionId: "m\(.)"}]}' ;;
+  "s3api delete-objects")
+    f=""; while [[ $# -gt 0 ]]; do [[ "$1" == --delete ]] && f="${2#file://}"; shift; done
+    n="$(jq '.Objects | length' "$f")"; echo "delete $n" >>"$d/calls.log"
+    (( n <= 1000 )) || { echo "MalformedXML: more than 1000 keys" >&2; exit 255; }
+    # The request holds each key and version id exactly as listed, in the shape delete-objects takes.
+    jq -e '.Quiet == true and (.Objects | all(.Key | test("^k\"\t\n é[0-9]+$")) and all(.VersionId | test("^[vm][0-9]+$")))' "$f" >/dev/null ||
+      { echo "MalformedXML: the request is not what the listing gave" >&2; exit 255; }
+    if [[ -n "${STUB_ERRORS:-}" ]]; then echo '{"Errors":[{"Key":"k0","Code":"AccessDenied"}]}'; else echo $((r - n)) >"$d/remaining"; fi ;;   # with Quiet, a delete with no errors prints nothing
+  "s3api delete-bucket") echo delete-bucket >>"$d/calls.log"; (( r == 0 )) || exit 1 ;;
+  "s3files list-file-systems") echo None ;;
+  "eks describe-cluster") echo vpc-1 ;;
+  "ec2 describe-security-groups") echo None ;;
+  "iam get-role") echo "An error occurred (NoSuchEntity) when calling the GetRole operation" >&2; exit 254 ;;
+esac
+exit 0
+STUB
+chmod +x "$s3f_stub/aws"
+s3f_run() {  # s3f_run <s3files.sh> <versions in the bucket> <seconds allowed> [stub errors]: prints the exit code, then the calls and stderr
+  local sd; sd="$(mktemp -d "$scratch/s3fd.XXXXXX")"; echo "$2" >"$sd/remaining"; : >"$sd/calls.log"
+  local rc=0 err
+  err="$(env "S3F_STUB_DIR=$sd" "PATH=$s3f_stub:$PATH" "S3F_EMPTY_SECONDS=$3" ${4:+STUB_ERRORS=1} bash -c '
+    set -uo pipefail; source "$1/scripts/common.sh"; source "$2"
+    ACCOUNT_ID=111122223333 AWS_REGION=us-west-2 CLUSTER_NAME=check; s3f_down' _ "$DIR" "$1" 2>&1 >/dev/null)" || rc=$?
+  echo "$rc"; cat "$sd/calls.log"; echo "$err"
+}
+s3f_ok() {  # s3f_ok <s3files.sh>: 0 when the bucket is emptied whatever its size, and refused when it should be
+  local out
+  # 3500 versions: four batches, none over 1000, then the bucket goes. 60000 is past the old limit of 25000 a run.
+  out="$(s3f_run "$1" 3500 600)"
+  [[ "$(sed -n 1p <<<"$out")" == 0 && "$(grep -c '^delete [0-9]' <<<"$out")" == 4 && "$(grep -c '^delete 1000$' <<<"$out")" == 3 ]] &&
+    grep -qx 'delete 500' <<<"$out" && grep -qx delete-bucket <<<"$out" || return 1
+  out="$(s3f_run "$1" 60000 600)"
+  [[ "$(sed -n 1p <<<"$out")" == 0 && "$(grep -c '^delete 1000$' <<<"$out")" == 60 ]] && grep -qx delete-bucket <<<"$out" || return 1
+  out="$(s3f_run "$1" 0 600)"
+  [[ "$(sed -n 1p <<<"$out")" == 0 ]] && ! grep -q '^delete [0-9]' <<<"$out" && grep -qx delete-bucket <<<"$out" || return 1
+  # out of time: stops, says so, keeps the bucket
+  out="$(s3f_run "$1" 5 -1)"
+  [[ "$(sed -n 1p <<<"$out")" == 1 ]] && grep -q 'still holds object versions' <<<"$out" && ! grep -qx delete-bucket <<<"$out" || return 1
+  # a delete that reports an error: stops on it, keeps the bucket
+  out="$(s3f_run "$1" 5 3 yes)"
+  [[ "$(sed -n 1p <<<"$out")" == 1 ]] && grep -q 'SKIPPED: object versions of bucket' <<<"$out" && ! grep -qx delete-bucket <<<"$out"
+}
+lc_ok() {  # lc_ok <s3files.sh> <s3f-lifecycle.json>: versioning on, then the rule, in s3f_up, from the one file
+  local v l e g
+  v="$(grep -n 'put-bucket-versioning .*Status=Enabled' "$1" | head -1 | cut -d: -f1)"
+  l="$(grep -n 'put-bucket-lifecycle-configuration .*s3f-lifecycle.json' "$1" | head -1 | cut -d: -f1)"
+  g="$(grep -n 'aws_exists NoSuchLifecycleConfiguration s3api get-bucket-lifecycle-configuration' "$1" | head -1 | cut -d: -f1)"
+  [[ -n "$g" ]] && grep -q '== expire-old-versions \]\]' "$1" && grep -q 'has lifecycle rules of its own' "$1" || return 1   # a bucket with rules of its own is not overwritten
+  e="$(grep -n 'put-bucket-encryption' "$1" | head -1 | cut -d: -f1)"
+  [[ -n "$v" && -n "$l" && -n "$e" ]] && (( v < g && g < l && l < e )) &&
+    ! grep -q 'Status=Suspended' "$1" &&
+    jq -e '.Rules | length == 1 and (.[0] | .Status == "Enabled" and .Filter == {}
+      and .NoncurrentVersionExpiration == {NoncurrentDays: 1}
+      and .Expiration == {ExpiredObjectDeleteMarker: true}
+      and .AbortIncompleteMultipartUpload == {DaysAfterInitiation: 1})' "$2" >/dev/null
+}
+k8s_ok() {  # k8s_ok <home page> <hello sandbox page>: both create the cluster with the same Kubernetes version
+  local a b
+  a="$(sed -n 's/^eksctl create cluster .*--version \([0-9.]*\) .*/\1/p' "$1")"; b="$(sed -n 's/^eksctl create cluster .*--version \([0-9.]*\) .*/\1/p' "$2")"
+  [[ -n "$a" && "$a" == "$b" ]]
+}
+s3f_sh="$DIR/scripts/s3files.sh"; s3f_lc="$DIR/deploy/s3f-lifecycle.json"
+if command -v jq >/dev/null; then
+  s3f_ok "$s3f_sh" || fail "s3f_down does not empty a bucket of any size in batches of at most 1000, or does not stop on the time limit or on a delete that reports an error"
+  for e in 's/while ((n > 0)); do/for _ in $(seq 1 2); do/' 's/ --max-items 1000 / --max-items 500 /' 's/ --max-items 1000 / --max-items 2000 /' \
+      's/ + (\.DeleteMarkers \/\/ \[\])//' 's/{Key, VersionId}/{Key}/' 's/Quiet: true/Quiet: false/' \
+      's/((SECONDS < deadline)) ||/true ||/' 's/ == 0 \]\] ||$/ == 0 || true ]] ||/' 's/ == 0 \]\] ||$/ != 0 ]] ||/' \
+      's/{ skip "object versions of bucket \$S3F_BUCKET_NAME"; return 1; }/true/' 's/^      aws s3api delete-bucket/      true/'; do
+    m="$(mutate "$s3f_sh" "$e")" || { fail "s3files.sh mutant $e is stale"; continue; }
+    ! s3f_ok "$m" || fail "s3files.sh mutant not caught: $e"
+  done
+  lc_ok "$s3f_sh" "$s3f_lc" || fail "s3f_up does not enable versioning and then put the lifecycle rule from deploy/s3f-lifecycle.json, or the rule is not: expire noncurrent versions after 1 day, expired delete markers, abort incomplete uploads after 1 day, no filter"
+  for e in '/put-bucket-lifecycle-configuration/d' '/put-bucket-versioning/d' 's/s3f-lifecycle.json/s3f-bucket-policy.json/' 's/Status=Enabled/Status=Suspended/' \
+      's/aws_exists NoSuchLifecycleConfiguration s3api get-bucket-lifecycle-configuration/aws_exists NoSuchBucket s3api head-bucket/' 's/== expire-old-versions \]\]/== never ]]/' 's/has lifecycle rules of its own/has rules/'; do
+    m="$(mutate "$s3f_sh" "$e")" || { fail "s3files.sh lifecycle mutant $e is stale"; continue; }
+    ! lc_ok "$m" "$s3f_lc" || fail "lifecycle mutant not caught: $e"
+  done
+  for e in 's/"NoncurrentDays": 1/"NoncurrentDays": 7/' 's/"ExpiredObjectDeleteMarker": true/"ExpiredObjectDeleteMarker": false/' 's/"DaysAfterInitiation": 1/"DaysAfterInitiation": 7/' \
+      's/"Status": "Enabled"/"Status": "Disabled"/' 's/"Filter": {},/"Filter": {"Prefix": "developers\/"},/' 's/"NoncurrentDays": 1/"NoncurrentDays": 1, "NewerNoncurrentVersions": 5/' 's/"AbortIncompleteMultipartUpload"/"AbortIncompleteMultipartUploadX"/'; do
+    m="$(mutate "$s3f_lc" "$e")" || { fail "lifecycle file mutant $e is stale"; continue; }
+    ! lc_ok "$s3f_sh" "$m" || fail "lifecycle file mutant not caught: $e"
+  done
+else
+  fail "jq is not installed; the S3 Files bucket check needs it"
+fi
+home_page="$DIR/../../README.md"; hello_page="$DIR/../../getting-started/hello-sandbox/README.md"
+if [[ -f "$home_page" && -f "$hello_page" ]]; then
+  k8s_ok "$home_page" "$hello_page" || fail "the home page and the hello sandbox page create the cluster with different Kubernetes versions"
+  m="$(mutate "$hello_page" 's/^\(eksctl create cluster .*--version \)1.36/\11.37/')" || fail "Kubernetes version mutant is stale"
+  [[ -n "$m" ]] && { ! k8s_ok "$home_page" "$m" || fail "Kubernetes version mutant not caught"; }
+fi
+# The EFS CSI driver roles carry the cluster name, and the hint in s3files.sh does not name the guide's shared role.
+grep -q 'iam create-role --role-name "\$CLUSTER_NAME-efs-csi-\$r"' "$home_page" 2>/dev/null || fail "the home page's EFS CSI driver roles do not carry the cluster name"
+guide_role='AmazonEKS_EFS''_CSI_NodeRole'   # held in a variable so this file does not match itself
+! grep -rq --exclude="$(basename "${BASH_SOURCE[0]}")" "$guide_role" "$DIR/scripts" || fail "a script names the guide's account-wide EFS CSI role $guide_role"
+
+[[ $rc == 0 ]] && echo "OK: S3 Files bucket: lifecycle rule after versioning, clean up empties any size in batches of 1000 under a time limit, cluster version agrees"
+
+# 28. EXTRA_TAGS. Every AWS resource the blueprint makes carries ManagedBy=rex and the pairs of EXTRA_TAGS (auto-delete=no when it is unset,
+# none when it is empty, the reader's own otherwise). The default is the maintainers' account rule, never a requirement. A malformed pair, a key
+# that starts with aws: or eks:, ManagedBy, or a repeated key stops load_env. No script writes a tag of its own; each takes it from the one list.
+unset EXTRA_TAGS; sc_n=0
+tags_run() {  # tags_run <common.sh> <EXTRA_TAGS, or "unset">: prints the forms, or fails when load_env stopped
+  local cs; cs="$(place_common "$1")"
+  ( source "$cs"; if [[ "$2" == unset ]]; then unset EXTRA_TAGS; else EXTRA_TAGS="$2"; fi
+    load_env >/dev/null 2>&1 || exit 1
+    echo "$TAGS_MAP|$TAGS_BUCKET|$TAGS_EXTRA|${TAGS_IAM[*]}|${TAGS_S3F[*]}|$TAGS_EC2" ) 2>/dev/null
+}
+tags_ok() {  # tags_ok <common.sh>
+  local bad
+  [[ "$(tags_run "$1" unset)" == 'ManagedBy=rex,auto-delete=no|{Key=ManagedBy,Value=rex},{Key=auto-delete,Value=no}|auto-delete=no|Key=ManagedBy,Value=rex Key=auto-delete,Value=no|key=ManagedBy,value=rex key=auto-delete,value=no|{Key=ManagedBy,Value=rex},{Key=auto-delete,Value=no}' ]] || return 1
+  [[ "$(tags_run "$1" "")" == 'ManagedBy=rex|{Key=ManagedBy,Value=rex}||Key=ManagedBy,Value=rex|key=ManagedBy,value=rex|{Key=ManagedBy,Value=rex}' ]] || return 1
+  [[ "$(tags_run "$1" "owner=team-a,cost-center=42")" == 'ManagedBy=rex,owner=team-a,cost-center=42|{Key=ManagedBy,Value=rex},{Key=owner,Value=team-a},{Key=cost-center,Value=42}|owner=team-a,cost-center=42|Key=ManagedBy,Value=rex Key=owner,Value=team-a Key=cost-center,Value=42|key=ManagedBy,value=rex key=owner,value=team-a key=cost-center,value=42|{Key=ManagedBy,Value=rex},{Key=owner,Value=team-a},{Key=cost-center,Value=42}' ]] || return 1
+  tags_run "$1" "x:y/z@q+r.s_t-u=v:1" >/dev/null || return 1
+  # at most 20 pairs; a new line is refused, not cut off; and a * is no file name pattern (a file called x=1 would make it a pair)
+  tags_run "$1" "$(seq -s, -f 'k%g=v' 1 20)" >/dev/null && ! tags_run "$1" "$(seq -s, -f 'k%g=v' 1 21)" >/dev/null || return 1
+  ! tags_run "$1" "a=1"$'\n'"b=2" >/dev/null || return 1
+  mkdir -p "$scratch/glob" && : >"$scratch/glob/x=1" && ( cd "$scratch/glob" && ! tags_run "$1" '*' >/dev/null ) || return 1
+  for bad in "aws:x=1" "AWS:x=1" "eks:x=1" "Eks:x=1" "ManagedBy=x" "a=1,a=2" "a" "=1" "a=" "a b=1" "a=1,,b=2" ",a=1" "a=1," "a=b c" "a=1;b=2" 'a=$(x)'; do
+    ! tags_run "$1" "$bad" >/dev/null || return 1
+  done
+}
+tags_ok "$DIR/scripts/common.sh" || fail "common.sh does not default EXTRA_TAGS to auto-delete=no, keep it empty when it is set empty, build the tag forms from it, or refuse a malformed pair, an aws: or eks: key, ManagedBy and a repeated key"
+for e in 's/^EXTRA_TAGS_DEFAULT=auto-delete=no/EXTRA_TAGS_DEFAULT=/' 's/: "\${EXTRA_TAGS=\$EXTRA_TAGS_DEFAULT}"/: "${EXTRA_TAGS:=$EXTRA_TAGS_DEFAULT}"/' \
+    's/\[\[ "\$lower" != aws:\* && "\$lower" != eks:\* \]\] || die/true || die/' 's/\[\[ "\$lower" != aws:\* && "\$lower" != eks:\* \]\]/[[ "$lower" != aws:* ]]/' \
+    's/\[\[ "\$k" != "ManagedBy" \]\] || die/true || die/' 's/\[\[ "\$seen" != \*" \$k "\* \]\] || die/true || die/' \
+    's/"\$EXTRA_TAGS" != ,\* && "\$EXTRA_TAGS" != \*, && "\$EXTRA_TAGS" != \*,,\*/1/' 's/{1,128})=/{0,128})=/' 's/{1,256})\$ \]\]/{0,256})$ ]]/' 's/lower="\$(printf .%s. "\$k" | tr .\[:upper:\]. .\[:lower:\].)"/lower="$k"/' \
+    's/(( \${#items\[@\]} <= 20 ))/true/' '/must be on one line/d' 's/^  IFS=, read -r -a items <<<"\$EXTRA_TAGS".*/  items=(${EXTRA_TAGS\/\/,\/ })/' \
+    's/TAGS_MAP+=",\$k=\$v"/TAGS_MAP+=",$k"/' 's/TAGS_BUCKET+=",{Key=\$k,Value=\$v}"/TAGS_BUCKET+=",{Key=$k}"/' 's/^  build_tags$//' 's/TAGS_EXTRA+="\${TAGS_EXTRA:+,}\$k=\$v"/TAGS_EXTRA+="$k=$v"/'; do
+  m="$(mutate "$DIR/scripts/common.sh" "$e")" || { fail "EXTRA_TAGS mutant $e is stale"; continue; }
+  ! tags_ok "$m" || fail "EXTRA_TAGS mutant not caught: $e"
+done
+# The scripts take every tag from that list: none writes auto-delete itself, and each resource's call uses its form.
+tags_tree() {  # tags_tree [<file in scripts/> <sed expression>]: a copy of scripts/ with one mistake put in; prints its path
+  local c="$scratch/tt$((++sc_n))"; mkdir -p "$c"; cp -r "$DIR/scripts" "$c/"
+  if [[ $# -gt 0 ]]; then sed "$2" "$c/scripts/$1" >"$c/scripts/$1.m"; cmp -s "$c/scripts/$1" "$c/scripts/$1.m" && { echo "mutant did not change $1" >&2; return 1; }; mv "$c/scripts/$1.m" "$c/scripts/$1"; fi
+  echo "$c/scripts"
+}
+tags_used_ok() {  # tags_used_ok <scripts folder>
+  local s="$1"
+  ! grep -hv '^ *#' "$s"/setup.sh "$s"/websearch.sh "$s"/build-image.sh "$s"/s3files.sh "$s"/expose.sh "$s"/clean.sh | grep -q 'auto-delete' || return 1
+  n() { grep -hv '^ *#' "$s/$1" | grep -cF -- "$2" || true; }
+  [[ "$(n setup.sh '--tags "${TAGS_IAM[@]}"')" == 1 && "$(n setup.sh '--tags "$TAGS_MAP"')" == 1 ]] || return 1
+  [[ "$(n websearch.sh '--tags "${TAGS_IAM[@]}"')" == 1 && "$(n websearch.sh '--tags "$TAGS_MAP"')" == 2 ]] || return 1
+  [[ "$(n build-image.sh '--tags "${TAGS_IAM[@]}"')" == 1 ]] || return 1
+  [[ "$(n s3files.sh '--tags "${TAGS_IAM[@]}"')" == 1 && "$(n s3files.sh '"${TAGS_S3F[@]}"')" == 2 && "$(n s3files.sh '[$TAGS_BUCKET]')" == 1 && "$(n s3files.sh ',$TAGS_EC2]')" == 1 ]] || return 1
+  grep -qF -- '--arg tags "$TAGS_EXTRA"' "$s/common.sh" && grep -qF 'sourceRanges: ($rng | split(",")), tags: $tags}' "$s/common.sh"
+}
+tags_t="$(tags_tree)" && { tags_used_ok "$tags_t" || fail "a script writes a tag of its own, or a resource does not take its tags from EXTRA_TAGS (setup.sh, websearch.sh, build-image.sh, s3files.sh, the load balancer's values)"; }
+for e in 'setup.sh|s/--tags "\${TAGS_IAM\[@\]}"/--tags Key=ManagedBy,Value=rex/' 'setup.sh|s/--tags "\$TAGS_MAP"/--tags ManagedBy=rex,auto-delete=no/' 'websearch.sh|s/--tags "\$TAGS_MAP"/--tags ManagedBy=rex/' \
+    'websearch.sh|s/--tags "\${TAGS_IAM\[@\]}"/--tags Key=ManagedBy,Value=rex/' 'build-image.sh|s/--tags "\${TAGS_IAM\[@\]}"/--tags Key=ManagedBy,Value=rex/' 's3files.sh|s/--tags "\${TAGS_IAM\[@\]}"/--tags Key=ManagedBy,Value=rex/' \
+    's3files.sh|s/\[\$TAGS_BUCKET\]/[{Key=ManagedBy,Value=rex}]/' 's3files.sh|s/,\$TAGS_EC2\]/,{Key=ManagedBy,Value=rex}]/' 's3files.sh|s/"key=Name,value=\$name" "\${TAGS_S3F\[@\]}"/"key=Name,value=$name" key=ManagedBy,value=rex/' \
+    's3files.sh|s/--tags "\${TAGS_S3F\[@\]}"/--tags key=ManagedBy,value=rex/' 'common.sh|s/--arg tags "\$TAGS_EXTRA"/--arg tags ""/' 'common.sh|s/, tags: \$tags}/}/' 'clean.sh|s/^rc=0$/rc=0; echo auto-delete=no/'; do
+  m="$(tags_tree "${e%%|*}" "${e#*|}")" || { fail "tag-use mutant $e is stale"; continue; }
+  ! tags_used_ok "$m" || fail "tag-use mutant not caught: $e"
+done
+# The optional load balancer: its tags annotation is ManagedBy=rex plus expose.tags, and a reserved or malformed tag is refused by the schema.
+nlb_ok() {  # nlb_ok <chart folder>
+  local c="$1" lv="$1/ci/lint-values.yaml" f out t
+  f="$(mktemp "$scratch/nlb.XXXXXX")"
+  jq -n '{expose: {tags: ""}}' >"$f"; out="$(helm template dev1 "$c" -f "$lv" -f "$f" 2>&1)" || return 1
+  grep -qF 'aws-load-balancer-additional-resource-tags: ManagedBy=rex' <<<"$out" && ! grep -q 'additional-resource-tags: ManagedBy=rex,' <<<"$out" || return 1
+  jq -n '{expose: {tags: "auto-delete=no,owner=team-a"}}' >"$f"; out="$(helm template dev1 "$c" -f "$lv" -f "$f" 2>&1)" || return 1
+  grep -qF 'additional-resource-tags: ManagedBy=rex,auto-delete=no,owner=team-a' <<<"$out" || return 1
+  for t in "aws:x=1" "a=1,Eks:b=2" "a" "a=1," "a b=1" "=1" "a=" "ManagedBy=x" "a=1,ManagedBy=x"; do
+    jq -n --arg t "$t" '{expose: {tags: $t}}' >"$f"; ! helm template dev1 "$c" -f "$lv" -f "$f" >/dev/null 2>&1 || return 1
+  done
+}
+if command -v helm >/dev/null; then
+  nlb_ok "$DIR/charts/rex-developer" || fail "the load balancer's tags annotation is not ManagedBy=rex plus expose.tags, or the schema accepts a reserved or malformed tag"
+  for e in 'templates/ssh-nlb.yaml|s/"ManagedBy=rex%s"/"ManagedBy=rex"/' 'templates/ssh-nlb.yaml|s/"ManagedBy=rex%s"/"ManagedBy=rex,auto-delete=no%s"/' 'templates/ssh-nlb.yaml|s/(printf ",%s" .Values.expose.tags)/(printf "%s" .Values.expose.tags)/' \
+      'values.schema.json|s/(\[Aa\]\[Ww\]\[Ss\]|\[Ee\]\[Kk\]\[Ss\])/([Aa][Ww][Ss])/' 'values.schema.json|s/(\^|,)((\[Aa\]/(^)(([Aa]/' 'values.schema.json|s/\^\$|\^(\[A-Za-z0-9_.:\/@+-\]{1,128}=/^$|^([A-Za-z0-9_.:\/@+-]{0,128}=/' \
+      'values.schema.json|s/\]{1,256})(,/]{0,256})(,/' 'values.schema.json|s/:|ManagedBy=)/:)/'; do
+    m="$(chart_copy "${e%%|*}" "${e#*|}")" || { fail "load balancer tags mutant $e is stale"; continue; }
+    ! nlb_ok "$m" || fail "load balancer tags mutant not caught: $e"
+  done
+fi
+[[ $rc == 0 ]] && echo "OK: EXTRA_TAGS defaults to auto-delete=no, can be replaced or emptied, is validated, and is the only source of tags on the roles, repository, gateway, associations, S3 Files resources, load balancer and volumes (through the StorageClass)"
+
+
+[[ $rc == 0 ]] && echo "OK: no old user name; image HOME and chart rex.home are both $image_home; login shells open in /workspace; /dev/shm 2Gi from pod.shm; kiro-cli installed and kept; Codex and Kiro CLI trust recorded; Kiro CLI saved on V3; Kiro CLI and OpenCode resume rules; earlier Playwright MCP entries removed from six CLIs, no MCP server in the image; skills, settings, shell, SSH and install prefixes kept on S3 Files; cargo install writable; annotations merged from values; bun, pnpm, uv, Maven and Gradle installs kept; gh pinned, its sign-in kept on S3 Files, git helper added once; pipx pinned and checked, its venvs kept on S3 Files, its caches local; @playwright/cli pinned and checked, the playwright-cli and playwright-trace skills installed for the six CLIs without touching a developer's own"
 exit $rc

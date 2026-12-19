@@ -18,13 +18,31 @@ s3files:
   accessPointId: ""
 
 # The pod's size. A sandbox is sized when it boots; changing it replaces the pod.
+# shm: the in-memory /dev/shm (terminal-browser and Chromium keep their frames there, about 15 MiB for each open browser).
+# It is memory, so it counts against pod.memory; keep it at most half of it (the scripts refuse more). A memory quantity in whole Mi or Gi.
 pod:
   cpu: "2"
   memory: 8Gi
+  shm: 2Gi
+
+# The pod's disks. A sandbox is sized when it boots, so changing any of these replaces the pod.
+# size: the guest's own disk (the pod's ephemeral-storage), shared by /data, the home folder, /tmp and the root file system.
+# cache and docker: block volumes of their own for /cache and the Docker sidecar's /var/lib/docker, deleted with the pod.
+# Whole numbers of Gi or Ti (Kubernetes quantities). storageClass is an EBS CSI class (ebs.csi.eks.amazonaws.com); scripts/setup.sh chooses it.
+disk:
+  size: 10Gi
+  cache: 20Gi
+  docker: 40Gi
+  storageClass: ""
 
 # The model each CLI starts on, by a name the platform's gateway serves.
 defaultModel: sonnet
 codexModel: gpt-5.6-terra
+
+# Web search for the six coding CLIs through the platform's search proxy (rex-platform webSearch.enabled). It sets
+# REX_SEARCH_URL in the pod; the entrypoint writes each CLI's entry from it. Off: the pod writes none.
+webSearch:
+  enabled: false
 
 # Annotations added to the developer's pod, as strings. The chart sets karpenter.sh/do-not-disrupt: "true";
 # the same key here replaces it. For a pod with no network at all:
@@ -40,3 +58,5 @@ expose:
   # Annotations added to the load balancer's Service, as strings. The chart sets the aws-load-balancer-scheme,
   # -nlb-target-type and -additional-resource-tags annotations and external-dns's hostname; the same key here replaces it.
   annotations: {}
+  # Tags the load balancer carries besides ManagedBy=rex: key=value pairs, comma separated. expose.sh passes EXTRA_TAGS from .env.
+  tags: ""

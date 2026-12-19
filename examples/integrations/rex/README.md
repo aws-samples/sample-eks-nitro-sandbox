@@ -2,7 +2,10 @@
 
 Before you start, review the [prerequisites and shared setup](../../README.md#prerequisites)
 on the home page, and run the [hello sandbox](../../getting-started/hello-sandbox/README.md)
-blueprint first so you have a cluster with the runtime classes. This blueprint builds on
+blueprint's step 1 so you have a cluster with the runtime classes, and do not run its clean up
+before you have finished with Rex, because that deletes the cluster. The home page's
+[Shared setup](../../README.md#shared-setup) has every command for the cluster and the installs
+below. This blueprint builds on
 [VS Code in the browser](../../agent-sandbox/ide/README.md) (a developer workspace as an
 agent-sandbox `Sandbox`), [Coding agents for developers](../../ai-agents/coding-agents-for-developers/README.md)
 (coding CLIs on Amazon Bedrock),
@@ -24,22 +27,18 @@ For this blueprint you also need:
   [Helm](https://helm.sh/docs/intro/install/) 4 or newer (this page was run with v4.2.4). The
   scripts also use the AWS CLI and `kubectl` from the home page. The scripts stop on Helm 3: the
   lifecycle relies on Helm 4's server-side apply.
-- The agent-sandbox controller, from the
-  [warm pool](../../getting-started/warm-pool/README.md) blueprint's step 1.
+- The agent-sandbox controller (v1.0.10): [Install agent-sandbox](../../README.md#install-agent-sandbox).
 - The Amazon EFS CSI driver add-on, 3.5.1 or newer, with a Pod Identity association for its
-  node service account, as the [S3 Files](../../storage/s3-files/README.md) blueprint sets up.
-  Auto Mode does not include it.
+  node service account. Auto Mode does not include it:
+  [Install the Amazon EFS CSI driver](../../README.md#install-the-amazon-efs-csi-driver).
 - The Kubernetes Gateway API CRDs v1.7.0 and [agentgateway](https://agentgateway.dev/) v1.8.1
   (its CRDs and its controller, in `agentgateway-system`), which give the cluster the
   GatewayClass `agentgateway`. Other blueprints may share them, so this blueprint does not
-  install or remove them: `setup.sh` checks for them first, and `clean.sh` leaves them. To
-  install them:
-
-  ```bash
-  kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
-  helm upgrade -i agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds --version v1.8.1 --namespace agentgateway-system --create-namespace
-  helm upgrade -i agentgateway oci://cr.agentgateway.dev/charts/agentgateway --version v1.8.1 --namespace agentgateway-system --wait
-  ```
+  install or remove them: `setup.sh` checks for them first, and `clean.sh` leaves them.
+  [Install Gateway API and agentgateway](../../README.md#install-gateway-api-and-agentgateway)
+  has the commands.
+- A `KUBE_CONTEXT` in `.env` when your kubeconfig has more than one context. The home page's
+  [Create the cluster](../../README.md#create-the-cluster) shows how to list the name.
 
 - Access in [Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html),
   in your Region, to the models in the gateway's [name table](#the-model-name-table): Claude
@@ -128,17 +127,21 @@ containers:
   `SSH_PUBLIC_KEY_FILE`, one per line, and refuses passwords, keyboard-interactive login and `root`.
 - **`dind`**: a Docker daemon, privileged inside the sandbox, on a Unix socket in a volume the
   `rex` container shares, with no TCP listener. The developer, in the `docker` group, uses it
-  with the ordinary `docker` CLI. Its data root is an `emptyDir`, so images and build cache last
-  until the pod stops.
+  with the ordinary `docker` CLI. Its data root, `/var/lib/docker`, is a block volume of its own
+  ([The pod's disks](#the-pods-disks)), so images and build cache last until the pod stops.
 
 Where the pod keeps what:
 
 | Path | Volume | What is there |
 |---|---|---|
 | `/workspace` | a static Amazon S3 Files volume (`Retain`), one access point per developer | The developer's projects, and under `/workspace/.home` each CLI's settings and session history. It outlives the pod and the Helm release. |
-| `/data` | local `emptyDir` | The live Rex state, the pod's machine ID and SSH host key ([next section](#rex-state-on-local-disk-saved-at-shutdown)). |
-| `/home/rex` (`HOME`) | local `emptyDir` | Generated configuration, with links into `/workspace/.home` for what must persist. |
-| `/cache`, `/tmp` | local `emptyDir` | The runtimes' caches and temporary directories: Go, `uv` and pip, Maven, Gradle, Cargo, npm, pnpm, Yarn, bun, mise. |
+| `/data` | local `emptyDir`, on the guest's disk | The live Rex state, the pod's machine ID and SSH host key ([Rex state on local disk](#rex-state-on-local-disk-saved-at-shutdown)). |
+| `/home/rex` (`HOME`) | local `emptyDir`, on the guest's disk | Generated configuration, with links into `/workspace/.home` for what must persist. |
+| `/tmp` | local `emptyDir`, on the guest's disk | Temporary files. |
+| `/cache` | an EBS volume of its own | The runtimes' caches: Go, `uv` and pip, Maven, Gradle, Cargo, npm, pnpm, Yarn, bun, mise. |
+| `/var/lib/docker` (the `dind` container) | an EBS volume of its own | Docker's images and build cache. |
+
+Sizes, and what each disk is for, are in [The pod's disks](#the-pods-disks).
 
 Playwright's browser is installed in the image, under `/opt/ms-playwright`. The cache variables are set in the image and kept for login shells by
 `/etc/profile.d/rex-pod.sh`, and Gradle's project cache and build directories go to `/cache` too
@@ -149,6 +152,102 @@ output by design, such as Maven's `target/`, `node_modules/` or a `uv` `.venv`.
 What the image has, from [`image/mise.toml`](image/mise.toml) (pipx is added by the [`Dockerfile`](image/Dockerfile)): Node.js with npm, pnpm and Yarn Classic (1.22.22, from the npm registry at an exact version), bun, Python with pip, `uv` and pipx (1.21.5), Java
 with Maven and Gradle, Go, and Rust with Cargo. Node.js 26 ships no Corepack, so pnpm and Yarn come from `image/mise.toml`. It has no .NET, Ruby or PHP (not installed, not tested). The sections below say where each tool puts its
 files and what survives a restart; [Dependencies on S3 Files](#dependencies-on-s3-files) has the measurements.
+
+### The pod's disks
+
+A sandbox's guest has one writable disk of its own, 10 GB when the pod asks for nothing, and every `emptyDir` is a folder on it. A
+`docker build` of this blueprint's own image needs about 18 GiB, so a pod with that one disk filled it, and a full disk stops the developer's
+shell and coding CLI as well. The pod therefore gives the two heavy folders disks of their own and sizes the guest's disk on purpose:
+
+| Folder | Where it lives (device in the guest) | Default size | Set by |
+|---|---|---|---|
+| `/data`, `/home/rex`, `/tmp`, and the root file system | the guest's own disk (`/dev/vdb2`, 9.9 GB shown by `df`) | 10Gi | `POD_DISK`, the container's `ephemeral-storage` |
+| `/cache` | an EBS volume of its own (`/dev/vdf`, 20 GB shown) | 20Gi | `POD_CACHE_DISK` |
+| `/var/lib/docker` (the `dind` container) | an EBS volume of its own (`/dev/vde`, 39.1 GB shown) | 40Gi | `POD_DOCKER_DISK` |
+| `/dev/shm` | memory | 2Gi | `POD_SHM`, counted in `POD_MEMORY` |
+| Docker's `/run`, the socket and its config | the guest's own disk | small | not set |
+| `/workspace` | Amazon S3 Files | no limit | not set |
+
+The two volumes are generic ephemeral volumes in the pod spec: Kubernetes makes the claims with the pod and deletes them, and their EBS
+volumes, when the pod goes. Nothing on any of these disks outlives a stop, a suspend or a replaced pod; only `/workspace` does. The volumes use an
+EBS `StorageClass` (EBS CSI, `gp3`, encrypted, `reclaimPolicy: Delete`, `WaitForFirstConsumer`). `setup.sh` uses `STORAGE_CLASS` from `.env`, or the one default class that
+fits and carries the tags below, or creates [`deploy/storage-class.yaml`](deploy/storage-class.yaml) (`rex-gp3`) when it is absent, and never changes a class that exists. Its volumes carry
+`ManagedBy=rex` and the pairs of `EXTRA_TAGS` (see [Tags](#tags)). `clean.sh` removes `rex-gp3` only while it carries the blueprint's label.
+
+**What the sandbox honors.** Each way of sizing a disk was tried on a pod:
+
+| Setting | Result in the guest |
+|---|---|
+| `emptyDir.sizeLimit` of 1Gi on a folder | Not enforced: `df` still shows the whole 9.9 GB disk, 2 GiB were written into the folder, and the pod kept running. The blueprint sets none, except `/dev/shm`, which is memory. |
+| `resources` `ephemeral-storage` (request 2Gi, limit 3Gi) | Sets the size of the guest's disk: `df` shows 2.9 GB. A limit of 30Gi, and a request of 30Gi on its own, each gave 29.9 GB. All `emptyDir`s share that one disk, so it is a size for the whole pod, not for a folder. Writing past it fails with `No space left on device`. |
+| A generic ephemeral volume (`gp3`) | A separate virtio disk (`/dev/vdd`, `/dev/vde`) of the size asked, formatted in the guest and mounted in place of an `emptyDir`. |
+
+So `ephemeral-storage` sizes the guest's disk for `/data`, the home folder, `/tmp` and the root file system, and the folders that can fill it
+get volumes of their own. The node's allocatable ephemeral storage, 71 GiB on the `m7i.xlarge` nodes of the test cluster, is what the scheduler counts the
+`POD_DISK` of every pod on the node against.
+
+Set the sizes in `.env` (whole numbers of `Gi` or `Ti`; the chart's schema and the scripts refuse anything else, such as `40GB` or `1.5Gi`). They are fixed when the pod boots, so
+a change replaces the pod: `./scripts/suspend.sh` then `./scripts/resume.sh`, as for [Pod size](#pod-size). A `helm upgrade` on a running pod changes the
+`Sandbox` only. A release started by an earlier version has no `StorageClass` recorded: run `./scripts/setup.sh` once, which is safe to run again.
+
+**What fills each disk.** On a pod with 21 more tools in `mise.toml`, the folders under `/cache` after `mise install` were `mise-data` (2.3 GB), `mise`
+(757 MB), `uv` (692 MB), `cargo-target` (234 MB), `pycache` (110 MB) and `cargo` (68 MB), about 4.2 GB, so 20Gi leaves room for several projects' dependencies.
+Docker's volume holds images and the build cache, the large one.
+
+**Building this blueprint's image in the pod.** A `docker build` of the whole image (every tool in `mise.toml`) in a developer's terminal, with the
+`dind` sidecar, finishes at the default sizes. Its disk use on `/var/lib/docker` rose steadily to 18.8 GB (17.9 GiB) at the end,
+with `docker system df` showing the image at 11.2 GB and the build cache at 11.2 GB (they share their layers), so the default 40Gi leaves about 2.2 times that. The build took about 18 minutes
+from an empty cache. A build after a change adds its new layers to the first build's image and cache, so
+prune first (`docker builder prune -af`). With a `POD_DOCKER_DISK` under about 20Gi a build of the whole image does not fit: build it on your
+own machine with `./scripts/build-image.sh`, which is the normal way, and use the pod for small images.
+
+**What stops one folder from starving the rest.** With `/var/lib/docker` full (`No space left on device`, `docker build` failing), `/cache`, `/tmp`, the home folder and `/data` were still
+writable and the Rex server and sshd still answered.
+
+**Usage, and what to do at 90%.**
+
+```bash
+df -h /cache /tmp /data /home/rex      # in a Rex pane or an SSH login
+docker system df                       # Docker's images and build cache
+```
+
+`/var/lib/docker` is inside the `dind` container, so `docker system df` is the view from the terminal. At 90%:
+`docker builder prune -af` and `docker image prune -a` for Docker, `mise prune` and `uv cache clean` for `/cache`.
+The guest's own disk (`/tmp`, the home folder) is cleared by deleting what the developer put there.
+
+### AWS and EKS tools
+
+The same file pins 21 tools for Kubernetes, GitOps, AWS, Terraform and CloudFormation, so a developer can use them without
+installing anything (x86_64 only for now): `kubectl`, `helm`, `kustomize`, `kubectx`, `kubens`, `kubelogin` (the
+[int128/kubelogin](https://github.com/int128/kubelogin) OIDC plugin, not the Azure one), `k9s`, `kubebuilder`, `argocd`, `flux`, `eksctl`,
+`aws-iam-authenticator`, the AWS CLI v2 (`aws --version` prints `aws-cli/2`; the `awscli` package on PyPI is the old v1 line) and the AWS SAM CLI (`sam`),
+`terraform`, `tflint`, `terraform-docs`, `pre-commit`, `cfn-lint`, `cfn` (the CloudFormation CLI) and `checkov`. The apt package
+`bind9-dnsutils` adds `dig` and `nslookup`.
+
+- **How they are pinned and checked.** Eighteen are native binaries or Python launchers that mise installs from a release at an exact version
+  (mise's `aqua` backend checks the checksum where the registry has one). Three come from PyPI, through mise's `pypi:` backend, the image's Python and `uv`:
+  `cfn-lint`, `cloudformation-cli` and `checkov`. They are pinned to an exact version, and nothing checks their package hashes: `checkov` has no Linux
+  x86-64 asset in the `aqua` registry, `cfn-lint` has only a PyPI backend, and `cloudformation-cli` is not in the mise registry. The image build stops
+  when `mise ls --missing` lists anything, prints the `kubectl`, `helm` and `terraform` versions, and stops if `aws` is not v2.
+- **No `tfenv`.** mise pins `terraform`, and `tfenv` would put a second `terraform` wrapper on `PATH`.
+- **`cfn` writes `rpdk.log`** into the folder you run it from, so run it from a folder you do not mind. On Python 3.15 it also prints `SyntaxWarning` lines on stderr.
+- **`kubectl`** supports a cluster within one minor version of its own. Change the pin in `mise.toml` for an older cluster.
+
+Where each tool keeps its state, measured on the running pod (each tool run in a new Rex session, then the files it wrote listed), and what comes back
+after `suspend.sh` and `resume.sh` or `stop.sh` and `start.sh`, which both replace the pod:
+
+| Tool | State | Where | After a new pod |
+|---|---|---|---|
+| `kubectl`, `kubectx`, `kubens`, `k9s`, `kubelogin` | kubeconfig | `~/.kube/config` | Gone: `~/.kube` is on the pod's local disk |
+| `aws`, `sam`, `eksctl` | profiles and the SSO cache | `~/.aws/` | Gone, for the same reason |
+| `helm` | repositories, registry login | `~/.config/helm/`, `~/.local/share/helm/` | Gone |
+| `helm` | chart and index cache | `/cache/xdg/helm/` (`XDG_CACHE_HOME`) | Gone (local disk) |
+| `terraform` | providers | `.terraform/` in the project folder; no plugin cache folder is set | Stays when the project is under `/workspace` |
+| `pre-commit` | hook environments | `/cache/xdg/pre-commit/` | Gone (local disk): the first run in a new pod fetches the hooks again |
+| `pip`, `uv` | wheels the PyPI tools' installs use | `/cache/pip`, `/cache/uv` | Gone |
+
+What stays is what [What persists and what does not](#what-persists-and-what-does-not) lists, and everything under `/workspace`. To keep a
+kubeconfig or an AWS profile across a suspend, put it under `/workspace` and point `KUBECONFIG` (or the AWS CLI's config-file setting) at it; nothing in the image does that.
 
 ### Rex state on local disk, saved at shutdown
 
@@ -254,6 +353,19 @@ the tools of the image, with nothing overridden:
 | `bun add lodash@4.17.21` into `/workspace` | 15 s with `BUN_INSTALL_CACHE_DIR=/cache/bun`, which the image sets. With the cache on S3 Files it fails with `EMLINK`, because bun hard-links from its cache into the project |
 | `yarn add lodash@4.17.21` into `/workspace` (Yarn Classic) | 32 s; cache in `/cache/yarn` (`YARN_CACHE_FOLDER`). With the default global folder under `~/.config` `yarn global add` fails (`ENOENT ... chmod`); the image points `YARN_GLOBAL_FOLDER` at `~/.local/lib` |
 | `pnpm add lodash@4.17.21` into `/workspace` | 10 s; the store is `/cache/pnpm-store` (`pnpm_config_store_dir`). `npm_config_store_dir` is ignored by pnpm 12 |
+
+**The bucket is versioned, and a lifecycle rule keeps the old versions from piling up.** S3 Files requires
+versioning on its bucket (Amazon S3 User Guide,
+[*Prerequisites for S3 Files*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-prereq-policies.html)),
+so the bucket cannot be unversioned, and every sync of a changed file adds a version. A deleted file leaves a
+delete marker. A home folder with a source tree or a few `mise` installs can reach hundreds of thousands of them.
+`setup.sh` therefore puts a lifecycle rule ([`deploy/s3f-lifecycle.json`](deploy/s3f-lifecycle.json)) on the
+bucket that expires noncurrent versions after 1 day, removes delete markers once no version is left behind them,
+and aborts incomplete multipart uploads after 1 day. Current files are never expired by it. S3 runs the rule
+asynchronously, so a version can stay a day or more past its time. The rule is the blueprint's own, on a bucket
+that carries `ManagedBy=rex`, and it goes with the bucket at clean up. Putting a rule replaces a bucket's whole
+lifecycle configuration, so `setup.sh` stops when the bucket already has rules other than its own. Old versions are not a backup: after a
+day, an overwritten or deleted file cannot be restored from the bucket.
 
 `mvn package` (7 s) and `gradle build` (20 s) of a one-dependency project worked with their caches and Gradle's build
 directory on local disk. The tools above put no cache directory of their own under `/workspace` (`uv` writes a `CACHEDIR.TAG` file in a venv).
@@ -453,7 +565,7 @@ GPT models the table maps to. A model that is not in the table is not in the pol
 association, and the pod does not mount a service account token
 (`automountServiceAccountToken: false`), so it has no `/var/run/secrets` and none of the
 `AWS_CONTAINER_*` variables through which EKS Pod Identity hands a role's credentials to a pod.
-The image has no `aws` command. `setup.sh` stops if `rex` has an association that is not the
+The image has the `aws` command, and the pod gives it no credentials. `setup.sh` stops if `rex` has an association that is not the
 blueprint's.
 
 Claude Code, OpenCode, Pi and Oh My Pi send a placeholder key (`ANTHROPIC_AUTH_TOKEN=not-a-key`
@@ -517,7 +629,7 @@ settings and sessions stay in `/workspace/.home/omp/agent` on S3 Files. On its f
 Pi asks whether to copy Claude Code's settings into its own, and that question would take the
 first keys typed into the pane, so the pod answers it: Oh My Pi reads its own settings only.
 
-**Kiro CLI** cannot use the gateway: Kiro CLI 3.10.2 has a model option and no base URL, endpoint
+**Kiro CLI** cannot use the gateway: Kiro CLI 3.12.1 has a model option and no base URL, endpoint
 or provider option. It uses the models Kiro serves to a Kiro account. It stays in the image for a
 developer who has a Kiro account. Its model access is Kiro's own: its requests go to Kiro, not to
 the gateway or to this account's Bedrock, and the blueprint's gateway, model names and IAM role do
@@ -581,7 +693,7 @@ Every coding CLI can drive a browser two ways, and the pod sets both up at every
   (about 300 MB) for Playwright and terminal-browser's own (about 330 MB). Its release tarball is pinned
   and checked against its SHA-256 and unpacked under `/opt/terminal-browser`; the installer script is not
   used. It passes frames to the pane through `/dev/shm`, about 15 MiB for each open browser, so the
-  chart mounts a 1 GiB in-memory `/dev/shm` in place of the container's 64 MiB one; that memory counts
+  chart mounts a 2 GiB in-memory `/dev/shm` (`POD_SHM`) in place of the container's 64 MiB one; that memory counts
   against the pod's. Telemetry is off (`TERMINAL_BROWSER_NO_TELEMETRY=1`). Chromium's own sandbox needs
   unprivileged user namespaces or a root-owned setuid helper, and the pod has neither: the sandbox's
   guest kernel allows no user namespaces, and the image has no setuid sandbox helper (`sudo` does not add one). The image
@@ -714,6 +826,96 @@ $ agent-browser snapshot -i
 - button "Go" [ref=e3]
 ```
 
+### Web search for the coding CLIs
+
+Out of the box, only two of the six CLIs can search the web, and both send the query to a service outside AWS: Oh My Pi
+to a search provider it picks, Kiro CLI to its own service. Claude Code's `WebSearch` is a tool that Anthropic's API runs
+on its side, which Amazon Bedrock does not, so in this pod it returns nothing. Codex has its search switched off in the
+config the pod writes. OpenCode asks for a search provider and an API key on first use. Pi has no search tool.
+
+With `WEB_SEARCH=on` (the default) the blueprint gives five of them one search that stays inside your account:
+
+```text
+coding CLI ──MCP over HTTP──▶ rex-search (agentgateway, ClusterIP) ──SigV4──▶ AgentCore gateway ──▶ Web Search connector
+ in the pod                   Pod Identity role: InvokeGateway on one gateway     AWS_IAM inbound
+```
+
+- **`rex-search` is a second agentgateway proxy**, apart from the model gateway `rex-gateway`. It is a `Gateway` in
+  [`charts/rex-platform/templates/websearch.yaml`](charts/rex-platform/templates/websearch.yaml) with its own service
+  account, a `ClusterIP` Service and an `AgentgatewayBackend` that forwards one MCP tool to the AgentCore gateway,
+  signing each request with the proxy's own EKS Pod Identity credentials. The pod holds no key and no AWS role, and the
+  model role `rex-bedrock` is not changed. Nothing is published outside the cluster.
+- **The AgentCore gateway** (`rex-web-search`, MCP, `AWS_IAM` inbound) has one target, the
+  [Web Search connector](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-target-connector-web-search-tool.html).
+  Its tool is `web-search___WebSearch`: a `query` of up to 200 characters, `maxResults` from 1 to 25, and optional filters.
+  `setup.sh` creates the gateway, its target and both roles, tags each `ManagedBy=rex` and with `EXTRA_TAGS` (see [Tags](#tags)), creates the
+  Pod Identity association before the proxy pod starts, and reuses what it finds only when it carries the tag.
+- **Two roles, each with one job.** The gateway's service role lets AgentCore call the search tool
+  ([`deploy/websearch-gateway-policy.json`](deploy/websearch-gateway-policy.json); its trust policy,
+  [`deploy/websearch-gateway-trust.json`](deploy/websearch-gateway-trust.json), names this account and its gateways).
+  The proxy's role may invoke the one gateway and nothing else
+  ([`deploy/websearch-proxy-policy.json`](deploy/websearch-proxy-policy.json)):
+
+  ```json
+  {"Effect": "Allow", "Action": "bedrock-agentcore:InvokeGateway",
+   "Resource": "arn:aws:bedrock-agentcore:<AWS_REGION>:<ACCOUNT_ID>:gateway/<GATEWAY_ID>"}
+  ```
+
+  The gateway role holds `bedrock-agentcore:InvokeGateway` on the account's gateways in the Region and
+  `bedrock-agentcore:InvokeWebSearch` on `arn:aws:bedrock-agentcore:<AWS_REGION>:aws:tool/web-search.v1`. Without
+  `InvokeWebSearch` the target is created and lists its tool, and only a call fails.
+
+What each CLI gets, written by [`image/rex-websearch.sh`](image/rex-websearch.sh) at every start. An entry the pod wrote is
+replaced only while it still points at a `rex-search` address, so a `websearch` entry of your own, a file that is not
+valid JSON, and a skill you edited stay as they are:
+
+| CLI | Route | Its own search |
+|---|---|---|
+| Claude Code | an MCP server `websearch` in `.claude.json` (user scope) | `WebSearch` is denied in `settings.json`, so the model does not reach for a tool that returns nothing |
+| Codex | `[mcp_servers.websearch]` in `config.toml`, between two marker lines | `web_search = false` stays |
+| OpenCode | a remote MCP server `websearch` in `opencode.json` | `"websearch": false`, so the tool that needs a provider key is not offered (a value you set stays) |
+| Oh My Pi | an MCP server `websearch` in its user-level `agent/mcp.json` | turned off in the pod's overlay, because it prefers its own search when both are on. It lists an MCP tool as a shell command, `mcp__websearch_web_search_websearch`, which it runs with `bash` |
+| Pi | no MCP client: the `web-search` skill and the `web-search "<query>"` command | none |
+| Kiro CLI | none | keeps its own `web_search`. It loads an MCP server, but its model did not offer the tool when both were present |
+
+The MCP tool costs about 400 tokens of every turn's context (an estimate, not a measurement); the Pi skill costs its
+description only.
+
+**Headless Claude Code needs the tool allowed.** In a terminal, Claude Code asks before it uses the `websearch` MCP
+tool. `claude -p` has nobody to ask, so it answers that the search "needs permission" and does not search. Allow the
+tool in the command, after the prompt:
+
+```bash
+claude -p "Use the websearch MCP tool to find the latest stable Kubernetes release and answer in one line." --allowedTools "mcp__websearch"
+```
+
+Pi searches without a flag.
+
+**Search results are text from the internet.** They go into the model's context like any web page, so a page can carry
+instructions meant for the model. The tool only returns snippets with their URLs and fetches nothing itself; the skill
+and the CLIs' answers should name the URL of what they rely on.
+
+**Who can call it.** `rex-search` has no client authentication: any pod that can reach the Service can run a search on
+your account. This blueprint ships no network policy; to limit which pods reach it, see the
+[network policy sample](../../isolation/network-policy/README.md). The default quota is 10 requests per second per
+Region for the account.
+
+**What it costs.** Per the [AgentCore pricing page](https://aws.amazon.com/bedrock/agentcore/pricing/), the first 5,000
+Web Search queries a month are free and later ones are $7.00 per 1,000, plus the gateway's tool-call charge. This blueprint
+has not measured a bill; an agent that loops can use queries fast.
+
+**Region.** The Web Search connector is available in `us-west-2`, `eu-central-1` and `ap-southeast-1`. In another Region
+`setup.sh` stops and tells you to set `WEB_SEARCH=off`, which creates nothing and writes no entries. Changing a running
+install to `off` removes the proxy at the next `setup.sh`, and the entries at the next pod start. The AgentCore gateway
+and roles stay until the last install's `clean.sh` run with `WEB_SEARCH=on` (see Clean up).
+
+```text
+$ web-search "kubernetes-sigs gateway-api latest release" 1
+- Releases · kubernetes-sigs/gateway-api
+  https://github.com/kubernetes-sigs/gateway-api/releases
+  [List Releases · kubernetes-sigs/gateway-api] davidjumani released this 29 Oct 18:19 - Immutable release. ...
+```
+
 ### The Sandbox lifecycle
 
 A developer's pod can be stopped, or suspended, and brought back. Both keep the workspace and
@@ -782,7 +984,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | [Amazon EFS CSI driver](https://github.com/kubernetes-sigs/aws-efs-csi-driver) add-on | 3.6.0 (3.5.1 or newer for S3 Files) |
 | Docker Engine, sidecar (`docker:dind`) | 29.9.2 |
 | Docker CLI and Buildx, in the image | 29.9.2, 0.39.1 |
-| Kiro CLI | 3.10.2 |
+| Kiro CLI | 3.12.1 |
 | [terminal-browser](https://github.com/zenbu-labs/terminal-browser) | 0.19.0 |
 | [@playwright/cli](https://www.npmjs.com/package/@playwright/cli) | 0.1.26 |
 | [agent-browser](https://github.com/vercel-labs/agent-browser) | 0.45.1 |
@@ -790,7 +992,7 @@ starts, and Rex resumes the coding CLIs in their panes.*
 | [agentgateway](https://agentgateway.dev/) CRDs and controller | v1.8.1 (on the cluster, reused as it is) |
 | Base image | `ubuntu:24.04` (24.04.5), pinned by digest, from the ECR Public mirror |
 
-The languages, build tools and coding CLIs are in [`image/mise.toml`](image/mise.toml); here is its `[tools]` table:
+The languages, build tools and coding CLIs are in [`image/mise.toml`](image/mise.toml); here is an excerpt of its `[tools]` table (the full file also pins `gh`):
 
 ```toml
 [tools]
@@ -820,6 +1022,30 @@ pi = "1.9.0"
 # Search tools the coding CLIs call
 ripgrep = "16.0.0"
 fd = "10.5.2"
+
+# AWS and EKS IaC tools: Kubernetes, GitOps, AWS, Terraform and CloudFormation (x86_64 only, for now)
+kubectl = "1.38.0"
+helm = "4.3.3"
+kustomize = "5.8.3"
+kubectx = "0.11.0"
+kubens = "0.11.0"
+kubelogin = "1.36.5"   # int128/kubelogin, the OIDC plugin (kubectl oidc-login)
+k9s = "0.60.0"
+kubebuilder = "4.16.0"
+argocd = "3.6.7"
+flux2 = "2.10.2"
+eksctl = "0.234.0"
+aws-iam-authenticator = "0.7.25"
+"aqua:aws/aws-cli" = "2.44.3"   # AWS CLI v2; the PyPI awscli package is the old v1 line
+"aqua:aws/aws-sam-cli" = "1.175.0"
+terraform = "1.17.3"   # tfenv is not installed: mise pins terraform
+tflint = "0.66.0"
+terraform-docs = "0.25.1"
+pre-commit = "4.7.0"   # a Python launcher
+# PyPI tools at an exact version, installed on the image's Python
+"pypi:cfn-lint" = "1.63.0"
+"pypi:cloudformation-cli" = "0.2.41"
+"pypi:checkov" = "3.4.15"
 ```
 
 ## Files
@@ -827,7 +1053,7 @@ fd = "10.5.2"
 | File | What it is |
 |---|---|
 | [`image/Dockerfile`](image/Dockerfile) | The developer's image: mise and every tool in `mise.toml`, Rex, sshd, Kiro CLI, the Docker CLI |
-| [`image/mise.toml`](image/mise.toml) | The mise version file: languages, build tools, Claude Code, Codex, OpenCode, Pi, Oh My Pi, Playwright |
+| [`image/mise.toml`](image/mise.toml) | The mise version file: languages, build tools, Claude Code, Codex, OpenCode, Pi, Oh My Pi, Playwright, the AWS and EKS tools |
 | [`image/init.lua`](image/init.lua) | Rex's resume rules, which bring each coding CLI back after a stop and start |
 | [`image/entrypoint.sh`](image/entrypoint.sh) | Restores the Rex state, points each CLI at the gateway, starts sshd and Rex, and saves the state on SIGTERM |
 | [`image/rex-pkgs.sh`](image/rex-pkgs.sh) | `/usr/local/bin/rex-pkgs`: lists the apt packages and mise tools a developer added, to hand to the admin |
@@ -835,16 +1061,20 @@ fd = "10.5.2"
 | [`image/claude-shim.sh`](image/claude-shim.sh), [`image/rex-trust.sh`](image/rex-trust.sh) | Record Claude Code's and Kiro CLI's trust for the folder they start in under `/workspace` before they start, and Codex's and Kiro CLI's for `/workspace` and its repositories at pod start |
 | [`image/opencode-resume.sh`](image/opencode-resume.sh) | Run by the OpenCode resume rule: waits until OpenCode lists a session for the folder, then runs `opencode --continue` |
 | [`image/rex-browser.sh`](image/rex-browser.sh), [`image/playwright-cli.sh`](image/playwright-cli.sh) | At pod start, remove the Playwright MCP entries an earlier image wrote and add the terminal-browser and Playwright skills to each coding CLI; `playwright-cli` is the command the Playwright skill uses |
+| [`image/rex-websearch.sh`](image/rex-websearch.sh), [`image/web-search.sh`](image/web-search.sh), [`image/websearch-skills/`](image/websearch-skills/web-search/skill-body.md) | At pod start, write each coding CLI's web search entry; `web-search` is the command the Pi skill uses |
 | [`image/agent-browser.sh`](image/agent-browser.sh) | `/usr/local/bin/agent-browser`: runs the pinned agent-browser binary on the image's headless shell, with its skill guides and no update check |
 | [`image/gradle/`](image/gradle/gradle.properties) | The pod's Gradle property and init script, which keep its project cache and build directories under `/cache`; the entrypoint adds them to your kept files |
 | [`charts/rex-platform/`](charts/rex-platform/values.yaml) | Once per namespace: the AI gateway (`templates/gateway.yaml`), its name table (`values.yaml`, `templates/models.yaml`) and the developers' service account |
 | [`charts/rex-developer/`](charts/rex-developer/values.yaml) | Once per developer: the `Sandbox`, the static S3 Files volume and its claim, the `authorized_keys` ConfigMap, the `ClusterIP` SSH Service, and the optional NLB Service |
-| [`charts/rex-developer/values.schema.json`](charts/rex-developer/values.schema.json) | What a developer's values may be: the name, the keys, `suspended`, `expose` |
+| [`charts/rex-developer/values.schema.json`](charts/rex-developer/values.schema.json) | What a developer's values may be: the name, the keys, `suspended`, the disk sizes, `expose` |
+| [`deploy/storage-class.yaml`](deploy/storage-class.yaml) | The blueprint's own EBS `StorageClass` for the pod's two volumes, created by `setup.sh` only when no default class fits |
+| `deploy/websearch-*.json` | The web search roles: the AgentCore gateway's trust and policy, and the search proxy's policy |
+| [`scripts/websearch.sh`](scripts/websearch.sh) | Creates and removes the AgentCore gateway, its Web Search target, both roles and the proxy's Pod Identity association |
 | [`deploy/bedrock-role-policy.json`](deploy/bedrock-role-policy.json) | What the gateway's role may do |
 | [`deploy/external-dns-policy.json`](deploy/external-dns-policy.json), [`deploy/external-dns-config.json`](deploy/external-dns-config.json) | Optional: the ExternalDNS role's policy, scoped to one hosted zone, and the add-on's configuration |
 | [`deploy/pod-ordinary.yaml`](deploy/pod-ordinary.yaml) | An ordinary pod on the same node, for the comparison in Step 3 |
 | [`deploy/namespace.yaml`](deploy/namespace.yaml), [`deploy/pod-identity-trust.json`](deploy/pod-identity-trust.json) | The namespace, and the trust policy of the gateway's role and of the ExternalDNS role |
-| `deploy/s3f-*.json` | The bucket, file system and synchronization policies for S3 Files |
+| `deploy/s3f-*.json` | The bucket, file system and synchronization policies for S3 Files, and the bucket's lifecycle rule (`s3f-lifecycle.json`) |
 | [`scripts/setup.sh`](scripts/setup.sh) | Creates the AWS side, installs `rex-platform` and starts the developer |
 | [`scripts/build-image.sh`](scripts/build-image.sh) | Builds the image from `image/` and pushes it to ECR |
 | [`scripts/stop.sh`](scripts/stop.sh), [`scripts/start.sh`](scripts/start.sh) | `helm uninstall` and `helm upgrade --install` of the developer's release |
@@ -868,12 +1098,27 @@ Every value has a default; copy [`.env.example`](.env.example) to `.env` to chan
 | `DEVELOPER` | `dev1` | The developer's name, and the name of their Helm release: the `Sandbox` is `rex-<DEVELOPER>`. Lower case letters, digits and dashes, starting with a letter, 22 characters at most; not `rex-platform` or `gateway`, and not ending in `-ssh`, `-ssh-public` or `-ssh-keys`. |
 | `SSH_PUBLIC_KEY_FILE` | `~/.ssh/id_ed25519.pub` | The public keys that may log in, one per line; the private keys stay on your devices |
 | `POD_CPU`, `POD_MEMORY` | `2`, `8Gi` | The pod's size ([Pod size](#pod-size)) |
+| `POD_SHM` | `2Gi` | The pod's in-memory `/dev/shm`, whole `Mi` or `Gi`, at most half of `POD_MEMORY` ([Pod size](#pod-size)) |
+| `POD_DISK`, `POD_CACHE_DISK`, `POD_DOCKER_DISK` | `10Gi`, `20Gi`, `40Gi` | The pod's disks, whole numbers of `Gi` or `Ti` ([The pod's disks](#the-pods-disks)) |
+| `STORAGE_CLASS` | unset | Optional: the EBS `StorageClass` of the two volumes. Unset: the one default class that fits, or the blueprint's own `rex-gp3`, and only one that carries `ManagedBy=rex` and the `EXTRA_TAGS` |
+| `EXTRA_TAGS` | `auto-delete=no` | Tags on every AWS resource the blueprint makes, next to the fixed `ManagedBy=rex`: comma-separated `key=value`. Your own list replaces the default; empty means none. See [Tags](#tags) |
 | `DEFAULT_MODEL` | `sonnet` | The model Claude Code, Pi, Oh My Pi and OpenCode start on: `opus`, `sonnet` or `haiku` |
 | `CODEX_MODEL` | `gpt-5.6-terra` | The model Codex starts on: a GPT name the gateway serves |
+| `WEB_SEARCH` | `on` | `on` makes the AgentCore web search and the search proxy ([Web search for the coding CLIs](#web-search-for-the-coding-clis)); `off` makes nothing |
 | `AWS_PROFILE`, `KUBE_CONTEXT` | unset | The AWS CLI profile and `kubectl` context the scripts use |
 | `SOURCE_RANGES`, `DOMAIN`, `HOSTED_ZONE_ID` | unset | Optional: who may reach the load balancer, and the zone its name goes in ([Optional: an address for Rex for iOS](#optional-an-address-for-rex-for-ios)) |
 | `EXTRA_VALUES_FILE` | unset | Optional: your own Helm values file, added before the generated one, so it cannot change what the scripts manage, such as `podAnnotations` or `expose.annotations` ([Network and annotations](#network-and-annotations)). A relative path is from this folder |
 | `S3F_BUCKET`, `S3F_ROLE`, `S3F_SG_NAME`, `ROLE_NAME`, `REPOSITORY`, `EDNS_ROLE` | `rex-s3f`, `rex-s3f-sync`, `rex-s3f-nfs`, `rex-bedrock`, `rex`, `rex-external-dns-<CLUSTER_NAME>` | The names of the AWS resources the blueprint creates |
+
+**IAM role names belong to the whole account, not to a cluster.** The blueprint's roles (`ROLE_NAME`,
+`S3F_ROLE`, and the two web search roles `rex-web-search-gw` and `rex-web-search-proxy`), its ECR
+repository, its S3 bucket (which carries the account and Region) and the AgentCore gateway
+`rex-web-search` are shared by every cluster in the account and Region. Run one Rex install per account and
+Region. A second cluster's `setup.sh` finds them marked `ManagedBy=rex`, reuses them, and its `clean.sh` then
+removes them from under the first. To run Rex on two clusters in one account, give the second its own
+`S3F_BUCKET`, `S3F_ROLE`, `S3F_SG_NAME`, `ROLE_NAME` and `REPOSITORY` in `.env`, and set `WEB_SEARCH=off`: the
+web search names are fixed. The external-dns role is the exception, since `EDNS_ROLE` already carries the cluster
+name. The Amazon EFS CSI driver roles on the home page also carry the cluster name.
 
 `setup.sh` and `start.sh` stop if `DEFAULT_MODEL` is not a Claude name or `CODEX_MODEL` is not a
 GPT name that the gateway's table serves. The chart's
@@ -914,6 +1159,18 @@ Then restart the pod, which boots a new sandbox at the new size:
 The workspace and the Rex sessions come back after the restart, as after any suspend and resume.
 `stop.sh` and `start.sh` apply it too. A `helm upgrade` on a running pod changes the `Sandbox`
 only, and the pod keeps its size until it is made again.
+
+`/dev/shm` is 2Gi by default (`POD_SHM`). Each open terminal-browser keeps about 15 MiB of frames there, and Chromium and
+Playwright use it too, so raise it for a developer who keeps many browsers open (`POD_SHM=4Gi`). It is memory: nothing is
+reserved until something is written. The size is enforced in the sandbox, so a write past `POD_SHM` fails with
+`No space left on device` (unlike the `emptyDir.sizeLimit` on a disk folder, which is not enforced:
+[The pod's disks](#the-pods-disks)). What is written counts against `POD_MEMORY`: a full
+`/dev/shm` takes that much memory from the processes, so with the default 8Gi a full one leaves 6Gi for everything else.
+When the pod runs out of memory the container is OOM-killed, and the files stay in `/dev/shm` until the pod is replaced,
+so the restarted container starts with that memory already used; remove the stale frames, or suspend and resume. Every
+script therefore refuses a `POD_SHM` above half of `POD_MEMORY`. A pod with `POD_MEMORY` under 4Gi needs a smaller
+`POD_SHM` too (`POD_MEMORY=2Gi` alone stops at the 2Gi default). It is fixed when the pod boots, so a change takes the
+same `suspend.sh` and `resume.sh` as the CPU and memory.
 
 ### The model name table
 
@@ -1008,6 +1265,15 @@ tool is missing, if the Oh My Pi or bun binary does not match the release's SHA-
 backend does not check a checksum, and its bun backend only compares GitHub's own digest; the Dockerfile's
 `OMP_SHA256_*` and `BUN_SHA256_*` arguments hold them), or if
 Rex's resume rules in `init.lua` have a mistake.
+
+The Dockerfile puts the steps that change least first (apt, Docker, the user, mise and terminal-browser), then
+`mise.toml` and the mise tools, then Playwright and agent-browser, and last Kiro CLI and Rex, and each `ARG` sits right above
+the step that reads it. Docker reruns a changed step and every step below it, so a Rex or Kiro CLI bump reruns only those
+two steps and the small ones after them, and a `mise.toml` edit does not download terminal-browser again. The mise tools
+install in three steps (languages, coding CLIs, the rest), so a failed download repeats one step. The image has no sshd host key:
+the package's keys are deleted in the apt step, and the entrypoint makes the pod's own key in the Rex state, which is the only
+key sshd uses. Every `curl` download retries up to five times. The Java install has no `jmods` folder and no `src.zip` (about 140 MB),
+so `jlink` and source lookup in an IDE do not work, and the `locales` package is not installed because the image uses `LANG=C.UTF-8`.
 
 ## Quick start
 
@@ -1371,8 +1637,14 @@ add-on's catalog entry recommends. Here is
 ```
 
 Fill in your zone, domain and a unique owner ID, then create the role, its association and the
-add-on (from this folder, with the values of your `.env`). `EDNS_ROLE` is the role's name, the
-one `clean.sh` looks for; its default is `rex-external-dns-<CLUSTER_NAME>`:
+add-on (from this folder, with the values of your `.env`). The block reads `CLUSTER_NAME`,
+`DOMAIN` and `HOSTED_ZONE_ID` from the environment, so load `.env` first: `set -a; source .env; set +a`
+(a plain `source` sets them without exporting them, and the block runs in a subshell that does not see them).
+`EDNS_ROLE` is the role's name, the one `clean.sh` looks for; its default is `rex-external-dns-<CLUSTER_NAME>`.
+
+```bash
+set -a; source .env; set +a
+```
 
 The block stops at the first failure. It leaves an existing role that lacks the `ManagedBy=rex`
 tag, and an existing association, alone. It runs in a subshell, so a stop does not close your
@@ -1382,6 +1654,10 @@ terminal:
 (
 set -euo pipefail
 EDNS_ROLE="${EDNS_ROLE:-rex-external-dns-$CLUSTER_NAME}"
+# The tags of every resource: ManagedBy=rex and your EXTRA_TAGS (auto-delete=no unless you set your own), in the two forms the CLI takes.
+EXTRA_TAGS="${EXTRA_TAGS-auto-delete=no}"
+MAP_TAGS="ManagedBy=rex${EXTRA_TAGS:+,$EXTRA_TAGS}"
+IAM_TAGS="$(printf '%s' "$MAP_TAGS" | tr ',' '\n' | sed 's/^\([^=]*\)=\(.*\)$/Key=\1,Value=\2/')"
 mkdir -p ../../../tmp/rex
 sed "s|<HOSTED_ZONE_ID>|${HOSTED_ZONE_ID##*/}|" deploy/external-dns-policy.json > ../../../tmp/rex/external-dns-policy.json
 sed -e "s|<DOMAIN>|$DOMAIN|" -e "s|<TXT_OWNER_ID>|rex-$CLUSTER_NAME|" deploy/external-dns-config.json > ../../../tmp/rex/external-dns-config.json
@@ -1389,7 +1665,7 @@ if MARK="$(aws iam get-role --role-name "$EDNS_ROLE" --query "Role.Tags[?Key=='M
   [ "$MARK" = rex ] || { echo "Role $EDNS_ROLE exists and is not tagged ManagedBy=rex; set EDNS_ROLE to another name." >&2; exit 1; }
 else
   aws iam create-role --role-name "$EDNS_ROLE" --assume-role-policy-document file://deploy/pod-identity-trust.json \
-    --tags Key=ManagedBy,Value=rex Key=auto-delete,Value=no
+    --tags $IAM_TAGS
 fi
 ASSOC="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --namespace external-dns \
   --service-account external-dns --query 'associations[0].associationId' --output text)"
@@ -1398,9 +1674,9 @@ aws iam put-role-policy --role-name "$EDNS_ROLE" --policy-name external-dns \
   --policy-document file://../../../tmp/rex/external-dns-policy.json
 aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace external-dns \
   --service-account external-dns --role-arn "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/$EDNS_ROLE" \
-  --tags ManagedBy=rex,auto-delete=no
+  --tags "$MAP_TAGS"
 aws eks create-addon --cluster-name "$CLUSTER_NAME" --addon-name external-dns --addon-version v0.24.0-eksbuild.2 \
-  --configuration-values file://../../../tmp/rex/external-dns-config.json --tags ManagedBy=rex,auto-delete=no
+  --configuration-values file://../../../tmp/rex/external-dns-config.json --tags "$MAP_TAGS"
 aws eks wait addon-active --cluster-name "$CLUSTER_NAME" --addon-name external-dns
 )
 ```
@@ -1454,6 +1730,12 @@ ExternalDNS would skip such a name without a word at its default log level.
 an address in `SOURCE_RANGES`, a key in the developer's list logs in as `rex` and any other key is
 refused; from an address that is not in `SOURCE_RANGES`, the connection does not open.
 
+**Check the path without a client.** Before you open Rex for iOS, three reads show the address is right. The
+load balancer's target group lists the pod as `healthy` (`aws elbv2 describe-target-health`, with the target group
+of the Service's load balancer). `getent hosts dev1.<DOMAIN>` returns the same addresses as the load balancer's DNS name.
+And the pod's log, `kubectl logs -n rex rex-dev1 -c rex`, shows the SSH host key (`SHA256:...`) to compare with the one your client shows on first connect.
+None of them opens an SSH session, which needs your key and an address in `SOURCE_RANGES`.
+
 `unexpose.sh` unsets `expose`, waits for the load balancer to go, and checks the zone until
 ExternalDNS has removed the records. It needs no key file: the release keeps its other values. It
 ends with:
@@ -1505,7 +1787,7 @@ it), and outbound ports other than 443.
 - **The first start on a new node takes about four minutes.** Auto Mode launches the node, and
   the node pulls the image, which is 5.07 GB unpacked and 2.20 GB compressed. On a node that
   already has it, the pod is Ready in less than half a minute.
-- **Caches start empty after each start.** `/cache` is an `emptyDir`, so the first build after a
+- **Caches start empty after each start.** `/cache` is a volume that goes with the pod, so the first build after a
   start downloads its dependencies again. The workspace and each CLI's configuration and history
   are on S3 Files and carry over.
 - **A stop that is not graceful loses the Rex changes since the start.** The pod saves the Rex
@@ -1568,6 +1850,37 @@ start with a letter. A developer named, for example, `1dev` needs a new name; wi
 `stop.sh` run, set the new `DEVELOPER` and run `setup.sh`, which gives the new name a new access
 point (move the files across from a pod that mounts both, or keep the old name's access point).
 
+## Tags
+
+Every AWS resource the blueprint makes carries `ManagedBy=rex`, which is fixed, and the pairs in `EXTRA_TAGS` in `.env`. That is the
+IAM roles, the ECR repository, the AgentCore gateway, the Pod Identity associations, the S3 Files bucket, file system, access points
+and security group, the optional load balancer, and the pod's two EBS volumes. The default is `EXTRA_TAGS=auto-delete=no`. That
+default is a rule of the maintainers' own accounts, not something AWS or this blueprint needs: set your organization's tags
+instead, as comma-separated `key=value` pairs, or set `EXTRA_TAGS=` for none.
+
+```bash
+EXTRA_TAGS=owner=team-a,cost-center=42
+```
+
+`setup.sh` stops on a pair that is not `key=value`, a key that starts with `aws:` or `eks:` (AWS reserves them), `ManagedBy`, or a key
+that appears twice, an empty value, or more than 20 pairs (a resource holds 50 tags, and AWS and the driver add some). Keys and values
+hold letters, digits and `_ . : / @ + -` only, so no spaces.
+
+**The EBS volumes.** The EBS CSI driver creates them, not the blueprint, so the tags come from the StorageClass: one
+`tagSpecification_N` parameter per tag. A StorageClass is used only when it carries `ManagedBy=rex` and every pair of `EXTRA_TAGS`.
+A default class that lacks them does not fit, and `setup.sh` creates `rex-gp3` with them instead and says so. A `STORAGE_CLASS`
+you name that lacks them stops `setup.sh`, and says which. An existing `rex-gp3` that the blueprint marked but whose tags differ from
+`EXTRA_TAGS` also stops it, with the command to delete it: class parameters cannot be edited and the blueprint never changes a class.
+The blueprint needs no EC2 permission for this. Two things to know:
+
+- The cluster's IAM role must allow the tags. For tags that do not start with `eks:`, Auto Mode needs the permission described in
+  the Amazon EKS User Guide, [*Amazon EKS Auto Mode cluster IAM role*](https://docs.aws.amazon.com/eks/latest/userguide/auto-cluster-iam-role.html)
+  (section *Custom AWS tags for EKS Auto resources*). On the test cluster it already did. Without it the expected result is a volume claim that stays `Pending` (not run).
+- A pod that started before you changed the tags keeps its volumes' old tags. The next start (`stop.sh`, `start.sh`) makes new volumes
+  with the new ones. See [*Create a storage class*](https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html) in the same guide.
+
+Resources that exist already keep the tags they were made with: the scripts tag at creation and do not change them later.
+
 ## Clean up
 
 The commands use the values in `.env`, or the defaults. `clean.sh` unsets the optional address
@@ -1589,6 +1902,24 @@ When it could not remove or check something, it says what with a `SKIPPED:` line
 `Clean up is incomplete: see the SKIPPED lines above.` and exits non-zero. A volume that carries
 the blueprint's mark and a claim in the namespace but belongs to no release is one of those: it
 is reported, not deleted.
+
+**Account-wide resources.** Some names are one per account, not one per namespace: the Bedrock role `rex-bedrock`, the web
+search gateway `rex-web-search` and its roles, the ECR repository `rex`, and the S3 Files file system, bucket and role. Every
+install in the account shares them, so `clean.sh` for one namespace or developer removes them only when no other install uses
+them. It counts another install when a namespace other than yours carries `app.kubernetes.io/part-of=rex`, or when another
+namespace has a Pod Identity association for `rex-gateway` or `rex-search`; a lookup that fails counts as in use. Then each of
+them gets a `SKIPPED:` line that says what it found, the rest of your install is still removed, and the script exits non-zero.
+The last install to be cleaned removes them. It looks at the cluster in `.env` only: another cluster of the same account that
+uses these names is not visible to it. With `WEB_SEARCH=off`, `clean.sh` does not touch the web search gateway or roles at
+all; to remove an earlier web search of the last install, set `WEB_SEARCH=on` for that run.
+
+`clean.sh` empties the bucket's versions and delete markers, 1000 at a time, until the listing is empty, and then
+deletes the bucket. A large bucket takes several minutes: an earlier version of `clean.sh`, which stopped after 25,000 entries a run, took 3 minutes for each run and seven runs for one developer's bucket. If it has not finished after
+30 minutes (`S3F_EMPTY_SECONDS`), it prints a `SKIPPED:` line, exits non-zero and leaves the bucket; run `clean.sh` again.
+
+The web search part is removed in order: the gateway's target, then the gateway once it has no target, the proxy's Pod Identity
+association, and last the two roles. Each is removed only when it carries `ManagedBy=rex`; one that does not, or a lookup that
+fails, is reported as `SKIPPED:` and makes the clean up exit non-zero.
 
 agent-sandbox, the Amazon EFS CSI driver, the Gateway API CRDs and agentgateway stay installed,
 because other blueprints share them. To remove agentgateway and the Gateway API CRDs when nothing

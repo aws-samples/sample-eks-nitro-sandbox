@@ -12,6 +12,42 @@ say() { printf '\n== %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 skip() { printf 'SKIPPED: %s\n' "$*" >&2; }
 
+# EXTRA_TAGS (.env): comma-separated key=value pairs that go on every AWS resource the blueprint makes, next to the fixed
+# ManagedBy=rex. Unset gives the default below; set empty for none. The default is the maintainers' own account rule, not a
+# requirement of AWS or of the blueprint: replace it with your organization's tags. A key (up to 128) or value (up to 256) is
+# letters, digits and _ . : / @ + - (no space, comma or =); a key may not start with aws: or eks: (AWS reserves them), be
+# ManagedBy, or repeat; a value is not empty; at most 20 pairs.
+# shortcut: no spaces in a tag, because the CLI shorthand and the StorageClass parameters take one unquoted word; upgrade when a reader needs them.
+EXTRA_TAGS_DEFAULT=auto-delete=no
+# build_tags: checks EXTRA_TAGS and builds the forms each service takes: TAG_PAIRS (k=v, ManagedBy first), TAGS_IAM and
+# TAGS_S3F (arrays of arguments for --tags), TAGS_MAP (ManagedBy=rex,k=v), TAGS_EXTRA (the extra pairs only, comma separated),
+# TAGS_BUCKET and TAGS_EC2 (the lists inside --tagging TagSet=[...] and --tag-specifications).
+build_tags() {
+  local item k v lower seen=" " items
+  TAG_PAIRS=("ManagedBy=$SAMPLE") TAGS_EXTRA=""
+  TAGS_IAM=("Key=ManagedBy,Value=$SAMPLE") TAGS_S3F=("key=ManagedBy,value=$SAMPLE")
+  TAGS_MAP="ManagedBy=$SAMPLE" TAGS_BUCKET="{Key=ManagedBy,Value=$SAMPLE}" TAGS_EC2="{Key=ManagedBy,Value=$SAMPLE}"
+  [[ -n "$EXTRA_TAGS" ]] || return 0
+  [[ "$EXTRA_TAGS" != ,* && "$EXTRA_TAGS" != *, && "$EXTRA_TAGS" != *,,* ]] || die "EXTRA_TAGS '$EXTRA_TAGS' has an empty entry; use key=value,key=value"
+  [[ "$EXTRA_TAGS" != *$'\n'* ]] || die "EXTRA_TAGS must be on one line"
+  IFS=, read -r -a items <<<"$EXTRA_TAGS"   # an array, so a * in a value is never expanded to file names
+  (( ${#items[@]} <= 20 )) || die "EXTRA_TAGS has ${#items[@]} pairs; at most 20 (a resource holds 50 tags, and AWS and the driver add some)"
+  for item in "${items[@]}"; do
+    [[ "$item" =~ ^([A-Za-z0-9_.:/@+-]{1,128})=([A-Za-z0-9_.:/@+-]{1,256})$ ]] ||
+      die "EXTRA_TAGS entry '$item' is not key=value (letters, digits and _ . : / @ + - only; key up to 128, value up to 256 characters)"
+    k="${BASH_REMATCH[1]}" v="${BASH_REMATCH[2]}"
+    lower="$(printf '%s' "$k" | tr '[:upper:]' '[:lower:]')"
+    [[ "$lower" != aws:* && "$lower" != eks:* ]] || die "EXTRA_TAGS key '$k' starts with aws: or eks:, which AWS reserves"
+    [[ "$k" != "ManagedBy" ]] || die "EXTRA_TAGS may not set ManagedBy: the blueprint fixes it to $SAMPLE"
+    [[ "$seen" != *" $k "* ]] || die "EXTRA_TAGS repeats the key '$k'"
+    seen+="$k "
+    TAG_PAIRS+=("$k=$v") TAGS_IAM+=("Key=$k,Value=$v") TAGS_S3F+=("key=$k,value=$v")
+    TAGS_MAP+=",$k=$v" TAGS_EXTRA+="${TAGS_EXTRA:+,}$k=$v" TAGS_BUCKET+=",{Key=$k,Value=$v}" TAGS_EC2+=",{Key=$k,Value=$v}"
+  done
+}
+# A memory quantity in whole Mi or Gi, in Mi. 10# keeps a leading zero from being read as octal.
+to_mi() { local n="${1%[MG]i}"; if [[ "$1" == *Gi ]]; then echo $((10#$n * 1024)); else echo $((10#$n)); fi; }
+
 load_env() {
   # A DEVELOPER given on the command line (DEVELOPER=dev2 ./scripts/setup.sh, or clean.sh for each exposed
   # developer) wins over the one in .env.
@@ -20,8 +56,11 @@ load_env() {
   [[ -z "$caller_developer" ]] || DEVELOPER="$caller_developer"
   : "${CLUSTER_NAME:=sandbox-demo}" "${AWS_REGION:=us-west-2}" "${NAMESPACE:=rex}" "${DEVELOPER:=dev1}"
   : "${DEFAULT_MODEL:=sonnet}" "${CODEX_MODEL:=gpt-5.6-terra}"
-  : "${POD_CPU:=2}" "${POD_MEMORY:=8Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
-  : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}" "${EDNS_ROLE:=rex-external-dns-$CLUSTER_NAME}"
+  : "${POD_DISK:=10Gi}" "${POD_CACHE_DISK:=20Gi}" "${POD_DOCKER_DISK:=40Gi}"
+  : "${POD_CPU:=2}" "${POD_MEMORY:=8Gi}" "${POD_SHM:=2Gi}" "${SSH_PUBLIC_KEY_FILE:=$HOME/.ssh/id_ed25519.pub}"
+  : "${EXTRA_TAGS=$EXTRA_TAGS_DEFAULT}"
+  : "${ROLE_NAME:=rex-bedrock}" "${REPOSITORY:=rex}" "${EDNS_ROLE:=rex-external-dns-$CLUSTER_NAME}" "${WEB_SEARCH:=on}"
+  [[ "$WEB_SEARCH" =~ ^(on|off)$ ]] || die "WEB_SEARCH '$WEB_SEARCH' is not on or off"
   [[ -z "${MODEL_ID:-}" ]] ||
     die "MODEL_ID is no longer used: the gateway maps model names (charts/rex-platform/values.yaml); set DEFAULT_MODEL to opus, sonnet or haiku"
   # The same rule as the developer chart's schema, so a bad name stops before anything is created.
@@ -42,6 +81,17 @@ load_env() {
   [[ "$CODEX_MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "CODEX_MODEL '$CODEX_MODEL' is not a model name, such as gpt-5.6-terra"
   [[ "$POD_CPU" =~ ^[0-9]+(m|\.[0-9]+)?$ ]] || die "POD_CPU '$POD_CPU' is not a CPU quantity such as 4 or 2500m"
   [[ "$POD_MEMORY" =~ ^[0-9]+(Mi|Gi)$ ]] || die "POD_MEMORY '$POD_MEMORY' is not a memory quantity such as 8Gi"
+  # /dev/shm is memory: the same rule as the chart's schema, and at most half of the pod's memory, which it is counted in
+  # (a full one left more than that would leave the processes too little, and the container is OOM-killed).
+  [[ "$POD_SHM" =~ ^[1-9][0-9]{0,6}(Mi|Gi)$ ]] || die "POD_SHM '$POD_SHM' is not a size in whole Mi or Gi, such as 2Gi"
+  (( $(to_mi "$POD_SHM") * 2 <= $(to_mi "$POD_MEMORY") )) ||
+    die "POD_SHM '$POD_SHM' is more than half of POD_MEMORY '$POD_MEMORY'; /dev/shm is memory, and a full one would leave the processes too little"
+  # The same rule as the chart's schema: whole numbers of Gi or Ti.
+  local disk
+  for disk in POD_DISK POD_CACHE_DISK POD_DOCKER_DISK; do
+    [[ "${!disk}" =~ ^[1-9][0-9]*(Gi|Ti)$ ]] || die "$disk '${!disk}' is not a size in whole Gi or Ti, such as 40Gi"
+  done
+  build_tags
   export CLUSTER_NAME AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION" NAMESPACE DEVELOPER
   SANDBOX="rex-$DEVELOPER"; PV="rex-$NAMESPACE-$DEVELOPER"
   # The blueprint's gateway: its Gateway, and the Deployment, Service and ServiceAccount the controller
@@ -135,11 +185,73 @@ aws_exists() {
 # require_mark <what> <value of the ManagedBy tag>: only a resource this blueprint marked is touched.
 require_mark() { [[ "$2" == "$SAMPLE" ]] || die "$1 exists and is not marked ManagedBy=$SAMPLE; not touching it"; }
 
+# The EBS StorageClass of /cache and /var/lib/docker (a generic ephemeral volume per folder). A StorageClass is
+# chosen, never changed: STORAGE_CLASS from .env, else the one default class that fits, else the blueprint's own
+# (deploy/storage-class.yaml, rendered with EXTRA_TAGS), created with kubectl create only when absent. "Fits": EBS CSI,
+# gp3, encrypted, reclaimPolicy Delete (the volume goes with the pod), WaitForFirstConsumer (it is made in the pod's
+# zone), and a tagSpecification_N parameter for ManagedBy=rex and for each pair of EXTRA_TAGS, because the driver, not
+# this blueprint, writes the tags on the volumes. The blueprint's own class must carry exactly those tags.
+EBS_PROVISIONER=ebs.csi.eks.amazonaws.com
+OWN_STORAGE_CLASS=rex-gp3
+class_tags_jq() {  # a jq filter for one class, true when it carries every tag of $req (and no other when $exact)
+  echo '([.parameters // {} | to_entries[] | select(.key | test("^tagSpecification_[0-9]+$")) | .value]) as $t
+    | all($req[]; . as $r | any($t[]; . == $r)) and (if $exact then ($t | sort) == ($req | sort) else true end)'
+}
+# storage_class_manifest: deploy/storage-class.yaml with one tagSpecification_N line per pair of EXTRA_TAGS.
+storage_class_manifest() {
+  local line i=2 p
+  while IFS= read -r line; do
+    if [[ "$line" == *"# <EXTRA_TAG_SPECS>"* ]]; then
+      if (( ${#TAG_PAIRS[@]} > 1 )); then
+        for p in "${TAG_PAIRS[@]:1}"; do printf '  tagSpecification_%d: "%s"\n' "$i" "$p"; i=$((i + 1)); done
+      fi
+    else
+      printf '%s\n' "$line"
+    fi
+  done <"$SAMPLE_DIR/deploy/storage-class.yaml"
+}
+choose_storage_class() {
+  local all fits pick n req tags_ok missing
+  all="$(kc get storageclass -o json)" || die "could not list the StorageClasses"
+  req="$(printf '%s\n' "${TAG_PAIRS[@]}" | jq -R . | jq -sc .)"
+  tags_ok="$(class_tags_jq)"
+  fits='select(.provisioner==$p and .reclaimPolicy=="Delete" and .volumeBindingMode=="WaitForFirstConsumer" and ((.parameters.type // "gp3")=="gp3") and (.parameters.encrypted=="true"))'
+  if [[ -n "${STORAGE_CLASS:-}" ]]; then
+    pick="$(jq -r --arg p "$EBS_PROVISIONER" --arg n "$STORAGE_CLASS" ".items[] | select(.metadata.name==\$n) | $fits | .metadata.name" <<<"$all")"
+    [[ -n "$pick" ]] || die "STORAGE_CLASS $STORAGE_CLASS is not a StorageClass that fits: provisioner $EBS_PROVISIONER, gp3, encrypted, reclaimPolicy Delete, WaitForFirstConsumer"
+    missing="$(jq -r --argjson req "$req" --arg n "$pick" '.items[] | select(.metadata.name==$n) | ([.parameters // {} | to_entries[] | select(.key | test("^tagSpecification_[0-9]+$")) | .value]) as $t
+      | [$req[] | select(. as $r | any($t[]; . == $r) | not)] | join(" ")' <<<"$all")"
+    [[ -z "$missing" ]] || die "STORAGE_CLASS $pick does not carry the tags $missing (a tagSpecification_N parameter for each). The volumes would not be marked, and a class is never changed here. Add them to a class of your own, or set EXTRA_TAGS in .env to the tags it carries"
+  else
+    pick="$(jq -r --arg p "$EBS_PROVISIONER" --argjson req "$req" --argjson exact false "
+      .items[] | select(.metadata.annotations[\"storageclass.kubernetes.io/is-default-class\"]==\"true\") | $fits | select($tags_ok) | .metadata.name" <<<"$all")"
+    n="$(grep -c . <<<"$pick" || true)"
+    if [[ "$n" != 1 ]]; then
+      pick="$OWN_STORAGE_CLASS"
+      if [[ "$(jq -r --arg n "$pick" '.items[] | select(.metadata.name==$n) | .metadata.labels["app.kubernetes.io/managed-by"] // "NONE"' <<<"$all")" == "" ]]; then
+        storage_class_manifest | kc create -f - >/dev/null || die "could not create storageclass/$pick"
+        echo "  no single default StorageClass fits and carries the tags ${TAG_PAIRS[*]}; created the blueprint's own storageclass/$pick"
+      else
+        [[ "$(jq -r --arg n "$pick" '.items[] | select(.metadata.name==$n) | .metadata.labels["app.kubernetes.io/managed-by"]' <<<"$all")" == "$SAMPLE" ]] ||
+          die "storageclass/$pick exists and is not marked app.kubernetes.io/managed-by=$SAMPLE; not using it. Set STORAGE_CLASS in .env"
+        [[ -n "$(jq -r --arg p "$EBS_PROVISIONER" --arg n "$pick" ".items[] | select(.metadata.name==\$n) | $fits | .metadata.name" <<<"$all")" ]] ||
+          die "storageclass/$pick is marked as the blueprint's but no longer fits (EBS CSI, gp3, encrypted, reclaimPolicy Delete, WaitForFirstConsumer); it is never changed here. Delete it, or set STORAGE_CLASS in .env"
+        [[ -n "$(jq -r --arg n "$pick" --argjson req "$req" --argjson exact true ".items[] | select(.metadata.name==\$n) | select($tags_ok) | .metadata.name" <<<"$all")" ]] ||
+          die "storageclass/$pick is marked as the blueprint's but its tags are not ${TAG_PAIRS[*]} (the ones in .env). Class parameters cannot be edited and it is never changed here: delete it with kubectl --context $KUBE_CONTEXT delete storageclass $pick, then run this again"
+        echo "  reusing the blueprint's own storageclass/$pick"
+      fi
+    else
+      echo "  using the cluster's default storageclass/$pick (it fits and carries the tags ${TAG_PAIRS[*]}); creating no class"
+    fi
+  fi
+  state_put STORAGE_CLASS "$pick"
+}
+
 # Render a file from deploy/ with the run's values (the IAM documents, the namespace, the optional NLB).
 render() {
   sed -e "s|<NAMESPACE>|$NAMESPACE|g" -e "s|<AWS_REGION>|$AWS_REGION|g" -e "s|<DEVELOPER>|$DEVELOPER|g" \
       -e "s|<ACCOUNT_ID>|${ACCOUNT_ID:-}|g" -e "s|<DEFAULT_MODEL>|$DEFAULT_MODEL|g" -e "s|<CODEX_MODEL>|$CODEX_MODEL|g" \
-      -e "s|<GATEWAY_URL>|$GATEWAY_URL|g" \
+      -e "s|<GATEWAY_URL>|$GATEWAY_URL|g" -e "s|<WS_GATEWAY_ARN>|${WS_GATEWAY_ARN:-}|g" \
       -e "s|<CPU>|$POD_CPU|g" -e "s|<MEMORY>|$POD_MEMORY|g" -e "s|<IMAGE>|${IMAGE:-}|g" \
       -e "s|<S3F_FS_ID>|${S3F_FS_ID:-}|g" -e "s|<S3F_AP_ID>|${S3F_AP_ID:-}|g" "$1"
 }
@@ -235,6 +347,29 @@ ns_label() {
   printf '%s\n' "${out:-NONE}"
 }
 
+# shared_use: the role rex-bedrock, the AgentCore gateway and the web search roles, the ECR repository and the S3 Files file
+# system, bucket and role have one name per account, not one per namespace. Sets SHARED_WHY to what still uses them outside
+# NAMESPACE, or to "" when nothing does. A lookup that fails counts as "in use": it is never "none".
+# shortcut: another cluster of the same account that uses these names is not visible from here; upgrade when installs span clusters.
+shared_use() {
+  local nss assoc found=""
+  SHARED_WHY=""
+  if ! nss="$(kc get namespace -l "app.kubernetes.io/part-of=$SAMPLE" -o json | jq -r --arg ns "$NAMESPACE" '[.items[].metadata.name | select(. != $ns)] | join(" ")')"; then
+    SHARED_WHY="the namespaces of the other installs could not be listed"; return 0
+  fi
+  [[ -z "$nss" ]] || found+=" namespace(s) $nss (labelled app.kubernetes.io/part-of=$SAMPLE)"
+  # A namespace whose label is gone still shows in its Pod Identity associations of the gateway and the search proxy.
+  # The API takes a service account only together with a namespace, so every association of the cluster is listed and filtered here.
+  if ! assoc="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER_NAME" --output json |
+      jq -r --arg ns "$NAMESPACE" --arg g "$GATEWAY" '[.associations[] | select(.namespace != $ns and (.serviceAccount == $g or .serviceAccount == "rex-search"))
+        | "\(.serviceAccount) in \(.namespace)"] | join(", ")')"; then
+    SHARED_WHY="the Pod Identity associations of the cluster could not be listed"; return 0
+  fi
+  [[ -z "$assoc" ]] || found+="${found:+;} a Pod Identity association of $assoc"
+  [[ -z "$found" ]] || SHARED_WHY="another install still uses it:${found}"
+  return 0
+}
+
 # kc_present <kubectl get args>: 0 when the object exists, 1 when kubectl succeeds and finds nothing.
 kc_present() {
   local out
@@ -302,7 +437,8 @@ release_present() {
 # values for start, suspend, resume, expose and unexpose. Public keys come from SSH_PUBLIC_KEY_FILE, one per line.
 # expose.sh records the exposed domain and source ranges in the state file; unexpose.sh empties them.
 write_values() {
-  local img ap dom rng
+  local img ap dom rng sc
+  sc="$(state_get STORAGE_CLASS)"; [[ -n "$sc" ]] || die "no StorageClass recorded; run setup.sh first"
   img="${IMAGE:-$(state_get IMAGE)}"; [[ -n "$img" ]] || die "no image recorded; run setup.sh first"
   # The expose values come from the state file. When it has no record of them at all for this developer
   # (another checkout, or a deleted state file) and the release exists, the release's own values are
@@ -326,13 +462,14 @@ write_values() {
   [[ -s "$SSH_PUBLIC_KEY_FILE" ]] || die "no SSH public key at $SSH_PUBLIC_KEY_FILE; set SSH_PUBLIC_KEY_FILE in .env"
   VALUES_FILE="$TMP_DIR/values-$DEVELOPER.json"
   jq -n --arg name "$DEVELOPER" --arg image "$img" --arg fs "$(state_get S3F_FS_ID)" --arg ap "$ap" \
-    --arg cpu "$POD_CPU" --arg mem "$POD_MEMORY" --arg dm "$DEFAULT_MODEL" --arg cm "$CODEX_MODEL" \
-    --arg dom "$dom" --arg rng "$rng" \
+    --arg cpu "$POD_CPU" --arg mem "$POD_MEMORY" --arg shm "$POD_SHM" --arg dsk "$POD_DISK" --arg cdsk "$POD_CACHE_DISK" --arg ddsk "$POD_DOCKER_DISK" --arg sc "$sc" --arg dm "$DEFAULT_MODEL" --arg cm "$CODEX_MODEL" \
+    --arg dom "$dom" --arg rng "$rng" --arg tags "$TAGS_EXTRA" --argjson ws "$([[ "$WEB_SEARCH" == on ]] && echo true || echo false)" \
     --argjson susp "$1" --rawfile keys "$SSH_PUBLIC_KEY_FILE" '
-    {name: $name, image: $image, suspended: $susp, defaultModel: $dm, codexModel: $cm,
-     expose: (if $dom == "" then {enabled: false} else {enabled: true, domain: $dom, sourceRanges: ($rng | split(","))} end),
+    {name: $name, image: $image, suspended: $susp, defaultModel: $dm, codexModel: $cm, webSearch: {enabled: $ws},
+     expose: (if $dom == "" then {enabled: false} else {enabled: true, domain: $dom, sourceRanges: ($rng | split(",")), tags: $tags} end),
      sshKeys: ($keys | split("\n") | map(select(length > 0))),
-     s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem}}' >"$VALUES_FILE"
+     s3files: {fileSystemId: $fs, accessPointId: $ap}, pod: {cpu: $cpu, memory: $mem, shm: $shm},
+     disk: {size: $dsk, cache: $cdsk, docker: $ddsk, storageClass: $sc}}' >"$VALUES_FILE"
   # EXTRA_VALUES_FILE (optional, in .env): your own Helm values file, such as podAnnotations or
   # expose.annotations. It comes BEFORE the generated file, so it cannot change anything the scripts manage
   # (name, suspended, image, keys, storage, expose.enabled/domain/sourceRanges); a relative path is from this folder.

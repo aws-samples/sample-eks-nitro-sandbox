@@ -6,6 +6,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/s3files.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/websearch.sh"
 load_env
 
 say "1/6 checks"
@@ -28,6 +29,8 @@ else
   require_mark "namespace $NAMESPACE" "$label"
   echo "  reusing namespace $NAMESPACE"
 fi
+echo "  the StorageClass of the pod's /cache and /var/lib/docker volumes:"
+choose_storage_class
 
 say "3/6 the workspace on S3 Files"
 s3f_up
@@ -68,7 +71,7 @@ if aws_exists NoSuchEntity iam get-role --role-name "$ROLE_NAME" --output json >
 else
   aws iam create-role --role-name "$ROLE_NAME" \
     --assume-role-policy-document "file://$SAMPLE_DIR/deploy/pod-identity-trust.json" \
-    --tags Key=ManagedBy,Value="$SAMPLE" Key=auto-delete,Value=no >/dev/null
+    --tags "${TAGS_IAM[@]}" >/dev/null
   echo "  created role $ROLE_NAME"
 fi
 aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name bedrock-invoke \
@@ -99,7 +102,7 @@ if [[ "$assoc" == None ]]; then
     rc=0
     aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" \
       --service-account "$GATEWAY" --role-arn "arn:aws:iam::$ACCOUNT_ID:role/$ROLE_NAME" \
-      --tags ManagedBy="$SAMPLE",auto-delete=no >/dev/null 2>"$TMP_DIR/assoc.err" || rc=$?
+      --tags "$TAGS_MAP" >/dev/null 2>"$TMP_DIR/assoc.err" || rc=$?
     [[ $rc == 0 ]] && break
     grep -q 'Cross-account pass role is not allowed' "$TMP_DIR/assoc.err" && [[ $try -lt 7 ]] ||
       { cat "$TMP_DIR/assoc.err" >&2; die "could not associate $NAMESPACE/$GATEWAY with role $ROLE_NAME"; }
@@ -117,10 +120,12 @@ else
     die "service account $NAMESPACE/$GATEWAY is associated with $arn, not role $ROLE_NAME"
   echo "  reusing the Pod Identity association $assoc"
 fi
+# Web search: the AgentCore gateway and its roles, and the search proxy's association, before the proxy pod exists.
+ws_up
 # The platform release: the developers' service account, the gateway and its model names. The
 # association exists before the proxy pod starts, so the pod gets the role's credentials from its first
 # start. Helm removes a model name that has left the chart's values.
-hm_install "$PLATFORM_RELEASE" "$PLATFORM_CHART" --set region="$AWS_REGION" --wait --timeout 10m >"$TMP_DIR/platform-install.out" ||
+hm_install "$PLATFORM_RELEASE" "$PLATFORM_CHART" --set region="$AWS_REGION" ${WS_HELM_ARGS[@]+"${WS_HELM_ARGS[@]}"} --wait --timeout 10m >"$TMP_DIR/platform-install.out" ||
   die "helm could not install $PLATFORM_RELEASE (see $TMP_DIR/platform-install.out)"
 kc -n "$NAMESPACE" wait "gateway/$GATEWAY" --for=condition=Programmed --timeout=300s >/dev/null ||
   die "gateway $GATEWAY is not Programmed after 5 minutes: kubectl -n $NAMESPACE describe gateway $GATEWAY"
@@ -129,6 +134,19 @@ kc -n "$NAMESPACE" rollout status "deployment/$GATEWAY" --timeout=300s >/dev/nul
 svc_type="$(kc -n "$NAMESPACE" get service "$GATEWAY" -o jsonpath='{.spec.type}')" ||
   die "could not read the gateway's Service"
 [[ "$svc_type" == ClusterIP ]] || die "the gateway's Service is $svc_type, not ClusterIP; check the rex-platform chart"
+if [[ "$WEB_SEARCH" == on ]]; then
+  kc -n "$NAMESPACE" wait gateway/rex-search --for=condition=Programmed --timeout=300s >/dev/null ||
+    die "gateway rex-search is not Programmed after 5 minutes: kubectl -n $NAMESPACE describe gateway rex-search"
+  kc -n "$NAMESPACE" rollout status deployment/rex-search --timeout=300s >/dev/null || die "the search proxy is not ready after 5 minutes"
+  if [[ "$WS_RESTART" == 1 ]]; then
+    kc -n "$NAMESPACE" rollout restart deployment/rex-search >/dev/null && kc -n "$NAMESPACE" rollout status deployment/rex-search --timeout=300s >/dev/null ||
+      die "could not restart the search proxy, which was running before its Pod Identity association"
+    echo "  restarted the search proxy: it was running before its Pod Identity association"
+  fi
+  svc_type="$(kc -n "$NAMESPACE" get service rex-search -o jsonpath='{.spec.type}')" || die "could not read the search proxy's Service"
+  [[ "$svc_type" == ClusterIP ]] || die "the search proxy's Service is $svc_type, not ClusterIP; check the rex-platform chart"
+  echo "  search proxy rex-search is Programmed; Service rex-search is ClusterIP"
+fi
 echo "  release $PLATFORM_RELEASE deployed; gateway $GATEWAY is Programmed; Service $GATEWAY is ClusterIP; $(grep -c '^kind: AgentgatewayModel' "$TMP_DIR/models.rendered.yaml") model names"
 
 say "6/6 the developer's release"

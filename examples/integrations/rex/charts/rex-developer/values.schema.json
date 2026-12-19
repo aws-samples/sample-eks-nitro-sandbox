@@ -41,8 +41,20 @@
         }
       }
     },
+    "disk": {
+      "type": "object",
+      "required": ["storageClass"],
+      "additionalProperties": false,
+      "properties": {
+        "size": {"type": "string", "pattern": "^[1-9][0-9]*(Gi|Ti)$", "description": "The guest's own disk: a whole number of Gi or Ti."},
+        "cache": {"type": "string", "pattern": "^[1-9][0-9]*(Gi|Ti)$"},
+        "docker": {"type": "string", "pattern": "^[1-9][0-9]*(Gi|Ti)$"},
+        "storageClass": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$"}
+      }
+    },
     "pod": {
       "type": "object",
+      "required": ["shm"],
       "additionalProperties": false,
       "properties": {
         "cpu": {
@@ -52,6 +64,11 @@
         "memory": {
           "type": "string",
           "pattern": "^[0-9]+(Mi|Gi)$"
+        },
+        "shm": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,6}(Mi|Gi)$",
+          "description": "The in-memory /dev/shm: a whole number of Mi or Gi, at most 7 digits. It counts against pod.memory; the scripts refuse more than half of it."
         }
       }
     },
@@ -93,6 +110,14 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "tags": {
+          "type": "string",
+          "description": "Extra tags of the load balancer, besides ManagedBy=rex: key=value pairs, comma separated, none with a reserved prefix.",
+          "pattern": "^$|^([A-Za-z0-9_.:/@+-]{1,128}=[A-Za-z0-9_.:/@+-]{1,256})(,[A-Za-z0-9_.:/@+-]{1,128}=[A-Za-z0-9_.:/@+-]{1,256})*$",
+          "not": {
+            "pattern": "(^|,)(([Aa][Ww][Ss]|[Ee][Kk][Ss]):|ManagedBy=)"
+          }
         }
       },
       "if": {
@@ -131,6 +156,15 @@
     },
     "suspended": {
       "type": "boolean"
+    },
+    "webSearch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
     },
     "podAnnotations": {
       "type": "object",

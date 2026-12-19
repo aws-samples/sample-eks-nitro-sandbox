@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# A stub of kubectl for check-chart-constants.sh (section 26): a cluster whose server is https://stub.example, with the
+# namespace of the install being cleaned ($STUB_NS, labelled part-of=rex) and the namespaces of other installs
+# ($STUB_OTHERS, space separated, labelled the same). Logs every call to $STUB_LOG.
+# STUB_FAIL: a word that, when it is in the call, makes the call fail.
+echo "kubectl $*" >>"$STUB_LOG"
+args=" $* "
+[[ -z "${STUB_FAIL:-}" || "$args" != *"$STUB_FAIL"* ]] || { echo "stub kubectl: failed" >&2; exit 1; }
+case "$args" in
+  *" config current-context "*) echo stub-context ;;
+  *" config view "*) echo '{"contexts":[{"name":"stub-context","context":{"cluster":"stub"}}],"clusters":[{"name":"stub","cluster":{"server":"https://stub.example"}}]}' ;;
+  *" get namespace -l "*)
+    jq -n --arg o "$STUB_NS ${STUB_OTHERS:-}" '{items: [$o | split(" ")[] | select(length > 0) | {metadata: {name: .}}]}' ;;
+  *" get namespace "*) printf '%s rex\n' "$STUB_NS" ;;
+  *" get pv "*) echo '{"items":[]}' ;;
+  *" get storageclass "*) ;;
+  *" get crd "*) ;;
+  *" delete "*) ;;
+  *) echo "stub kubectl: not expected: $*" >&2; exit 1 ;;
+esac

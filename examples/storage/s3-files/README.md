@@ -602,9 +602,10 @@ the mount targets.
 ## Install the EFS CSI driver for S3 Files
 
 This blueprint needs the Amazon EFS CSI driver on the cluster, at **3.5.1 or newer** for S3 Files,
-with EKS Pod Identity roles for its controller and node service accounts. On the maintainers'
-cluster it was already installed; on a cluster without it, install it once following the
-[S3 Files CSI guide](https://docs.aws.amazon.com/eks/latest/userguide/s3files-csi.html), and
+with EKS Pod Identity roles for its controller and node service accounts. On a cluster without it,
+install it once with the commands in the home page's
+[Install the Amazon EFS CSI driver](../../README.md#install-the-amazon-efs-csi-driver) (roles named
+for the cluster, associations, then the add-on at a pinned version), and
 `setup.sh` will find and reuse it. The driver's node service account must carry a Pod Identity
 association, because S3 Files always mounts with IAM authorization, which needs the mount signed
 with the node role's identity. `setup.sh` looks for the driver in the two places it can

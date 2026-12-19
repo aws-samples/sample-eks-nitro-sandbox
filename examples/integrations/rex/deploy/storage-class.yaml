@@ -1,0 +1,23 @@
+# The blueprint's own EBS StorageClass for the pod's /cache and /var/lib/docker volumes. setup.sh creates it with
+# `kubectl create`, only when STORAGE_CLASS is not set and no single default class fits (EBS CSI, gp3, encrypted,
+# reclaimPolicy Delete, WaitForFirstConsumer). It is not a default class and is never applied over: a StorageClass
+# is chosen, never changed. clean.sh removes it, only while it carries the label below.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: rex-gp3
+  labels:
+    app.kubernetes.io/managed-by: rex
+allowedTopologies:
+  - matchLabelExpressions:
+      - key: eks.amazonaws.com/compute-type
+        values: [auto]
+provisioner: ebs.csi.eks.amazonaws.com
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  type: gp3
+  encrypted: "true"
+  # The EBS volumes carry the blueprint's marks from the moment they are created.
+  tagSpecification_1: "ManagedBy=rex"
+  # <EXTRA_TAG_SPECS> setup.sh puts tagSpecification_2, _3, ... here, one per pair of EXTRA_TAGS in .env (none when it is empty)
