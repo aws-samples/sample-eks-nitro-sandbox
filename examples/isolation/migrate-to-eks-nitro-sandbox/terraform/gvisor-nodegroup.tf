@@ -62,12 +62,12 @@ resource "aws_launch_template" "gvisor" {
 
   tag_specifications {
     resource_type = "instance"
-    tags          = { project = var.project_tag, ManagedBy = "migrate-to-eks-nitro-sandbox" }
+    tags          = merge(var.extra_tags, { project = var.project_tag, ManagedBy = "migrate-to-eks-nitro-sandbox" })
   }
 
   tag_specifications {
     resource_type = "volume"
-    tags          = { project = var.project_tag, ManagedBy = "migrate-to-eks-nitro-sandbox" }
+    tags          = merge(var.extra_tags, { project = var.project_tag, ManagedBy = "migrate-to-eks-nitro-sandbox" })
   }
 }
 

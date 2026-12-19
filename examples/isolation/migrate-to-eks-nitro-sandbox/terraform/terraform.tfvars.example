@@ -7,3 +7,7 @@ region       = "us-west-2"
 # Optional. Without it the Kata nodes use the cluster's own subnets.
 # subnet_ids          = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
 # associate_public_ip = true   # only for public subnets with no NAT gateway
+
+# Optional. Tags for every AWS resource the sample creates. The default is { "auto-delete" = "no" }.
+# extra_tags = { "cost-center" = "1234" }   # replaces the default
+# extra_tags = {}                           # no extra tags

@@ -17,6 +17,12 @@ variable "project_tag" {
   description = "Value of the project tag on every AWS resource this sample creates."
 }
 
+variable "extra_tags" {
+  type        = map(string)
+  default     = { "auto-delete" = "no" }
+  description = "Tags added to every AWS resource this sample creates, through the provider default tags and the node launch templates. Replace the map to use your own tags, or set it to {} for none. The project and ManagedBy tags are fixed and win over a key of the same name."
+}
+
 variable "instance_type" {
   type        = string
   default     = "m8i.2xlarge"

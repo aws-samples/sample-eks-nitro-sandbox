@@ -50,6 +50,9 @@ done
 [ -n "$cluster" ] || { echo "--cluster is required" >&2; exit 2; }
 [ "${#node_groups[@]}" -gt 0 ] || node_groups=(kata-qemu gvisor-runsc)
 
+drain_log="$(mktemp)"
+trap 'rm -f "$drain_log"' EXIT
+
 say() { printf '\n== %s\n' "$*"; }
 # Run a command, or only print it with --dry-run.
 act() {
@@ -138,7 +141,15 @@ for node_group in "${node_groups[@]}"; do
   done
   for node in $nodes; do
     # --force is not used: a pod that no controller owns must stop the drain.
-    kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --timeout=10m ${dry_flag[@]+"${dry_flag[@]}"}
+    if ! kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --timeout=10m \
+      ${dry_flag[@]+"${dry_flag[@]}"} 2>&1 | tee "$drain_log"; then
+      if grep -q 'declare no controller' "$drain_log"; then
+        echo "the drain stopped at a pod that no controller owns (named above). Pods that" \
+          "'disk_test.py run' leaves behind are the usual cause: run" \
+          "'python3 load/disk-test/disk_test.py cleanup', then run this script again." >&2
+      fi
+      exit 1
+    fi
   done
   act aws eks delete-nodegroup --region "$region" --cluster-name "$cluster" --nodegroup-name "$node_group"
 done

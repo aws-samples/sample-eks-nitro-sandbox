@@ -28,10 +28,10 @@ provider "aws" {
   region = var.region
 
   default_tags {
-    tags = {
+    tags = merge(var.extra_tags, {
       project   = var.project_tag
       ManagedBy = "migrate-to-eks-nitro-sandbox"
-    }
+    })
   }
 }
 

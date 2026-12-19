@@ -37,6 +37,8 @@ case "$*" in
     if [ -n "${STUB_NAMESPACE_FAIL:-}" ]; then echo "forbidden" >&2; exit 1; fi
     printf '%s' "$STUB_NAMESPACE_MARK" ;;
   *"get deployment tool-runner"*) printf 'gvisor' ;;
+  *"drain"*)
+    if [ -n "${STUB_DRAIN_ERROR:-}" ]; then echo "$STUB_DRAIN_ERROR" >&2; exit 1; fi ;;
   *"get nodes"*)
     if [ -n "${STUB_NODES_FAIL:-}" ]; then echo "connection refused" >&2; exit 1; fi
     echo "node/stub-node" ;;
@@ -107,6 +109,10 @@ if grep -q -e '--force' "$work/calls.log"; then
 else
   echo "ok   drain: --force is not used"
 fi
+check "drain: a pod with no controller names the cleanup command" 1 "disk_test.py cleanup" \
+  STUB_DRAIN_ERROR="error: cannot delete Pods that declare no controller (use --force to override): tool-runner/disk-kata-qemu"
+check "drain: other drain errors are rejected" 1 "drain failed for another reason" \
+  STUB_DRAIN_ERROR="drain failed for another reason"
 check "node list: failed read is rejected" 1 "could not list the nodes of group" STUB_NODES_FAIL=1
 
 EXTRA_ARGS=(--node-group kata-qemu)

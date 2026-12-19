@@ -358,8 +358,16 @@ python3 load/disk-test/disk_test.py run --runtime kata-qemu --image "$LT_IMAGE" 
 python3 load/disk-test/disk_test.py run --runtime gvisor --image "$LT_IMAGE" --reps 10
 python3 load/disk-test/disk_test.py run --runtime nitro-sandbox --image "$LT_IMAGE" --reps 10
 python3 load/disk-test/disk_test.py csv
+```
+
+Remove the test pods and claims before the migration:
+
+```bash
 python3 load/disk-test/disk_test.py cleanup
 ```
+
+`run` leaves its pods in place, and the migration drains the node of each community node group. A drain
+stops at a pod that no controller owns, so `scripts/migrate.sh` fails while the disk test pods exist.
 
 The test runs only in a namespace that has the label `ManagedBy=migrate-to-eks-nitro-sandbox`, which
 Terraform sets. Pass `--namespace` if you changed the namespace name. It creates the StorageClasses
@@ -777,10 +785,10 @@ sets. The sample adds no exception for the findings. Name the folders `app` and 
 `scripts/test-migrate.sh` runs the real `migrate.sh` with a stub `aws` and a stub `kubectl` first on
 `PATH`. It needs no cluster and no AWS account. For each check it runs one input that the check must
 accept and one that it must reject. The checks are the `kubectl` context, the namespace label, the node group
-tag, the node list, the wait for the rollout and the wait for the deleted node group. The test also records
+tag, the node list, the drain, the wait for the rollout and the wait for the deleted node group. A drain that stops at a pod with no controller must name the `disk_test.py cleanup` command. The test also records
 every `kubectl` call. It checks that a dry run sends no `cordon` and that every `patch` and `drain` in it carries
 `--dry-run=server`, that `drain` never uses `--force`, and that a real run waits for the rollout. The rejected inputs are another endpoint, a wrong label, a
-failed read, a wrong tag, a missing group, another error, a failed node list and a failed wait. Each stub fails only the call that its check makes, so the
+failed read, a wrong tag, a missing group, another error, a failed drain, a failed node list and a failed wait. Each stub fails only the call that its check makes, so the
 script reaches that check. The test exits non-zero if one case fails:
 
 ```bash
@@ -1072,7 +1080,10 @@ Table note: each row is a version number, current in December 2026, so no unit a
 - The single node and the single Availability Zone make this a sample for
   comparing runtimes on one workload. They are not a sizing guide.
 - Terraform tags every AWS resource it creates with `ManagedBy=migrate-to-eks-nitro-sandbox` (provider
-  `default_tags`, and explicit tags on the managed node instances and volumes). Two kinds of resource have
+  `default_tags`, and explicit tags on the managed node instances and volumes), and with the tags in the
+  variable `extra_tags`, which is `{ "auto-delete" = "no" }` by default. Some accounts delete untagged
+  resources on a schedule, and that tag is the opt-out. Set `extra_tags` in `terraform.tfvars` to your own
+  map, or to `{}` for none. The `project` and `ManagedBy` tags stay fixed. Two kinds of resource have
   no such AWS tag. The Auto Mode nodes carry none. The
   AWS managed policy `AmazonEKSComputePolicy` lets the cluster role create their launch templates only with
   tag keys that start with `eks:` or `kubernetes.io/cluster/`. A NodeClass with a `project` tag stayed
